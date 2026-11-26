@@ -51,3 +51,144 @@ test('typed filters distinguish exact codes from name keywords and preserve lega
   const types=vm.runInContext(`sanitizeSettings({blacklist:[{match:'TTSH01',type:'code'},{match:'Nhóm 5',type:'name'},{match:'legacy'},{match:'bad',type:'invalid'}]}).blacklist.map(b=>b.type).join(',')`,ctx);
   assert.equal(types,'code,name,,');
 });
+
+test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory token, and recovers on 401', async () => {
+  const nodeCrypto = require('node:crypto');
+  const storageData = { settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary' } };
+  let authCalls = 0, currentToken = 'tok_1';
+  let inFlight = 0, maxInFlight = 0, retried429 = false, invalidatedOnce = false;
+  const deletedIds = [];
+
+  const chrome = {
+    runtime: { id: 'ext1', getURL: p => 'chrome-extension://ext1/' + p, onInstalled: { addListener() {} }, onMessage: { addListener() {} } },
+    action: { setBadgeText() {} },
+    identity: {
+      getRedirectURL: () => 'https://demo.chromiumapp.org/',
+      launchWebAuthFlow: async ({ url }) => {
+        authCalls++;
+        currentToken = 'tok_' + authCalls;
+        const state = new URL(url).searchParams.get('state');
+        return `https://demo.chromiumapp.org/#access_token=${currentToken}&token_type=Bearer&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events&state=${state}`;
+      }
+    },
+    storage: {
+      local: {
+        get: async key => ({ [key]: storageData[key] }),
+        set: async obj => Object.assign(storageData, obj)
+      }
+    }
+  };
+
+  function makeId(key) {
+    return 'tdtu' + nodeCrypto.createHash('sha1').update('tdtu|' + key).digest('hex');
+  }
+
+  const events = Array.from({ length: 12 }, (_, i) => ({
+    key: `50104${i}|Mon ${i}|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00`,
+    body: {
+      summary: `Môn ${i}`,
+      location: `F30${i % 5}`,
+      colorId: '1',
+      start: { dateTime: '2026-11-09T06:50:00' },
+      end: { dateTime: '2026-11-09T09:20:00' }
+    }
+  }));
+  const id0 = makeId(events[0].key);
+  const id1 = makeId(events[1].key);
+  const staleA = 'tdtu' + 'a'.repeat(40);
+  const staleB = 'tdtu' + 'b'.repeat(40);
+
+  const fetchMock = async (url, opts) => {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    await new Promise(r => setTimeout(r, 15));
+    inFlight--;
+
+    const auth = opts.headers.Authorization;
+    if (invalidatedOnce && auth === 'Bearer tok_1') {
+      return { ok: false, status: 401, headers: new Map(), json: async () => ({ error: { message: 'Expired' } }) };
+    }
+    if (opts.method === 'GET') {
+      return {
+        ok: true, status: 200, headers: new Map(),
+        json: async () => ({
+          items: [
+            { id: id0, status: 'confirmed', summary: 'Môn 0', location: 'F300', description: '', colorId: '1', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } },
+            { id: id1, status: 'confirmed', summary: 'Môn 1', location: 'OLD', description: '', colorId: '1', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } },
+            { id: staleA, status: 'confirmed', summary: 'Old A' },
+            { id: staleB, status: 'confirmed', summary: 'Old B' },
+            { id: 'user_custom_1', status: 'confirmed', summary: 'Personal' }
+          ]
+        })
+      };
+    }
+    if (opts.method === 'POST' && !retried429) {
+      retried429 = true;
+      return { ok: false, status: 429, headers: new Map([['Retry-After', '0']]), json: async () => ({ error: { message: 'Rate limit' } }) };
+    }
+    if (opts.method === 'DELETE') deletedIds.push(url.split('/').pop());
+    return { ok: opts.method === 'DELETE' ? 204 : 200, status: opts.method === 'DELETE' ? 204 : 200, headers: new Map(), json: async () => ({}) };
+  };
+
+  const ctx = vm.createContext({
+    chrome, Date, TextEncoder, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    fetch: fetchMock,
+    crypto: {
+      getRandomValues: arr => nodeCrypto.randomFillSync(arr),
+      subtle: { digest: async (_alg, buf) => nodeCrypto.createHash('sha1').update(Buffer.from(buf)).digest() }
+    }
+  });
+  for (const name of ['config.js', 'shared.js', 'i18n.js', 'background.js']) vm.runInContext(read(name), ctx);
+  ctx.__testEvents = events;
+
+  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
+  assert.equal(authCalls, 1);
+  assert(maxInFlight > 1 && maxInFlight <= 5, `Expected concurrency in (1, 5], got ${maxInFlight}`);
+  assert.equal(retried429, true);
+  assert.deepEqual(deletedIds.sort(), [staleA, staleB]);
+  assert.match(storageData.syncStatus.msg, /Created 10, updated 1, unchanged 1, deleted 2/);
+  assert.equal(JSON.stringify(storageData).includes('tok_1'), false);
+
+  // Second sync reuses cached in-memory token
+  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
+  assert.equal(authCalls, 1);
+
+  // Third sync with stale token returning 401 clears cache and re-authenticates once
+  invalidatedOnce = true;
+  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
+  assert.equal(authCalls, 2);
+});
+
+test('blockText extracts lines across <br> and nested elements without cloning', () => {
+  const source = read('popup.js');
+  const scraper = source.slice(source.indexOf('function scrapeWeeklyCalendar()'), source.indexOf('// ─── Export ICS'));
+  const blockFn = scraper.slice(scraper.indexOf('function blockText('), scraper.indexOf('function parseClassCell('));
+  const ctx = vm.createContext({});
+  vm.runInContext(blockFn, ctx);
+  const t = v => ({ nodeType: 3, nodeValue: v, nextSibling: null });
+  const el = (name, children) => {
+    for (let i = 0; i < children.length - 1; i++) children[i].nextSibling = children[i + 1];
+    return { nodeType: 1, nodeName: name, firstChild: children[0] || null, nextSibling: null };
+  };
+  ctx.__node = el('TD', [
+    el('SPAN', [t('Lập trình')]),
+    el('BR', []),
+    t('Room: F307'),
+    el('BR', []),
+    el('B', [t('GV báo vắng')])
+  ]);
+  assert.equal(vm.runInContext('blockText(__node)', ctx), 'Lập trình\nRoom: F307\nGV báo vắng');
+});
+
+test('icsFold handles 4-byte emoji and multi-byte Vietnamese strictly within 75 UTF-8 bytes', () => {
+  const ctx = setup(), source = read('popup.js');
+  vm.runInContext(source.slice(source.indexOf('function icsEscape('), source.indexOf('// ─── Đồng bộ Google Calendar')), ctx);
+  const input = 'SUMMARY:' + 'Tiếng Việt 🚀 '.repeat(15);
+  ctx.__line = input;
+  const folded = vm.runInContext('icsFold(__line)', ctx);
+  const lines = folded.split('\r\n');
+  assert(lines.length > 1);
+  for (const line of lines) assert(Buffer.byteLength(line, 'utf8') <= 75);
+  assert.equal(folded.includes('\uFFFD'), false);
+  assert.equal(folded.replace(/\r\n /g, ''), input);
+});

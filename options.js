@@ -29,6 +29,7 @@ function icon(name) {
   return svg;
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.replaceChildren(icon(el.dataset.icon)));
+
 function actionButton(name, label, onClick, text = false) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -56,15 +57,27 @@ function exactRuleIndex(code) {
   return blacklist.findIndex(b => b.match.toLowerCase() === code.toLowerCase() && b.type !== 'name');
 }
 
+function updatePaletteSelection(wrap, selected) {
+  const targetId = lookupColor(selected)?.id;
+  const dots = wrap.querySelectorAll('.dot');
+  for (let i = 0; i < dots.length; i++) {
+    const b = dots[i];
+    const active = GOOGLE_COLORS[b.dataset.color]?.id === targetId;
+    b.classList.toggle('sel', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+}
+
 function palette(selected, onPick) {
   const wrap = document.createElement('div');
   wrap.className = 'palette';
   wrap.setAttribute('role', 'group');
   wrap.setAttribute('aria-label', tr('Chọn màu'));
+  const selectedId = lookupColor(selected)?.id;
   COLOR_KEYS.forEach(k => {
     const b = document.createElement('button');
     b.type = 'button';
-    const active = lookupColor(selected)?.id === GOOGLE_COLORS[k].id;
+    const active = selectedId === GOOGLE_COLORS[k].id;
     b.className = 'dot' + (active ? ' sel' : '');
     b.style.background = GOOGLE_COLORS[k].hex;
     b.title = k.charAt(0).toUpperCase() + k.slice(1);
@@ -72,9 +85,8 @@ function palette(selected, onPick) {
     b.dataset.color = k;
     b.setAttribute('aria-pressed', String(active));
     b.addEventListener('click', () => {
-      const index = Array.from(document.querySelectorAll('.palette')).indexOf(wrap);
+      updatePaletteSelection(wrap, k);
       onPick(k);
-      document.querySelectorAll('.palette')[index]?.querySelector('[data-color="' + k + '"]')?.focus();
     });
     wrap.appendChild(b);
   });
@@ -85,24 +97,33 @@ function markDuplicates() {
   const counts = Object.create(null);
   rows.forEach(r => { if (r.code) counts[r.code] = (counts[r.code] || 0) + 1; });
   const inputs = document.querySelectorAll('#subjects .code');
+  let anyDup = false;
   rows.forEach((r, i) => {
     const inp = inputs[i];
     if (!inp) return;
-    const dup = r.code && counts[r.code] > 1;
+    const dup = !!(r.code && counts[r.code] > 1);
+    if (dup) anyDup = true;
     inp.style.borderColor = dup ? 'var(--err)' : '';
-    inp.setAttribute('aria-invalid', String(!!dup));
+    inp.setAttribute('aria-invalid', String(dup));
     if (dup) inp.setAttribute('aria-describedby', 'duplicateCodes');
     else inp.removeAttribute('aria-describedby');
     inp.title = dup ? tr('Mã môn bị trùng — dòng bên dưới sẽ ghi đè dòng trên') : '';
   });
   const message = $('duplicateCodes');
-  message.hidden = !rows.some(r => r.code && counts[r.code] > 1);
+  message.hidden = !anyDup;
   message.textContent = tr('Mã môn bị trùng — dòng bên dưới sẽ ghi đè dòng trên');
 }
 
-function render() {
+function syncSubjectHiddenStates() {
+  const children = $('subjects').children;
+  for (let i = 0; i < children.length; i++) {
+    if (typeof children[i]._syncHidden === 'function') children[i]._syncHidden();
+  }
+}
+
+function renderSubjects() {
   const box = $('subjects');
-  box.innerHTML = '';
+  const frag = document.createDocumentFragment();
   rows.forEach((r, i) => {
     const row = document.createElement('div');
     row.className = 'row';
@@ -119,16 +140,16 @@ function render() {
     name.value = r.name;
     name.addEventListener('input', () => { r.name = name.value; updateSubjectAction(); save(); });
 
-    const pal = palette(r.color, k => { r.color = k; save(); render(); });
+    const pal = palette(r.color, k => { r.color = k; save(); });
     pal.setAttribute('aria-label', tr('Màu môn học') + ' ' + r.code);
 
     const del = actionButton('trash', tr('Xoá màu môn này'), () => {
-      rows.splice(i, 1); save(); render();
+      rows.splice(i, 1); save(); renderSubjects(); markDuplicates();
       ($('subjects').querySelector('.code') || $('addRow')).focus();
     });
-    let hidden = blacklist.some(rule => matchesFilter({code:r.code, name:r.name}, rule));
-    let directHidden = r.code && exactRuleIndex(r.code) >= 0;
-    const ban = actionButton(directHidden ? 'restore' : hidden ? 'filter' : 'hide', tr(directHidden ? 'Khôi phục' : hidden ? 'Xem bộ lọc' : 'Ẩn môn'), () => {
+    let hidden = false;
+    let directHidden = false;
+    const ban = actionButton('hide', tr('Ẩn môn'), () => {
       if (hidden && !directHidden) {
         $('excluded').scrollIntoView({block:'start'});
         const index = blacklist.findIndex(rule => matchesFilter({code:r.code, name:r.name}, rule));
@@ -139,12 +160,11 @@ function render() {
       const index = exactRuleIndex(r.code);
       if (index >= 0) blacklist.splice(index, 1);
       else blacklist.push({ match: r.code, name: r.name, type: 'code' });
-      save(); render();
-      $('subjects').children[i]?.querySelector('.subject-action')?.focus();
+      save(); renderBlacklist(); syncSubjectHiddenStates();
     }, true);
     function updateSubjectAction() {
       hidden = blacklist.some(rule => matchesFilter({code:r.code, name:r.name}, rule));
-      directHidden = r.code && exactRuleIndex(r.code) >= 0;
+      directHidden = !!(r.code && exactRuleIndex(r.code) >= 0);
       const label = tr(directHidden ? 'Khôi phục' : hidden ? 'Xem bộ lọc' : 'Ẩn môn');
       ban.replaceChildren(icon(directHidden ? 'restore' : hidden ? 'filter' : 'hide'), document.createTextNode(label));
       ban.title = label;
@@ -153,7 +173,9 @@ function render() {
       row.classList.toggle('subject-hidden', hidden);
       pal.setAttribute('aria-label', tr('Màu môn học') + ' ' + r.code);
     }
+    row._syncHidden = updateSubjectAction;
     updateSubjectAction();
+
     const actions = document.createElement('div'); actions.className = 'subject-actions';
     actions.append(ban, del);
     const colorField = document.createElement('div'); colorField.className = 'subject-palette';
@@ -162,12 +184,20 @@ function render() {
     const controls = document.createElement('div'); controls.className = 'subject-controls';
     controls.append(colorField, actions);
     row.append(labelledField(tr('Mã môn'), code), labelledField(tr('Tên môn (tuỳ chọn)'), name), controls);
-    box.appendChild(row);
+    frag.appendChild(row);
   });
-  if (!rows.length) box.innerHTML = tr('<p class="hint">Chưa có môn nào. Bấm “Thêm môn”.</p>');
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = tr('Chưa có môn nào. Bấm “Thêm môn”.');
+    frag.appendChild(empty);
+  }
+  box.replaceChildren(frag);
+}
 
+function renderBlacklist() {
   const bl = $('blacklist');
-  bl.innerHTML = '';
+  const frag = document.createDocumentFragment();
   blacklist.forEach((b, i) => {
     const row = document.createElement('div'); row.className = 'hidden-rule';
     const content = document.createElement('div'); content.className = 'hidden-rule-content';
@@ -176,51 +206,67 @@ function render() {
     content.append(kind, value);
     if (b.name) { const note = document.createElement('small'); note.textContent = b.name; content.append(note); }
     const restore = actionButton('restore', tr('Khôi phục'), () => {
-      blacklist.splice(i, 1); save(); render();
+      blacklist.splice(i, 1); save(); renderBlacklist(); syncSubjectHiddenStates();
       ($('blacklist').querySelector('button') || $('filterMatch')).focus();
     }, true);
-    row.append(icon('hide'), content, restore); bl.append(row);
+    row.append(icon('hide'), content, restore); frag.appendChild(row);
   });
   if (!blacklist.length) {
     const empty = document.createElement('p'); empty.className = 'filter-empty';
-    empty.textContent = tr('Chưa ẩn môn nào. Thêm mã môn hoặc từ khoá ở trên.'); bl.append(empty);
+    empty.textContent = tr('Chưa ẩn môn nào. Thêm mã môn hoặc từ khoá ở trên.'); frag.appendChild(empty);
   }
+  bl.replaceChildren(frag);
   $('filterCount').textContent = SETTINGS.language === 'vi' ? blacklist.length + ' quy tắc' : blacklist.length + (blacklist.length === 1 ? ' rule' : ' rules');
   updateFilterField();
+}
 
+function renderDefaultPalette() {
   const dp = $('defaultPalette');
-  dp.replaceWith(Object.assign(palette(defaultColor, k => { defaultColor = k; save(); render(); }), { id: 'defaultPalette' }));
+  dp.replaceWith(Object.assign(palette(defaultColor, k => { defaultColor = k; save(); }), { id: 'defaultPalette' }));
+}
+
+function render() {
+  renderSubjects();
+  renderBlacklist();
+  renderDefaultPalette();
   markDuplicates();
 }
 
-let timer;
-let savingSelf = false;
+let timer = null;
+let inFlightSaves = 0;
+
+async function flushSave() {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  const subjectColors = Object.create(null), subjectNames = Object.create(null);
+  rows.forEach(r => {
+    if (!r.code) return;
+    subjectColors[r.code] = r.color;
+    if (r.name) subjectNames[r.code] = r.name;
+  });
+  inFlightSaves++;
+  try {
+    await ext.storage.local.set({ settings: {
+      subjectColors, subjectNames, defaultColor, language: $('language').value, animateMascot: $('animateMascot').checked,
+      blacklist: blacklist.filter(b => b.match),
+      ignoreAbsent: $('ignoreAbsent').checked,
+      clientId: $('clientId').value.trim(),
+      calendarId: $('calendarId').value.trim() || 'primary'
+    }});
+  } catch {
+    showSettingsNotice(tr('Không lưu được cài đặt. Vui lòng thử lại.'), true);
+    return;
+  } finally {
+    setTimeout(() => { inFlightSaves = Math.max(0, inFlightSaves - 1); }, 100);
+  }
+  showSettingsNotice(tr('Đã lưu ✓'));
+}
+
 function save() {
   clearTimeout(timer);
-  timer = setTimeout(async () => {
-    const subjectColors = Object.create(null), subjectNames = Object.create(null);
-    rows.forEach(r => {
-      if (!r.code) return;
-      subjectColors[r.code] = r.color;
-      if (r.name) subjectNames[r.code] = r.name;
-    });
-    savingSelf = true;
-    try {
-      await ext.storage.local.set({ settings: {
-        subjectColors, subjectNames, defaultColor, language: $('language').value, animateMascot: $('animateMascot').checked,
-        blacklist: blacklist.filter(b => b.match),
-        ignoreAbsent: $('ignoreAbsent').checked,
-        clientId: $('clientId').value.trim(),
-        calendarId: $('calendarId').value.trim() || 'primary'
-      }});
-    } catch {
-      showSettingsNotice(tr('Không lưu được cài đặt. Vui lòng thử lại.'), true);
-      return;
-    } finally {
-      setTimeout(() => { savingSelf = false; }, 100);
-    }
-    showSettingsNotice(tr('Đã lưu ✓'));
-  }, 350);
+  timer = setTimeout(() => { timer = null; flushSave(); }, 350);
 }
 
 function loadIntoUI(s) {
@@ -242,7 +288,8 @@ function loadIntoUI(s) {
 
 $('addRow').addEventListener('click', () => {
   rows.push({ code: '', name: '', color: 'lavender' });
-  render();
+  renderSubjects();
+  markDuplicates();
   const inputs = document.querySelectorAll('#subjects .code');
   if (inputs.length) inputs[inputs.length - 1].focus();
 });
@@ -282,7 +329,7 @@ $('filterForm').addEventListener('submit', event => {
   }
   blacklist.push(...rules.map(({match, type}) => ({match, name:'', type})));
   $('filterMatch').value = ''; $('filterKeyword').value = ''; clearFilterError();
-  save(); render(); $('filterMatch').focus();
+  save(); renderBlacklist(); syncSubjectHiddenStates(); $('filterMatch').focus();
 });
 
 $('copyRedirect').addEventListener('click', async () => {
@@ -294,7 +341,7 @@ $('copyRedirect').addEventListener('click', async () => {
 
 $('reset').addEventListener('click', async () => {
   if (!confirm(tr('Khôi phục toàn bộ cài đặt về mặc định?'))) return;
-  clearTimeout(timer);
+  clearTimeout(timer); timer = null;
   await ext.storage.local.remove('settings');
   loadIntoUI(JSON.parse(JSON.stringify(DEFAULTS)));
 });
@@ -310,7 +357,7 @@ $('calendarId').addEventListener('input', save);
   $('redirect').value = ext.identity.getRedirectURL();
   loadIntoUI(await loadSettings());
   ext.storage.onChanged.addListener(async (ch, area) => {
-    if (area === 'local' && ch.settings && !savingSelf) {
+    if (area === 'local' && ch.settings && inFlightSaves === 0) {
       loadIntoUI(await loadSettings());
     }
   });
@@ -331,7 +378,15 @@ revealClientId.addEventListener('click', () => {
   revealClientId.setAttribute('aria-label', show ? tr('Ẩn Client ID') : tr('Hiện Client ID'));
   revealClientId.title = show ? tr('Ẩn Client ID') : tr('Hiện Client ID');
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) maskClientId(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    maskClientId();
+    if (timer) flushSave();
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (timer) flushSave();
+});
 
 $('language').addEventListener('change', () => { applyLanguage($('language').value); maskClientId(); render(); save(); });
 
@@ -339,7 +394,7 @@ $('animateMascot').addEventListener('change', () => { SETTINGS.animateMascot = $
 
 function validateClientId() {
   const value = $('clientId').value.trim();
-  const invalid = !!value && !/^[0-9A-Za-z._-]{5,120}\.apps\.googleusercontent\.com$/.test(value);
+  const invalid = !!value && !CLIENT_ID_RE.test(value);
   $('clientIdHint').style.display = invalid ? 'block' : 'none';
   $('clientId').setAttribute('aria-invalid', String(invalid));
 }
@@ -357,7 +412,10 @@ function showSettingsNotice(message, error = false) {
 (() => {
   const links = Array.from(document.querySelectorAll('.settings-nav a'));
   const sections = links.map(link => document.querySelector(link.getAttribute('href')));
+  let activeIndex = -1;
   function activate(index) {
+    if (index === activeIndex) return;
+    activeIndex = index;
     links.forEach((link, i) => {
       if (i === index) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');

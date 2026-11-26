@@ -4,6 +4,9 @@
 // Chrome dùng `chrome.*` (MV3 cũng trả về Promise). Toàn bộ code dùng `ext.*`.
 const ext = (typeof browser !== 'undefined' && browser.runtime) ? browser : chrome;
 
+const CLIENT_ID_RE = /^[0-9A-Za-z._-]{5,120}\.apps\.googleusercontent\.com$/;
+const CALENDAR_ID_RE = /^(primary|[A-Za-z0-9._%+@#-]{3,255})$/;
+
 // 11 màu sự kiện cố định của Google Calendar: tên → { id, hex, css }
 // (css = tên màu CSS gần nhất, dùng cho thuộc tính COLOR trong .ics cho app khác)
 const GOOGLE_COLORS = {
@@ -19,13 +22,14 @@ const GOOGLE_COLORS = {
   basil:     { id: '10', hex: '#0B8043', css: 'seagreen'    },
   tomato:    { id: '11', hex: '#D50000', css: 'crimson'     }
 };
+const GOOGLE_COLOR_BY_ID = Object.create(null);
+for (const k in GOOGLE_COLORS) GOOGLE_COLOR_BY_ID[GOOGLE_COLORS[k].id] = GOOGLE_COLORS[k];
 
-// Chấp nhận tên ('Tomato', 'tomato') hoặc số (11, '11'); sai → màu mặc định
+// Chấp nhận tên ('Tomato', 'tomato') hoặc số (11, '11'); sai → null
 function lookupColor(value) {
   const v = String(value == null ? '' : value).trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(GOOGLE_COLORS, v)) return GOOGLE_COLORS[v];
-  for (const k in GOOGLE_COLORS) if (GOOGLE_COLORS[k].id === v) return GOOGLE_COLORS[k];
-  return null;
+  return GOOGLE_COLOR_BY_ID[v] || null;
 }
 
 // ─── Settings (lưu ở chrome.storage.local, mặc định lấy từ config.js) ───────
@@ -92,10 +96,13 @@ function sanitizeSettings(raw) {
 
 // ─── Settings (lưu ở chrome.storage.local, mặc định lấy từ config.js) ───────
 let SETTINGS = JSON.parse(JSON.stringify(DEFAULTS));
+function applyRawSettings(raw) {
+  SETTINGS = sanitizeSettings(raw);
+  return SETTINGS;
+}
 async function loadSettings() {
   const r = await ext.storage.local.get('settings');
-  SETTINGS = sanitizeSettings(r.settings);
-  return SETTINGS;
+  return applyRawSettings(r.settings);
 }
 
 // Màu của 1 lớp theo mã môn. Trả về { id, hex, css, assigned }

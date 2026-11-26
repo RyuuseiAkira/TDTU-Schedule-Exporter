@@ -5,8 +5,6 @@ const UI_EN = {
   "Khớp chính xác toàn bộ mã môn.": "Matches the full subject code.",
   "Khớp từ khoá ở bất kỳ vị trí nào trong tên môn.": "Matches a keyword anywhere in the subject name.",
   "Từ khoá": "Keyword",
-  "Điền một hoặc cả hai ô. Lớp khớp mã môn hoặc từ khoá đều sẽ bị ẩn.": "Fill either or both fields. Classes matching the code or keyword will be hidden.",
-  "Ví dụ: 501042 hoặc tiếng anh": "e.g. 501042 or tiếng anh",
   "Xem bộ lọc": "Review filter",
   "Tối đa 100 quy tắc. Khôi phục một môn trước khi thêm.": "Maximum 100 rules. Restore a subject before adding another.",
   "Điều chỉnh giao diện, chọn lớp cần giữ và kết nối lịch.": "Make it yours. Choose your classes and connect your calendar.",
@@ -22,6 +20,7 @@ const UI_EN = {
   "Ẩn lớp giảng viên báo vắng": "Hide cancelled classes",
   "Bỏ qua các ca được đánh dấu “GV báo vắng”.": "Skip sessions marked “GV báo vắng” (lecturer absent).",
   "Môn muốn ẩn": "Subjects to hide",
+  "Môn học được ẩn": "Hidden subjects",
   "Ẩn theo mã môn chính xác hoặc từ khoá trong tên môn.": "Match an exact subject code or a word in the subject name.",
   "Ẩn theo": "Match by",
   "Tên chứa": "Name contains",
@@ -32,6 +31,7 @@ const UI_EN = {
   "Màu sự kiện": "Event color",
   "Mã hoặc từ khoá": "Code or keyword",
   "Chưa ẩn môn nào. Thêm mã môn hoặc từ khoá ở trên.": "No subjects hidden. Add a code or keyword above.",
+  "Chưa có môn nào. Bấm “Thêm môn”.": "No subjects yet. Select “Add subject”.",
   "Ví dụ: 501042": "e.g. 501042",
   "Ví dụ: tiếng anh": "e.g. tiếng anh",
   "Nhập mã môn hoặc từ khoá để ẩn.": "Enter a subject code or keyword to hide.",
@@ -71,39 +71,13 @@ const UI_EN = {
   "Đồng bộ với Google Calendar": "Sync to Google Calendar",
   "Kết nối Google Calendar": "Connect Google Calendar",
   "Làm mới": "Refresh",
-  "Chuyển động mascot": "Animate mascot",
   "Tự động tắt khi hệ thống bật giảm chuyển động.": "Automatically disabled when your system requests reduced motion.",
-  " · Đồng bộ hoặc chọn định dạng để tải về.": " · Sync or choose a download format.",
   "Mở mục Thời khoá biểu trong Student Portal, rồi quay lại đây để lấy lịch.": "Open Timetable in the Student Portal, then return here to get your schedule.",
-  "Môn trong danh sách này được ẩn và không xuất hoặc đồng bộ. Nhập mã môn (ví dụ 000000) hoặc từ khoá trong tên môn (ví dụ tiếng anh).": "Hidden subjects are excluded from exports and sync. Enter a subject code (e.g. 000000) or a keyword from its name (e.g. tiếng anh).",
-  "Lịch học của bạn": "Your weekly schedule",
-  "Bảng điều khiển": "Control panel",
-  "Màu sắc, lịch học và mọi thứ theo cách của bạn.": "Your schedule, colors, and connections. All in one place.",
-  "● Tự động lưu": "● Auto-save enabled",
   "Các mục cài đặt": "Settings sections",
-  "Màu môn học": "Subject colors",
-  "Lớp học": "Classes",
-  "Môn ẩn": "Hidden subjects",
   "Giao diện": "Appearance",
   "Chọn ngôn ngữ cho popup và trang cài đặt.": "Choose the language for the popup and settings.",
   "Ngôn ngữ giao diện": "Interface language",
   "Màu theo môn học": "Subject colors",
-  "Mã môn là số sau \"Ma:\" trong mô tả sự kiện. Chọn màu bằng cách bấm vào chấm tròn.": "Find the subject code after “Mã:” in the event description. Select a circle to assign a color.",
-  "＋ Thêm môn": "+ Add subject",
-  "Màu mặc định cho môn chưa khai báo": "Default color for unassigned subjects",
-  "Lọc lớp học": "Class filters",
-  "Bỏ qua các lớp có “GV báo vắng”": "Hide classes marked “GV báo vắng” (lecturer absent)",
-  "Bật: lớp giáo viên báo vắng bị ẩn khỏi popup, không xuất / đồng bộ, và lần đồng bộ Google Calendar kế tiếp sẽ xoá sự kiện cũ của lớp đó. Tắt: vẫn xuất, ghi chú “GV báo vắng” nằm trong mô tả.": "When enabled, classes with an absent lecturer are hidden and excluded from exports. The next Calendar sync removes their old events. Otherwise, they remain with an absence note.",
-  "Môn học được ẩn": "Hidden subjects",
-  "Môn trong danh sách này bị ẩn khỏi popup và không xuất ra .ics / Excel / Google Calendar.": "Subjects on this list are hidden and excluded from ICS, spreadsheets, and Google Calendar.",
-  "Nhập": "Enter a",
-  "mã môn": "subject code",
-  "(ví dụ": "(for example",
-  ") hoặc": ") or a",
-  " từ khoá trong tên môn": "keyword in the subject name",
-  "từ khoá trong tên môn": "keyword in the subject name",
-  "＋ Thêm vào blacklist": "+ Add hidden subject",
-  "Kết nối Google Calendar": "Connect Google Calendar",
   "Cần để đồng bộ có màu (Google bỏ qua màu khi import file .ics).": "Connect to sync subject colors. Google ignores colors when importing ICS files.",
   "Nhập Google OAuth Client ID": "Enter your Google OAuth Client ID",
   "Hiện Client ID": "Show Client ID",
@@ -126,37 +100,20 @@ const UI_EN = {
   "Đã lưu ✓": "Saved ✓",
   "Mở cài đặt": "Open settings",
   "Cài đặt": "Settings",
-  "Lịch học · Đại học Tôn Đức Thắng": "Timetable · Ton Duc Thang University",
-  "Nhấn \"Lấy lịch học\" để bắt đầu": "Select “Get schedule” to begin",
   "♫ Lấy lịch học": "Get schedule →",
   "🔗 Mở Student Portal": "Open Student Portal →",
   "Lịch học": "Schedule",
-  "Đồng bộ Google Calendar": "Sync Google Calendar",
-  "Lịch học luôn bên bạn": "Your classes, wherever you go",
-  "Giữ màu từng môn, cập nhật mà không tạo trùng.": "Keep subject colors. Update without duplicates.",
-  "Tải file về máy": "Download a file",
-  "Không cần kết nối": "No connection needed",
+  "Đồng bộ lịch học": "Sync schedule",
   "Ứng dụng lịch": "Calendar file",
-  "Google, Apple, Outlook": "Google, Apple, Outlook",
   "Bảng tính": "Spreadsheet",
   "Excel, Google Sheets": "Excel, Google Sheets",
-  "Đồng bộ lịch học": "Sync schedule",
   "BƯỚC 1 / 2": "STEP 1 / 2",
   "Lấy lịch của tuần này": "Get this week’s schedule",
-  "Mở thời khoá biểu TDTU, rồi lấy lịch để bắt đầu.": "Open your TDTU timetable, then get your schedule to begin.",
-  "Lịch học · ": "Schedule · ",
   "Mã môn bị trùng — dòng bên dưới sẽ ghi đè dòng trên": "Duplicate subject code — the lower row overrides the upper row",
   "Mã môn": "Subject code",
   "Mã môn học": "Subject code",
   "Tên môn (tuỳ chọn)": "Subject name (optional)",
   "Tên môn học": "Subject name",
-  "Xoá": "Delete",
-  "Đưa vào blacklist": "Hide this subject",
-  "Mã môn / từ khoá": "Code / keyword",
-  "Mã môn hoặc từ khóa cần ẩn": "Subject code or keyword to hide",
-  "Ghi chú (tuỳ chọn)": "Note (optional)",
-  "Ghi chú môn ẩn": "Hidden subject note",
-  "Bỏ khỏi blacklist": "Remove from hidden subjects",
   "Đã copy ✓": "Copied ✓",
   "Khôi phục toàn bộ cài đặt về mặc định?": "Restore all settings to their defaults?",
   "Vui lòng mở trang lịch học TDTU trước": "Please open the TDTU timetable first",
@@ -166,15 +123,9 @@ const UI_EN = {
   "🔄 Thử lại": "Try again",
   "Đã tải ": "Loaded ",
   " lớp": " classes",
-  " — ⛔ có ": " — warning: ",
-  " cặp trùng lịch": " overlapping pairs",
   " thành công ✓": " successfully ✓",
-  "↻ Đọc lại lịch": "↻ Refresh schedule",
   "Lỗi: ": "Error: ",
   "Không thể đọc trang": "Could not read the page",
-  "📅 Lấy lịch học": "Get schedule",
-  "🚫 Đã ẩn ": "Hidden: ",
-  " lớp (blacklist / GV báo vắng — chỉnh trong ⚙️ Settings)": " classes (filters / absent lecturer — change in Settings)",
   "CN": "Sun",
   "Thứ 2": "Mon",
   "Thứ 3": "Tue",
@@ -182,10 +133,6 @@ const UI_EN = {
   "Thứ 5": "Thu",
   "Thứ 6": "Fri",
   "Thứ 7": "Sat",
-  "⛔ Phát hiện ": "Warning: ",
-  " cặp lớp trùng lịch": " overlapping class pairs",
-  " (vẫn được xuất / đồng bộ cả hai):": " (both will still be exported / synced):",
-  " · tiết ": " · periods ",
   "🎨 Chưa gán màu (đang dùng màu mặc định): ": "Using the default color for: ",
   "➕ Thêm vào Settings": "+ Assign subject colors",
   "Tất cả lớp trong tuần này đang được ẩn. Bạn vẫn có thể bấm Đồng bộ Google Calendar để tự động dọn sự kiện cũ của tuần này.": "All classes this week are hidden. You can still sync to remove their old Calendar events.",
@@ -210,15 +157,11 @@ const UI_EN = {
   "Tuần ": "Week ",
   "Mở thời khoá biểu trước nhé": "Open your timetable first",
   "Chọn mục Thời khoá biểu": "Open the Timetable page",
-  " lớp học · Đồng bộ hoặc chọn định dạng để tải về.": " classes · Sync or choose a download format.",
   "Đăng nhập cổng sinh viên, rồi mở mục Thời khoá biểu.": "Sign in to the student portal, then open Timetable.",
   "Mở lịch tuần trong cổng sinh viên, rồi quay lại đây.": "Open the weekly timetable in the portal, then return here.",
   "Chuyển đến tuần bạn cần trên trang TDTU, rồi bấm bên dưới.": "Choose your week on the TDTU page, then select Get schedule.",
   "Kiểm tra trang lịch": "Check timetable page",
-  "Đồng bộ lịch học →": "Sync schedule →",
-  "Thiết lập kết nối →": "Add Google Client ID →",
   "Giữ màu từng môn. Cập nhật lịch mà không tạo trùng.": "Keep subject colors. Update without duplicates.",
-  "Lấy Google OAuth Client ID từ Google Cloud và nhập vào Cài đặt để kết nối.": "Get a Google OAuth Client ID from Google Cloud, then add it in Settings to connect.",
   "Phản hồi đăng nhập không hợp lệ": "Invalid sign-in response",
   "Google từ chối: ": "Google denied access: ",
   "Phản hồi đăng nhập không khớp (state)": "Sign-in response does not match (state)",
@@ -244,22 +187,52 @@ const UI_EN = {
   ", giữ nguyên ": ", unchanged ",
   ", xoá ": ", deleted ",
   " sự kiện": " events",
-  "<p class=\"hint\">Chưa có môn nào. Bấm “Thêm môn”.</p>": "<p class=\"hint\">No subjects yet. Select “Add subject”.</p>",
-  "<p class=\"hint\">Blacklist trống.</p>": "<p class=\"hint\">No hidden subjects.</p>",
   "<div class=\"spinner\"></div> Đang lấy lịch...": "<div class=\"spinner\"></div> Getting your schedule…"
 };
-function tr(source) { return SETTINGS.language === 'vi' ? source : (UI_EN[source] ?? source); }
-function applyLanguage(language) {
-  SETTINGS.language = language === 'vi' ? 'vi' : 'en';
-  if (typeof document === 'undefined') return;
-  document.documentElement.lang = SETTINGS.language;
-  document.body.classList.toggle('motion-off', SETTINGS.animateMascot === false);
-  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = tr(el.dataset.i18n); });
-  for (const attr of ['aria-label', 'title', 'placeholder']) {
-    document.querySelectorAll('[data-i18n-' + attr + ']').forEach(el => {
-      el.setAttribute(attr, tr(el.getAttribute('data-i18n-' + attr)));
-    });
+
+let appliedLanguage = null;
+let i18nNodes = null;
+const I18N_ATTRS = ['aria-label', 'title', 'placeholder'];
+
+function getI18nNodes() {
+  if (!i18nNodes) {
+    i18nNodes = {
+      text: Array.from(document.querySelectorAll('[data-i18n]')),
+      attrs: I18N_ATTRS.map(attr => [attr, Array.from(document.querySelectorAll('[data-i18n-' + attr + ']'))])
+    };
   }
+  return i18nNodes;
+}
+
+function tr(source) { return SETTINGS.language === 'vi' ? source : (UI_EN[source] ?? source); }
+
+function applyLanguage(language) {
+  const next = language === 'vi' ? 'vi' : 'en';
+  SETTINGS.language = next;
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = next;
+  document.body.classList.toggle('motion-off', SETTINGS.animateMascot === false);
+  // HTML ships in English by default; skip initial DOM pass unless switching to Vietnamese.
+  if (appliedLanguage === null && next === 'en') {
+    appliedLanguage = 'en';
+    return;
+  }
+  if (appliedLanguage === next) return;
+  const nodes = getI18nNodes();
+  for (let i = 0; i < nodes.text.length; i++) {
+    const el = nodes.text[i];
+    el.textContent = tr(el.dataset.i18n);
+  }
+  for (let a = 0; a < nodes.attrs.length; a++) {
+    const attr = nodes.attrs[a][0];
+    const list = nodes.attrs[a][1];
+    const dataAttr = 'data-i18n-' + attr;
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      el.setAttribute(attr, tr(el.getAttribute(dataAttr)));
+    }
+  }
+  appliedLanguage = next;
 }
 if (typeof document !== 'undefined') applyLanguage('en');
 

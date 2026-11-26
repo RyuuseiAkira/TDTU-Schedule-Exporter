@@ -10,11 +10,16 @@ const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const MAX_EVENTS = 300;        // tối đa số sự kiện / lần đồng bộ
 const MAX_DELETE = 60;         // tối đa số sự kiện được phép xoá / lần
 const MAX_RANGE_DAYS = 62;     // tối đa khoảng ngày được phép dọn
+const SYNC_CONCURRENCY = 5;    // giới hạn request song song tới Google Calendar API
+const API_TIMEOUT_MS = 15000;  // timeout mỗi HTTP request
+const MAX_RETRIES = 3;         // thử lại khi gặp HTTP 429 / 5xx
+const STATUS_THROTTLE_MS = 120;
+const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000;
 const OWN_ID_RE = /^tdtu[0-9a-f]{40}$/;   // id do extension sinh ra (xem eventId)
-const CLIENT_ID_RE = /^[0-9A-Za-z._-]{5,120}\.apps\.googleusercontent\.com$/;
-const CALENDAR_ID_RE = /^(primary|[A-Za-z0-9._%+@#-]{3,255})$/;
 
 let syncing = false;           // khoá: không chạy 2 lần đồng bộ cùng lúc
+let lastRunningSyncWrite = 0;
+let cachedAuth = null;         // chỉ giữ trong RAM của service worker, không lưu xuống storage
 
 ext.runtime.onInstalled.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
@@ -31,17 +36,24 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (syncing) { sendResponse({ started: false, reason: 'busy' }); return false; }
     syncing = true;
     syncToGoogle(message.events, message.range)
-      .catch(err => setSync('error', tr('Lỗi: ') + err.message, true))
+      .catch(err => setSync('error', tr('Lỗi: ') + err.message, true, true))
       .finally(() => { syncing = false; });
     sendResponse({ started: true });
   }
   return false;
 });
 
-function setSync(state, msg, badge) {
-  ext.storage.local.set({ syncStatus: { state, msg, ts: Date.now() } });
-  if (badge) ext.action.setBadgeText({ text: state === 'done' ? '✓' : '!' });
-  else if (state === 'running') ext.action.setBadgeText({ text: '' });
+function setSync(state, msg, badge, force = false) {
+  const now = Date.now();
+  if (state === 'running' && !badge && !force && now - lastRunningSyncWrite < STATUS_THROTTLE_MS) {
+    return;
+  }
+  lastRunningSyncWrite = state === 'running' ? now : 0;
+  ext.storage.local.set({ syncStatus: { state, msg, ts: now } });
+  if (ext.action && typeof ext.action.setBadgeText === 'function') {
+    if (badge) ext.action.setBadgeText({ text: state === 'done' ? '✓' : '!' });
+    else if (state === 'running') ext.action.setBadgeText({ text: '' });
+  }
 }
 
 // ── Kiểm tra dữ liệu nhận từ popup ──────────────────────────────────────────
@@ -79,12 +91,28 @@ function validRange(r) {
   return { from: r.from, to: r.to };
 }
 
-// ── Đăng nhập Google (OAuth implicit flow; chạy được trên Chrome và Edge) ─────
+// ── Đăng nhập Google (OAuth implicit flow; giữ token trong RAM phiên làm việc) ─
 function randomState() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function getToken() {
+function getCachedToken(clientId) {
+  if (!cachedAuth || cachedAuth.clientId !== clientId || Date.now() >= cachedAuth.expiresAt) {
+    cachedAuth = null;
+    return null;
+  }
+  return cachedAuth.token;
+}
+
+function clearCachedToken() {
+  cachedAuth = null;
+}
+
+async function getToken(forceInteractive = false) {
+  if (!forceInteractive) {
+    const reusable = getCachedToken(SETTINGS.clientId);
+    if (reusable) return reusable;
+  }
   const redirect = ext.identity.getRedirectURL();
   const state = randomState();                       // chống CSRF / phản hồi giả
   const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
@@ -105,7 +133,11 @@ async function getToken() {
   if ((params.get('token_type') || 'Bearer').toLowerCase() !== 'bearer') throw new Error(tr('Loại token không hợp lệ'));
   const granted = (params.get('scope') || '').split(/\s+/);
   if (!granted.includes(SCOPE)) throw new Error(tr('Bạn chưa cấp quyền quản lý sự kiện lịch'));
-  return token;                                      // chỉ giữ trong biến cục bộ, không lưu
+  const parsedExpiry = Number.parseInt(params.get('expires_in') || '', 10);
+  const expiresInSec = Number.isFinite(parsedExpiry) ? Math.min(86400, Math.max(60, parsedExpiry)) : 3600;
+  const ttlMs = expiresInSec * 1000 - TOKEN_EXPIRY_BUFFER_MS;
+  cachedAuth = ttlMs > 0 ? { token, expiresAt: Date.now() + ttlMs, clientId: SETTINGS.clientId } : null;
+  return token;
 }
 
 // Google yêu cầu event id: chữ thường a-v và số, 5–1024 ký tự → dùng hex của SHA-1
@@ -114,22 +146,131 @@ async function eventId(key) {
   return 'tdtu' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function api(token, method, path, body) {
-  const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/' +
-    encodeURIComponent(SETTINGS.calendarId || 'primary') + '/events' + path, {
-    method,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
+    }
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
-  if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.json()).error.message; } catch (e) {}
-    const err = new Error('HTTP ' + res.status + (detail ? ' – ' + detail : ''));
-    err.status = res.status;
-    throw err;
+}
+
+function retryDelayMs(res, attempt) {
+  const raw = res && res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
+  if (raw != null) {
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(10000, secs * 1000);
   }
-  if (res.status === 204) return null;   // DELETE thành công, không có nội dung
-  return res.json();
+  return Math.min(5000, 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 150));
+}
+
+function isRetryableStatus(status) {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function api(token, method, path, body, signal) {
+  const url = 'https://www.googleapis.com/calendar/v3/calendars/' +
+    encodeURIComponent(SETTINGS.calendarId || 'primary') + '/events' + path;
+  const serialized = body ? JSON.stringify(body) : undefined;
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (signal && signal.aborted) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    const onParentAbort = () => { if (ac) ac.abort(); };
+    if (ac && signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const timer = ac ? setTimeout(() => { timedOut = true; ac.abort(); }, API_TIMEOUT_MS) : null;
+
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers,
+        body: serialized,
+        signal: ac ? ac.signal : undefined
+      });
+    } catch (err) {
+      if (timedOut) {
+        if (attempt < MAX_RETRIES) {
+          await sleepAbortable(250 * Math.pow(2, attempt), signal);
+          continue;
+        }
+        throw new Error('HTTP timeout');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (ac && signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onParentAbort);
+      }
+    }
+
+    if (!res.ok) {
+      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
+        await sleepAbortable(retryDelayMs(res, attempt), signal);
+        continue;
+      }
+      let detail = '';
+      try { detail = (await res.json()).error.message; } catch (e) {}
+      const err = new Error('HTTP ' + res.status + (detail ? ' – ' + detail : ''));
+      err.status = res.status;
+      throw err;
+    }
+    if (res.status === 204) return null;   // DELETE thành công, không có nội dung
+    return res.json();
+  }
+}
+
+async function runPool(items, limit, worker) {
+  if (!items.length) return;
+  const count = Math.min(limit, items.length);
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  let next = 0;
+  let firstErr = null;
+  const workers = [];
+  for (let w = 0; w < count; w++) {
+    workers.push((async () => {
+      while (!firstErr && (!ac || !ac.signal.aborted)) {
+        const idx = next++;
+        if (idx >= items.length) break;
+        try {
+          await worker(items[idx], idx, ac ? ac.signal : undefined);
+        } catch (err) {
+          if (!firstErr) {
+            firstErr = err;
+            if (ac) ac.abort();
+          }
+          break;
+        }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  if (firstErr) throw firstErr;
 }
 
 // So sánh sự kiện trên Google Calendar với dữ liệu mới để bỏ qua nếu không có gì thay đổi
@@ -183,10 +324,14 @@ async function cleanupStale(token, keepIds, range, existingMap) {
     throw new Error(tr('Có ') + stale.length + tr(' sự kiện cần xoá (> ') + MAX_DELETE + tr('), đã dừng để an toàn. Kiểm tra lại lịch.'));
   }
   let deleted = 0;
-  for (const id of stale) {
-    try { await api(token, 'DELETE', '/' + id); deleted++; }
-    catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
-  }
+  await runPool(stale, SYNC_CONCURRENCY, async (id, _idx, signal) => {
+    try {
+      await api(token, 'DELETE', '/' + id, undefined, signal);
+      deleted++;
+    } catch (err) {
+      if (err.status !== 404 && err.status !== 410) throw err;
+    }
+  });
   return deleted;
 }
 
@@ -211,51 +356,85 @@ async function syncToGoogle(rawEvents, rawRange) {
   }
   if (!events.length && !range) throw new Error(tr('Không có sự kiện để đồng bộ'));
 
-  setSync('running', tr('Đang đăng nhập Google...'));
-  const token = await getToken();
+  let usedCache = Boolean(getCachedToken(SETTINGS.clientId));
+  setSync('running', tr(usedCache ? 'Đang kiểm tra lịch hiện tại...' : 'Đang đăng nhập Google...'), false, true);
+  let token = await getToken(false);
+
+  const idsPromise = Promise.all(events.map(ev => eventId(ev.key)));
 
   let existingMap = null;
   if (range) {
-    setSync('running', tr('Đang kiểm tra lịch hiện tại...'));
-    existingMap = await fetchExisting(token, range);
-  }
-
-  let created = 0, updated = 0, unchanged = 0, deleted = 0;
-  const keepIds = new Set();
-  for (let i = 0; i < events.length; i++) {
-    setSync('running', tr('Đang đồng bộ ') + (i + 1) + '/' + events.length + '...');
-    const id = await eventId(events[i].key);
-    keepIds.add(id);
-    const body = Object.assign({ id }, events[i].body);
-    const ex = existingMap ? existingMap.get(id) : null;
-
-    if (ex && typeof ex.status === 'string') {
-      if (isSameEvent(ex, body)) {
-        unchanged++;
-        continue;
-      }
-      body.status = 'confirmed';
-      await api(token, 'PUT', '/' + id, body);
-      updated++;
-      continue;
-    }
-
+    setSync('running', tr('Đang kiểm tra lịch hiện tại...'), false, true);
     try {
-      await api(token, 'POST', '', body);
-      created++;
+      existingMap = await fetchExisting(token, range);
     } catch (err) {
-      if (err.status !== 409) throw err;
-      // Đã tồn tại (hoặc từng bị xoá) → ghi đè để cập nhật màu/phòng/giờ
-      body.status = 'confirmed';
-      await api(token, 'PUT', '/' + id, body);
-      updated++;
+      if (err.status === 401 && usedCache) {
+        clearCachedToken();
+        usedCache = false;
+        setSync('running', tr('Đang đăng nhập Google...'), false, true);
+        token = await getToken(true);
+        existingMap = await fetchExisting(token, range);
+      } else {
+        throw err;
+      }
     }
   }
+
+  const ids = await idsPromise;
+  const keepIds = new Set(ids);
+  let created = 0, updated = 0, unchanged = 0, deleted = 0, completed = 0;
+
+  async function upsertAll(activeToken) {
+    created = 0; updated = 0; unchanged = 0; completed = 0;
+    await runPool(events, SYNC_CONCURRENCY, async (ev, i, signal) => {
+      const id = ids[i];
+      const body = Object.assign({ id }, ev.body);
+      const ex = existingMap ? existingMap.get(id) : null;
+
+      if (ex && typeof ex.status === 'string') {
+        if (isSameEvent(ex, body)) {
+          unchanged++;
+        } else {
+          body.status = 'confirmed';
+          await api(activeToken, 'PUT', '/' + id, body, signal);
+          updated++;
+        }
+      } else {
+        try {
+          await api(activeToken, 'POST', '', body, signal);
+          created++;
+        } catch (err) {
+          if (err.status !== 409) throw err;
+          // Đã tồn tại (hoặc từng bị xoá) → ghi đè để cập nhật màu/phòng/giờ
+          body.status = 'confirmed';
+          await api(activeToken, 'PUT', '/' + id, body, signal);
+          updated++;
+        }
+      }
+      completed++;
+      setSync('running', tr('Đang đồng bộ ') + completed + '/' + events.length + '...');
+    });
+  }
+
+  try {
+    await upsertAll(token);
+  } catch (err) {
+    if (err.status === 401 && usedCache) {
+      clearCachedToken();
+      usedCache = false;
+      setSync('running', tr('Đang đăng nhập Google...'), false, true);
+      token = await getToken(true);
+      await upsertAll(token);
+    } else {
+      throw err;
+    }
+  }
+
   if (range) {
-    setSync('running', tr('Đang dọn sự kiện cũ...'));
+    setSync('running', tr('Đang dọn sự kiện cũ...'), false, true);
     deleted = await cleanupStale(token, keepIds, range, existingMap);
   }
   const summary = tr('Xong ✓ Tạo mới ') + created + tr(', cập nhật ') + updated +
     (unchanged ? tr(', giữ nguyên ') + unchanged : '') + tr(', xoá ') + deleted + tr(' sự kiện');
-  setSync('done', summary, true);
+  setSync('done', summary, true, true);
 }

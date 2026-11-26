@@ -57,3 +57,55 @@ test('UI pages use only packaged local theme, localization and mascot assets', (
   assert.match(read('theme.css'), /@keyframes mascot-blink/);
   assert.match(read('build.js'), /'assets'/);
 });
+
+test('UI_EN has no duplicate keys and matches default English HTML copy', () => {
+  const src = read('i18n.js');
+  const seen = new Map();
+  for (const m of src.matchAll(/^\s*"((?:[^"\\]|\\.)+)":/gm)) {
+    const k = JSON.parse('"' + m[1] + '"');
+    seen.set(k, (seen.get(k) || 0) + 1);
+  }
+  assert.deepEqual([...seen.entries()].filter(([, c]) => c > 1), []);
+
+  const ctx = context();
+  const uiEn = vm.runInContext('UI_EN', ctx);
+  const decodeHtml = s => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+  for (const file of ['popup.html', 'options.html']) {
+    const html = read(file);
+    for (const m of html.matchAll(/data-i18n="([^"]+)"[^>]*>([^<]*)</g)) {
+      const key = decodeHtml(m[1]), text = decodeHtml(m[2]);
+      assert.equal(uiEn[key], text, `${file} text mismatch for ${key}`);
+    }
+    for (const attr of ['aria-label', 'title', 'placeholder']) {
+      const re = new RegExp(`data-i18n-${attr}="([^"]+)"`, 'g');
+      for (const m of html.matchAll(re)) {
+        const key = decodeHtml(m[1]);
+        assert(Object.prototype.hasOwnProperty.call(uiEn, key), `${file} missing attr key ${attr}: ${key}`);
+      }
+    }
+  }
+});
+
+test('applyLanguage handles idempotent en startup and en -> vi -> en switching', () => {
+  let toggleCalls = 0;
+  const el = { dataset: { i18n: 'Lịch học' }, textContent: 'Schedule', attrs: { 'data-i18n-title': 'Cài đặt', title: 'Settings' }, getAttribute(k) { return this.attrs[k]; }, setAttribute(k, v) { this.attrs[k] = v; } };
+  const document = {
+    documentElement: { lang: 'en' },
+    body: { classList: { toggle() { toggleCalls++; } } },
+    querySelectorAll(sel) {
+      if (sel === '[data-i18n]') return [el];
+      if (sel === '[data-i18n-title]') return [el];
+      return [];
+    }
+  };
+  const ctx = vm.createContext({ chrome: {}, TextEncoder, Date, document });
+  for (const file of ['config.js', 'shared.js', 'i18n.js']) vm.runInContext(read(file), ctx);
+  assert.equal(el.textContent, 'Schedule');
+  vm.runInContext("applyLanguage('vi')", ctx);
+  assert.equal(el.textContent, 'Lịch học');
+  assert.equal(el.attrs.title, 'Cài đặt');
+  vm.runInContext("applyLanguage('en')", ctx);
+  assert.equal(el.textContent, 'Schedule');
+  assert.equal(el.attrs.title, 'Settings');
+  assert(toggleCalls >= 3);
+});
