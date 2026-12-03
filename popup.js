@@ -2,6 +2,8 @@
 // Properly handles rowspan in weekly calendar grid
 
 let scheduleData = [];
+let examSchedule = null;
+let activePage = 'outside';
 let lastOverlapCount = 0;
 let isReadingSchedule = false;
 let selectedDayKey = null; // null means the whole week; this never filters exports.
@@ -17,7 +19,10 @@ function hostOf(url) {
 }
 function isOnPortal(url)   { return hostOf(url) === 'stdportal.tdtu.edu.vn'; }
 function isOnSchedule(url) { return hostOf(url) === 'lichhoc-lichthi.tdtu.edu.vn'; }
-function isOnTDTU(url)     { return isOnPortal(url) || isOnSchedule(url); }
+function schedulePage(url) {
+  if (isOnSchedule(url)) return /^\/xemlichthi\.aspx\/?$/i.test(new URL(url).pathname) ? 'exam' : 'schedule';
+  return isOnPortal(url) ? 'portal' : 'outside';
+}
 
 // ─── TDTU official period times ───────────────────────────────────────────────
 const PERIOD_TIMES = {
@@ -67,7 +72,7 @@ function showGuideMessage() {
   g = document.createElement('div');
   g.id = 'guideMsg';
   g.style.cssText = 'background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:var(--text-dim);line-height:1.6;';
-  g.textContent = tr('Mở mục Thời khoá biểu trong Student Portal, rồi quay lại đây để lấy lịch.');
+  g.textContent = tr('Mở mục Thời khoá biểu hoặc Lịch thi trong Student Portal, rồi quay lại đây.');
   fetchBtn.parentElement.insertBefore(g, fetchBtn);
 }
 function hideGuideMessage() {
@@ -80,33 +85,53 @@ fetchBtn.addEventListener('click', async () => {
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   const url = tab ? tab.url : '';
 
-  if (!isOnTDTU(url)) {
+  activePage = schedulePage(url);
+  if (activePage === 'outside') {
     notOnPortal.style.display = 'block';
     fetchBtn.style.display = 'none';
-    setStatus('error', tr('Vui lòng mở trang lịch học TDTU trước'));
+    setStatus('error', tr('Mở trang lịch học hoặc lịch thi TDTU trước.'));
     return;
   }
-  if (isOnPortal(url) && !isOnSchedule(url)) {
+  if (activePage === 'portal') {
     showGuideMessage();
-    setStatus('error', tr('Đang ở Student Portal — cần mở trang Thời khoá biểu'));
+    setStatus('error', tr('Mở mục Thời khoá biểu hoặc Lịch thi.'));
     return;
   }
 
   notOnPortal.style.display = 'none';
   hideGuideMessage();
   setReadingState(true);
-  fetchBtn.innerHTML = tr('<div class="spinner"></div> Đang lấy lịch...');
-  setStatus('loading', tr('Đang đọc lịch theo tuần...'));
+  const readingExams = activePage === 'exam';
+  fetchBtn.innerHTML = readingExams ? tr('Đang đọc lịch thi…') : tr('<div class="spinner"></div> Đang lấy lịch...');
+  setStatus('loading', tr(readingExams ? 'Đang đọc lịch thi…' : 'Đang đọc lịch theo tuần...'));
   syncStatusEl.style.display = 'none';
 
   try {
     const result = await ext.scripting.executeScript({
       target: { tabId: tab.id },
-      func: scrapeWeeklyCalendar
+      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar
     });
 
     // Dữ liệu đến từ trang web → không tin cậy: kiểm tra kiểu / độ dài / khoảng giá trị
     const rawData = result[0] && result[0].result;
+    if (readingExams) {
+      const exams = sanitizeExamSchedule(rawData);
+      if (!exams?.exams.length) {
+        clearScheduleView();
+        setStatus('error', tr('Không tìm thấy ca thi có đủ ngày, giờ và thời lượng trong mục đang mở.'));
+        fetchBtn.textContent = tr('🔄 Thử lại');
+        return;
+      }
+      scheduleData = [];
+      examSchedule = exams;
+      renderExamSchedule();
+      document.body.classList.add('schedule-ready');
+      scheduleContainer.open = true;
+      scheduleContainer.classList.add('visible');
+      exportBtns.style.display = 'grid';
+      updateWorkflow('ready');
+      return;
+    }
     if (rawData && rawData.view === 'general') {
       clearScheduleView();
       document.getElementById('workflowTitle').textContent = tr('Chuyển sang lịch theo tuần');
@@ -126,11 +151,11 @@ fetchBtn.addEventListener('click', async () => {
     }
 
     selectedDayKey = null;
+    examSchedule = null;
     scheduleData = data;
     renderSchedule(data);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('Có lớp trùng giờ. Xem nhãn trong danh sách.') : tr('Đã tải ') + visibleData().length + tr(' lớp') + tr(' thành công ✓'));
-    fetchBtn.textContent = tr('Làm mới');
     document.body.classList.add('schedule-ready');
     scheduleContainer.open = lastOverlapCount > 0 || !visibleData().length;
     updateWorkflow('ready');
@@ -173,7 +198,8 @@ function getDateFormatters() {
       shortDay: new Intl.DateTimeFormat(locale, { weekday: 'short', day: '2-digit', month: '2-digit' }),
       weekdayShort: new Intl.DateTimeFormat(locale, { weekday: 'short' }),
       longDate: new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' }),
-      numericDate: new Intl.DateTimeFormat(locale)
+      numericDate: new Intl.DateTimeFormat(locale),
+      examDate: new Intl.DateTimeFormat(locale, {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'})
     };
   }
   return DATE_FMT_CACHE[locale];
@@ -183,7 +209,46 @@ function fmtShortDate(d) {
   return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0');
 }
 
+function visibleExams() {
+  return examSchedule.exams.filter(exam => !isBlacklisted(exam));
+}
+
+function renderExamSchedule() {
+  const exams = visibleExams();
+  const hidden = examSchedule.exams.length - exams.length;
+  const label = document.getElementById('scheduleLabel');
+  countBadge.textContent = exams.length;
+  label.replaceChildren(document.createTextNode(tr('Lịch thi') + ' '), countBadge);
+  classList.setAttribute('aria-label', tr('Danh sách ca thi'));
+  document.getElementById('overlapWarn').style.display = 'none';
+  document.getElementById('colorHint').style.display = 'none';
+  document.getElementById('hiddenNote')?.remove();
+  lastOverlapCount = 0;
+  const list = document.createDocumentFragment();
+  if (hidden) {
+    list.appendChild(h('p', {id: 'hiddenNote', text: tr('Ca thi bị ẩn theo bộ lọc: ') + hidden}));
+  }
+  const fmt = getDateFormatters().examDate;
+  const showDate = datetime => fmt.format(new Date(datetime + 'Z'));
+  for (const exam of exams) {
+    const card = h('div', {class: 'class-card'});
+    card.style.setProperty('--subject-color', colorForClass(exam).hex);
+    const sameDay = exam.start.slice(0, 10) === exam.end.slice(0, 10);
+    const time = exam.start.slice(11, 16) + '–' + (sameDay ? '' : showDate(exam.end) + ' ') + exam.end.slice(11, 16);
+    const meta = h('div', {class: 'class-meta'}, [
+      h('span', {class: 'badge day', text: showDate(exam.start)}),
+      h('span', {class: 'badge time', text: time})
+    ]);
+    if (exam.room) meta.appendChild(h('span', {class: 'badge room', text: exam.room}));
+    if (exam.group) meta.appendChild(h('span', {class: 'badge', text: exam.group}));
+    card.append(h('div', {class: 'class-name', text: exam.name}), meta);
+    list.appendChild(card);
+  }
+  classList.replaceChildren(list);
+}
+
 function renderSchedule(all) {
+  classList.setAttribute('aria-label', tr('Danh sách lớp'));
   const data = all.filter(function(c) { return !isExcluded(c); });
   const dayBuckets = new Map();
   for (let i = 0; i < data.length; i++) {
@@ -693,7 +758,7 @@ function setSyncUI(state, msg) { // state: running | done | error
   syncStatusEl.appendChild(state === 'running' ? h('div', { 'class': 'spinner' }) : h('span', { text: state === 'done' ? '✅' : '❌' }));
   syncStatusEl.appendChild(h('span', { 'class': 'msg', text: msg }));
   syncStatusEl.style.display = 'flex';
-  syncGoogleBtn.disabled = state === 'running';
+  syncGoogleBtn.disabled = state === 'running' || (examSchedule !== null && !visibleExams().length);
   fetchBtn.disabled = state === 'running';
   syncGoogleBtn.textContent = '';
   if (state === 'running') {
@@ -710,7 +775,8 @@ function setSyncUI(state, msg) { // state: running | done | error
 }
 
 syncGoogleBtn.addEventListener('click', function() {
-  if (!scheduleData.length) return;
+  const exams = examSchedule ? visibleExams() : null;
+  if (exams ? !exams.length : !scheduleData.length) return;
   if (!SETTINGS.clientId) {
     ext.runtime.openOptionsPage();
     return;
@@ -718,8 +784,9 @@ syncGoogleBtn.addEventListener('click', function() {
   setSyncUI('running', tr('Đang mở cửa sổ đăng nhập Google...'));
   Promise.resolve(ext.runtime.sendMessage({
     type: 'syncGoogle',
-    events: buildGoogleEvents(visibleData()),
-    range: weekRange(scheduleData)
+    ...(exams
+      ? { kind: 'exam', events: buildGoogleExamEvents(exams) }
+      : { events: buildGoogleEvents(visibleData()), range: weekRange(scheduleData) })
   })).then(function(result) {
     if (result && result.started === false) {
       setSyncUI(result.reason === 'busy' ? 'running' : 'error', tr(result.reason === 'busy' ? 'Đồng bộ đang chạy. Vui lòng chờ hoàn tất.' : 'Không bắt đầu được đồng bộ. Vui lòng thử lại.'));
@@ -740,7 +807,12 @@ function showSyncStatus(s) {
 ext.storage.onChanged.addListener(function(ch, area) {
   if (area !== 'local') return;
   if (ch.syncStatus) showSyncStatus(ch.syncStatus.newValue);
-  if (ch.settings) loadSettings().then(function() { applyLanguage(SETTINGS.language); if (scheduleData.length) { renderSchedule(scheduleData); updateWorkflow('ready'); } });
+  if (ch.settings) loadSettings().then(function() {
+    applyLanguage(SETTINGS.language);
+    if (examSchedule) renderExamSchedule();
+    else if (scheduleData.length) renderSchedule(scheduleData);
+    updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+  });
 });
 
 // ─── Export CSV ───────────────────────────────────────────────────────────────
@@ -805,7 +877,8 @@ function downloadFile(name, content, mime) {
     ext.runtime.openOptionsPage();
   });
   var url = tabs[0] ? tabs[0].url : '';
-  updateWorkflow(isOnSchedule(url) ? 'schedule' : isOnPortal(url) ? 'portal' : 'outside');
+  activePage = schedulePage(url);
+  updateWorkflow(activePage);
 
   if (stored.syncStatus) {
     const age = Date.now() - (stored.syncStatus.ts || 0);
@@ -820,20 +893,44 @@ function downloadFile(name, content, mime) {
 // One clear next action for each point in the workflow.
 function updateWorkflow(stage) {
   const ready = stage === 'ready';
+  const exams = stage === 'exam' || (ready && examSchedule !== null);
   document.getElementById('workflowStep').textContent = ready ? tr('LỊCH ĐÃ SẴN SÀNG') : tr('BƯỚC 1 / 2');
-  document.getElementById('workflowTitle').textContent = ready ? (() => { const r = weekRange(scheduleData); return tr('Tuần ') + fmtShortDate(new Date(r.from + 'T00:00:00')) + ' – ' + fmtShortDate(new Date(new Date(r.to + 'T00:00:00').getTime() - 86400000)); })() : stage === 'outside' ? tr('Mở thời khoá biểu trước nhé') : stage === 'portal' ? tr('Chọn mục Thời khoá biểu') : tr('Lấy lịch của tuần này');
-  document.getElementById('workflowHint').textContent = ready ? tr('Kiểm tra lịch rồi đồng bộ hoặc tải file.') : stage === 'outside' ? tr('Đăng nhập cổng sinh viên, rồi mở mục Thời khoá biểu.') : stage === 'portal' ? tr('Mở lịch tuần trong cổng sinh viên, rồi quay lại đây.') : tr('Chuyển đến tuần bạn cần trên trang TDTU, rồi bấm bên dưới.');
+  const title = document.getElementById('workflowTitle');
+  const hint = document.getElementById('workflowHint');
+  if (exams) {
+    if (ready) {
+      const kindLabel = {midterm: 'Thi giữa kỳ', final: 'Thi cuối kỳ', 'second-final': 'Thi cuối kỳ lần 2'};
+      title.textContent = [tr(kindLabel[examSchedule.kind]), examSchedule.termName].filter(Boolean).join(' · ');
+    } else {
+      title.textContent = tr('Lấy lịch thi');
+    }
+    hint.textContent = tr(ready ? 'Kiểm tra ca thi rồi đồng bộ với Google Calendar.' : 'Chọn học kỳ và đợt thi trên trang TDTU, rồi bấm bên dưới.');
+  } else {
+    title.textContent = ready ? (() => { const r = weekRange(scheduleData); return tr('Tuần ') + fmtShortDate(new Date(r.from + 'T00:00:00')) + ' – ' + fmtShortDate(new Date(new Date(r.to + 'T00:00:00').getTime() - 86400000)); })() : stage === 'outside' ? tr('Mở trang lịch TDTU') : stage === 'portal' ? tr('Mở mục Thời khoá biểu hoặc Lịch thi.') : tr('Lấy lịch của tuần này');
+    hint.textContent = ready ? tr('Kiểm tra lịch rồi đồng bộ hoặc tải file.') : stage === 'outside' ? tr('Đăng nhập cổng sinh viên rồi mở Thời khoá biểu hoặc Lịch thi.') : stage === 'portal' ? tr('Mở mục Thời khoá biểu hoặc Lịch thi trong Student Portal, rồi quay lại đây.') : tr('Chuyển đến tuần bạn cần trên trang TDTU, rồi bấm bên dưới.');
+  }
   document.body.dataset.stage = stage;
-  document.getElementById('weekStrip').hidden = !ready;
-  document.getElementById('dayViewTools').hidden = !ready;
-  document.getElementById('dayViewHint').hidden = !ready || !selectedDayKey;
+  document.body.dataset.page = activePage;
+  document.getElementById('weekStrip').hidden = !ready || exams;
+  document.getElementById('dayViewTools').hidden = !ready || exams;
+  document.getElementById('dayViewHint').hidden = !ready || exams || !selectedDayKey;
+  document.getElementById('exportDivider').hidden = exams;
+  downloadBtn.hidden = exams;
   notOnPortal.style.display = stage === 'outside' ? 'block' : 'none';
   fetchBtn.style.display = stage === 'outside' ? 'none' : '';
   if (!ready) {
-    setStatus('idle', tr('Sẵn sàng lấy lịch học.'));
+    setStatus('idle', tr(exams ? 'Sẵn sàng lấy lịch thi.' : 'Sẵn sàng lấy lịch học.'));
+    fetchBtn.textContent = tr(exams ? 'Lấy lịch thi' : '♫ Lấy lịch học');
     if (stage === 'portal') fetchBtn.textContent = tr('Kiểm tra trang lịch');
   } else {
-    if (!lastOverlapCount) setStatus('success', tr('Lịch đã sẵn sàng để đồng bộ hoặc tải về.'));
+    fetchBtn.textContent = tr('Làm mới');
+    if (exams) {
+      const hasExams = visibleExams().length > 0;
+      setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'Lịch thi đã sẵn sàng để đồng bộ.' : 'Tất cả ca thi đang được ẩn theo bộ lọc.'));
+      syncGoogleBtn.disabled = !hasExams || isReadingSchedule || syncStatusEl.dataset.syncState === 'running';
+    } else if (!lastOverlapCount) {
+      setStatus('success', tr('Lịch đã sẵn sàng để đồng bộ hoặc tải về.'));
+    }
     syncGoogleBtn.textContent = SETTINGS.clientId ? tr('Đồng bộ với Google Calendar') : tr('Kết nối Google Calendar');
     document.getElementById('syncCaption').textContent = SETTINGS.clientId ? tr('Giữ màu từng môn. Cập nhật lịch mà không tạo trùng.') : tr('Nhập Google OAuth Client ID trong Cài đặt để kết nối.');
   }
@@ -879,7 +976,7 @@ function setReadingState(reading) {
   document.querySelectorAll('.week-day, #allDaysBtn').forEach(button => { button.disabled = reading; });
   document.querySelector('.timetable-panel').setAttribute('aria-busy', String(reading));
   fetchBtn.disabled = reading;
-  syncGoogleBtn.disabled = reading;
+  syncGoogleBtn.disabled = reading || (examSchedule !== null && !visibleExams().length);
   exportICS.disabled = reading || !visibleData().length;
   exportExcel.disabled = reading || !visibleData().length;
   downloadBtn.disabled = reading || !visibleData().length;
@@ -888,6 +985,7 @@ function setReadingState(reading) {
 function clearScheduleView() {
   if (exportDialog.open) exportDialog.close();
   scheduleData = [];
+  examSchedule = null;
   selectedDayKey = null;
   lastOverlapCount = 0;
   classList.replaceChildren();
@@ -896,7 +994,7 @@ function clearScheduleView() {
   scheduleContainer.classList.remove('visible');
   exportBtns.style.display = 'none';
   document.getElementById('weekStrip').replaceChildren();
-  updateWorkflow('schedule');
+  updateWorkflow(activePage);
 }
 
 function dayKey(date) {

@@ -97,6 +97,7 @@ test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory toke
   const id1 = makeId(events[1].key);
   const staleA = 'tdtu' + 'a'.repeat(40);
   const staleB = 'tdtu' + 'b'.repeat(40);
+  const examId = 'tdtuexam' + 'a'.repeat(40);
 
   const fetchMock = async (url, opts) => {
     inFlight++;
@@ -117,6 +118,7 @@ test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory toke
             { id: id1, status: 'confirmed', summary: 'Môn 1', location: 'OLD', description: '', colorId: '1', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } },
             { id: staleA, status: 'confirmed', summary: 'Old A' },
             { id: staleB, status: 'confirmed', summary: 'Old B' },
+            { id: examId, status: 'confirmed', summary: 'Exam in the same week' },
             { id: 'user_custom_1', status: 'confirmed', summary: 'Personal' }
           ]
         })
@@ -157,6 +159,58 @@ test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory toke
   invalidatedOnce = true;
   await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
   assert.equal(authCalls, 2);
+});
+
+test('exam sync validates times, updates rescheduled exams, and leaves other events alone', async () => {
+  const ctx = setup();
+  vm.runInContext(read('exam.js'), ctx);
+  Object.assign(ctx, {
+    crypto: require('node:crypto').webcrypto, AbortController, setTimeout, clearTimeout
+  });
+  ctx.chrome.storage.local.set = async () => {};
+  vm.runInContext("getToken = async () => 'mock-token'", ctx);
+
+  const stored = new Map();
+  const calls = [];
+  ctx.fetch = async (url, { method, body }) => {
+    calls.push(method);
+    const id = new URL(url).pathname.split('/').pop();
+    const data = method === 'GET' ? stored.get(id) : JSON.parse(body);
+    if (!data) return { ok: false, status: 404, json: async () => ({}) };
+    if (method !== 'GET') {
+      data.status = 'confirmed';
+      for (const key of ['start', 'end']) data[key].dateTime += '+07:00';
+      stored.set(data.id, data);
+    }
+    return { ok: true, status: 200, json: async () => data };
+  };
+  ctx.raw = {
+    termId: '136', kind: 'final',
+    exams: [
+      { name: 'Example', code: 'D02031', group: 'Nhóm 5', room: 'A707', start: '2026-12-31T23:30:00', duration: 60 },
+      { name: 'Invalid date', code: '123456', start: '2026-02-29T11:00:00', duration: 60 },
+      { name: 'Invalid time', code: '123456', start: '2026-12-12T24:00:00', duration: 60 }
+    ]
+  };
+  const events = () => vm.runInContext('buildGoogleExamEvents(sanitizeExamSchedule(raw).exams)', ctx);
+  const first = events();
+  assert.equal(first.length, 1);
+  assert.equal(first[0].body.end.dateTime, '2027-01-01T00:30:00');
+  assert.equal(first[0].body.location, 'A707');
+  ctx.events = first;
+  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
+  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
+  assert.deepEqual(calls, ['GET', 'POST', 'GET']);
+
+  ctx.raw.exams[0].start = '2026-09-01T15:30:00';
+  ctx.events = events();
+  assert.equal(ctx.events[0].key, first[0].key);
+  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
+  assert.deepEqual(calls, ['GET', 'POST', 'GET', 'GET', 'PUT']);
+  assert.equal(stored.size, 1);
+  const [event] = stored.values();
+  assert.match(event.id, /^tdtuexam[0-9a-f]{40}$/);
+  assert.equal(event.start.dateTime, '2026-09-01T15:30:00+07:00');
 });
 
 test('blockText extracts lines across <br> and nested elements without cloning', () => {

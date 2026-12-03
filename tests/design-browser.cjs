@@ -27,7 +27,7 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       window.chrome = {
         storage: {
           local: {
-            get: async key => ({ [key]: JSON.parse(localStorage.getItem(key) || 'null') }),
+            get: async keys => Object.fromEntries([keys].flat().map(key => [key, JSON.parse(localStorage.getItem(key) || 'null')])),
             set: async object => {
               if (window.failSave) throw Error('Storage failed');
               for (const key in object) {

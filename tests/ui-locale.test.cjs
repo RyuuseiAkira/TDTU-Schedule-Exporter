@@ -49,8 +49,9 @@ test('UI pages use only packaged local theme, localization and mascot assets', (
     assert.match(source, /class="mascot-avatar"/);
     assert.match(source, /href="theme.css"/);
     assert.doesNotMatch(source, /toggleAmbience|miku-friend|ambience.js/);
-    assert.match(source, /https:\/\/github.com\/RyuuseiAkira\/TDTU-Schedule-Exporter/);
   }
+  assert.doesNotMatch(read('popup.html'), /quiet-footer/);
+  assert.match(read('options.html'), /https:\/\/github.com\/RyuuseiAkira\/TDTU-Schedule-Exporter/);
   assert.match(read('theme.css'), /prefers-reduced-motion:reduce/);
   assert.doesNotMatch(read('assets/miku-avatar.svg'), /<script|<foreignObject|<image/);
   assert.match(read('assets/miku-avatar.svg'), /class="mascot-eyes"/);

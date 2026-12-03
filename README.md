@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension that reads your weekly TDTU timetable. Download it as an ICS calendar file or CSV spreadsheet, or sync it to Google Calendar with a different color for each subject.
+A Chrome, Edge, and Firefox extension for TDTU schedules. Download your weekly timetable as an ICS calendar file or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors.
 
 This is a personal project, not affiliated with TDTU or Google. Based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
@@ -66,6 +66,15 @@ Click a day in the week strip to review only its classes, or choose **All week**
 Only the week displayed on the TDTU page is read. To get another week, change it on the page and choose **Refresh**. Google Calendar ignores subject colors when importing ICS files; use direct sync if you want colors.
 
 The interface starts in English. Change it under **Settings → Appearance → Interface language**.
+
+## Sync exams
+
+1. Open **Exam Schedule / Lịch thi** from the TDTU Student Portal.
+2. Select the semester and exam tab you want to sync.
+3. Open the extension, choose **Get exam schedule**, and review the dated exams.
+4. Choose **Sync to Google Calendar**. Use the same Calendar setup as for classes.
+
+Events use the portal’s start time, duration, and room. Subject colors and hidden-subject filters also apply to exams. Sync each exam tab you need. Syncing the same tab again updates matching events. If an exam disappears from the portal, remove its old event from Google Calendar manually.
 
 ## Connect Google Calendar
 
@@ -203,7 +212,7 @@ If you already imported an ICS file into the same calendar, those imported event
 
 The extension reads the timetable you request and stores preferences locally in your browser. It has no application server. Google sign-in and Calendar requests are used when you start sync; the access token is not persisted. You can revoke access from [your Google account's connections](https://myaccount.google.com/permissions).
 
-Only the displayed week is read. If TDTU changes its page structure, schedule reading may need an update. Events use the destination calendar's default reminders.
+The extension reads the displayed timetable week or the selected exam tab. If TDTU changes its page structure, schedule reading may need an update. Events use the destination calendar's default reminders.
 
 ## License
 

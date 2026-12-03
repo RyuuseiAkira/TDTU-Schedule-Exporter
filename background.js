@@ -35,7 +35,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'syncGoogle') {
     if (syncing) { sendResponse({ started: false, reason: 'busy' }); return false; }
     syncing = true;
-    syncToGoogle(message.events, message.range)
+    syncToGoogle(message.events, message.range, message.kind === 'exam')
       .catch(err => setSync('error', tr('Lỗi: ') + err.message, true, true))
       .finally(() => { syncing = false; });
     sendResponse({ started: true });
@@ -141,9 +141,10 @@ async function getToken(forceInteractive = false) {
 }
 
 // Google yêu cầu event id: chữ thường a-v và số, 5–1024 ký tự → dùng hex của SHA-1
-async function eventId(key) {
-  const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode('tdtu|' + key));
-  return 'tdtu' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+async function eventId(key, isExam = false) {
+  const prefix = isExam ? 'tdtuexam' : 'tdtu';
+  const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(prefix + '|' + key));
+  return prefix + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 function sleepAbortable(ms, signal) {
@@ -335,13 +336,14 @@ async function cleanupStale(token, keepIds, range, existingMap) {
   return deleted;
 }
 
-async function syncToGoogle(rawEvents, rawRange) {
+async function syncToGoogle(rawEvents, rawRange, isExam = false) {
   await loadSettings();
   if (!CLIENT_ID_RE.test(SETTINGS.clientId || '')) throw new Error(tr('Google Client ID chưa nhập hoặc sai định dạng — mở ⚙️ Settings'));
   if (!CALENDAR_ID_RE.test(SETTINGS.calendarId || 'primary')) throw new Error(tr('Calendar ID không hợp lệ — mở ⚙️ Settings'));
 
   if (!Array.isArray(rawEvents)) throw new Error(tr('Dữ liệu đồng bộ không hợp lệ'));
   if (rawEvents.length > MAX_EVENTS) throw new Error(tr('Quá nhiều sự kiện (') + rawEvents.length + ' > ' + MAX_EVENTS + ')');
+  if (isExam && rawRange != null) throw new Error(tr('Khoảng ngày đồng bộ không hợp lệ'));
   const range = rawRange == null ? null : validRange(rawRange);
   if (rawRange != null && !range) throw new Error(tr('Khoảng ngày đồng bộ không hợp lệ'));
 
@@ -360,7 +362,7 @@ async function syncToGoogle(rawEvents, rawRange) {
   setSync('running', tr(usedCache ? 'Đang kiểm tra lịch hiện tại...' : 'Đang đăng nhập Google...'), false, true);
   let token = await getToken(false);
 
-  const idsPromise = Promise.all(events.map(ev => eventId(ev.key)));
+  const idsPromise = Promise.all(events.map(ev => eventId(ev.key, isExam)));
 
   let existingMap = null;
   if (range) {
@@ -389,7 +391,15 @@ async function syncToGoogle(rawEvents, rawRange) {
     await runPool(events, SYNC_CONCURRENCY, async (ev, i, signal) => {
       const id = ids[i];
       const body = Object.assign({ id }, ev.body);
-      const ex = existingMap ? existingMap.get(id) : null;
+      let ex = existingMap ? existingMap.get(id) : null;
+      // Exam dates can span a semester. Look up each exam by ID instead of using a weekly sweep.
+      if (isExam) {
+        try {
+          ex = await api(activeToken, 'GET', '/' + id, undefined, signal);
+        } catch (err) {
+          if (err.status !== 404 && err.status !== 410) throw err;
+        }
+      }
 
       if (ex && typeof ex.status === 'string') {
         if (isSameEvent(ex, body)) {

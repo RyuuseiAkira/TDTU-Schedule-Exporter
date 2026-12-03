@@ -13,7 +13,7 @@
 <button type="button" class="btn btn-primary" id="syncGoogle" data-i18n="Đồng bộ lịch học">Sync schedule</button>
 <div id="syncStatus" class="sync-status" style="display:none" role="status" aria-live="polite"></div>
 <p class="destination-description" id="syncCaption"></p>
-<div class="export-divider"><span data-i18n="Hoặc tải file">Or download</span></div>
+<div class="export-divider" id="exportDivider"><span data-i18n="Hoặc tải file">Or download</span></div>
 <button type="button" id="downloadBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span data-i18n="Tải lịch về máy…">Download schedule…</span></button>
 </div></div>
 <div class="talk"><div class="mascot-head"><svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
@@ -49,7 +49,7 @@
         <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
         <!-- giọt mồ hôi: chỉ hiện khi có lỗi -->
         <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
-      </svg></div><div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText"></span></div></div></main><footer class="quiet-footer"><span>Miku / v1.9.0</span><a href="https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter" target="_blank" rel="noopener noreferrer">GitHub</a></footer>
+      </svg></div><div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText"></span></div></div></main>
 <dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
 <h2 id="exportDialogTitle" data-i18n="Chọn định dạng tải về">Choose a download format</h2>
 <p id="exportDialogHint" data-i18n="File gồm các lớp hợp lệ của cả tuần, không chỉ ngày đang xem.">Includes all eligible classes for the week, not just the day you are viewing.</p>
@@ -59,4 +59,4 @@
 </div>
 <form method="dialog"><button class="format-cancel" data-i18n="Huỷ">Cancel</button></form>
 </dialog>
-<script src="config.js"></script><script src="shared.js"></script><script src="i18n.js"></script><script src="popup.js"></script></body></html>
+<script src="config.js"></script><script src="shared.js"></script><script src="i18n.js"></script><script src="exam.js"></script><script src="popup.js"></script></body></html>

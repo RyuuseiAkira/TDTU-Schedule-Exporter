@@ -25,7 +25,7 @@ const GECKO_ID = 'tdtu-schedule-exporter@example.com';
 // Danh sách trắng: chỉ các file này mới được đóng gói (không bao giờ lẫn file .ics / .html cá nhân).
 // Thêm file nguồn mới thì nhớ thêm vào đây.
 const FILES = ['background.js', 'config.js', 'options.html', 'options.js',
-               'popup.html', 'popup.js', 'shared.js', 'theme.css', 'assets', 'i18n.js', 'icons', 'LICENSE'];
+               'popup.html', 'popup.js', 'exam.js', 'shared.js', 'theme.css', 'assets', 'i18n.js', 'icons', 'LICENSE'];
 
 const base = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 

@@ -6,7 +6,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Extension cho Chrome, Edge và Firefox giúp đọc thời khoá biểu TDTU theo tuần. Bạn có thể tải lịch dưới dạng ICS, tải bảng tính CSV hoặc đồng bộ lên Google Calendar với màu riêng cho từng môn.
+Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU. Bạn có thể tải thời khoá biểu tuần dưới dạng ICS hoặc CSV, hoặc đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng cho từng môn.
 
 Đây là dự án cá nhân, không liên kết với TDTU hoặc Google. Dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
@@ -66,6 +66,15 @@ Bấm một ngày trên thanh tuần để xem các ca của riêng ngày đó, 
 Extension chỉ đọc tuần đang hiển thị trên trang TDTU. Muốn lấy tuần khác, chuyển tuần trên trang rồi bấm **Làm mới**. Google Calendar không giữ màu theo môn khi nhập file ICS; muốn giữ màu, hãy dùng đồng bộ trực tiếp.
 
 Giao diện mặc định là tiếng Anh. Đổi sang tiếng Việt tại **Settings → Appearance → Interface language → Tiếng Việt**.
+
+## Đồng bộ lịch thi
+
+1. Mở **Lịch thi / Exam Schedule** từ Cổng thông tin sinh viên TDTU.
+2. Chọn học kỳ và đợt thi cần đồng bộ.
+3. Mở tiện ích, bấm **Lấy lịch thi** và kiểm tra các ca thi.
+4. Bấm **Đồng bộ với Google Calendar**. Dùng chung cấu hình Google Calendar với lịch học.
+
+Sự kiện dùng giờ bắt đầu, thời lượng và phòng thi trên cổng sinh viên. Màu môn học và bộ lọc ẩn môn cũng áp dụng cho lịch thi. Đồng bộ từng đợt thi bạn cần. Khi đồng bộ lại cùng một đợt, tiện ích cập nhật các sự kiện tương ứng. Nếu một ca thi biến mất khỏi cổng sinh viên, bạn cần xoá sự kiện cũ trong Google Calendar.
 
 ## Kết nối Google Calendar
 
@@ -201,9 +210,9 @@ Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nh�
 
 ## Dữ liệu và giới hạn
 
-Extension đọc thời khoá biểu khi bạn yêu cầu và lưu tuỳ chọn cục bộ trong trình duyệt. Không có máy chủ ứng dụng riêng. Đăng nhập Google và các yêu cầu Calendar được dùng khi bạn bắt đầu đồng bộ; access token không được lưu lâu dài. Có thể thu hồi quyền tại [trang kết nối của tài khoản Google](https://myaccount.google.com/permissions).
+Tiện ích đọc lịch học hoặc lịch thi khi bạn yêu cầu và lưu tuỳ chọn cục bộ trong trình duyệt. Không có máy chủ ứng dụng riêng. Đăng nhập Google và các yêu cầu Calendar được dùng khi bạn bắt đầu đồng bộ; access token không được lưu lâu dài. Có thể thu hồi quyền tại [trang kết nối của tài khoản Google](https://myaccount.google.com/permissions).
 
-Chỉ tuần đang hiển thị được đọc. Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Sự kiện dùng nhắc nhở mặc định của lịch đích.
+Tiện ích đọc tuần đang hiển thị hoặc mục lịch thi đang mở. Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Sự kiện dùng nhắc nhở mặc định của lịch đích.
 
 ## Giấy phép
 
