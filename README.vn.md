@@ -8,6 +8,8 @@
 
 Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU. Bạn có thể tải thời khoá biểu tuần dưới dạng ICS hoặc CSV, hoặc đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng cho từng môn.
 
+[Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
+
 Đây là dự án cá nhân, không liên kết với TDTU hoặc Google. Dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
 ## Xem trước
@@ -74,7 +76,9 @@ Giao diện mặc định là tiếng Anh. Đổi sang tiếng Việt tại **Se
 3. Mở tiện ích, bấm **Lấy lịch thi** và kiểm tra các ca thi.
 4. Bấm **Đồng bộ với Google Calendar**. Dùng chung cấu hình Google Calendar với lịch học.
 
-Sự kiện dùng giờ bắt đầu, thời lượng và phòng thi trên cổng sinh viên. Màu môn học và bộ lọc ẩn môn cũng áp dụng cho lịch thi. Đồng bộ từng đợt thi bạn cần. Khi đồng bộ lại cùng một đợt, tiện ích cập nhật các sự kiện tương ứng. Nếu một ca thi biến mất khỏi cổng sinh viên, bạn cần xoá sự kiện cũ trong Google Calendar.
+Sự kiện dùng ngày thi, giờ bắt đầu, thời lượng và phòng thi trên cổng sinh viên. Ca thi cần có ngày, giờ bắt đầu và thời lượng hợp lệ để xuất hiện trong danh sách. Màu môn học và bộ lọc ẩn môn cũng áp dụng cho lịch thi.
+
+Để đồng bộ đợt thi khác, chọn đợt đó trên cổng sinh viên rồi bấm **Làm mới** trong tiện ích. Khi đồng bộ lại cùng một đợt, tiện ích cập nhật các sự kiện tương ứng. Nếu một ca thi biến mất khỏi cổng sinh viên, bạn cần xoá sự kiện cũ trong Google Calendar.
 
 ## Kết nối Google Calendar
 
@@ -160,8 +164,8 @@ Quay lại **Cài đặt extension → Kết nối Google Calendar**:
 
 ### 6. Đồng bộ lần đầu
 
-1. Trở lại trang thời khoá biểu TDTU, chọn tuần cần lấy.
-2. Mở extension → **Lấy lịch học** → **Đồng bộ với Google Calendar**.
+1. Mở thời khoá biểu TDTU và chọn tuần, hoặc mở **Lịch thi** rồi chọn học kỳ và đợt thi.
+2. Mở tiện ích, bấm **Lấy lịch học** hoặc **Lấy lịch thi**, rồi bấm **Đồng bộ với Google Calendar**.
 3. Trong cửa sổ Google, chọn tài khoản đã thêm vào **Test users**, xem quyền được yêu cầu và đồng ý cấp quyền.
 4. Nếu Google hiện **“Google hasn't verified this app”**, kiểm tra tên ứng dụng và tài khoản có khớp với dự án bạn vừa tạo không. Với ứng dụng thử nghiệm của chính bạn, đường dẫn tiếp tục thường là **Advanced → Go to [tên ứng dụng] (unsafe)**.
 5. Popup có thể đóng khi cửa sổ đăng nhập mở ra. Đồng bộ vẫn chạy nền; mở lại extension để xem trạng thái.
@@ -190,7 +194,7 @@ Bấm bánh răng trong popup để mở Cài đặt. Các thay đổi được 
 
 Bạn cũng có thể bấm **Ẩn môn** ngay cạnh màu môn học. Màu đã chọn vẫn được giữ khi ẩn và khôi phục môn.
 
-Đồng bộ sẽ cập nhật sự kiện cũ do extension tạo và bỏ qua sự kiện không thay đổi. Extension xoá các sự kiện do chính nó tạo mà không còn trong tuần đang đọc, chẳng hạn lớp vừa được ẩn, báo vắng hoặc đổi lịch. Sự kiện bạn tự tạo hay nhập từ ICS không bị xoá. Các lớp trùng giờ được cảnh báo nhưng vẫn có thể xuất và đồng bộ cả hai.
+Đồng bộ cập nhật sự kiện do tiện ích tạo và bỏ qua các sự kiện giữ nguyên. Khi đồng bộ thời khoá biểu tuần, tiện ích xoá sự kiện lớp học cũ do chính nó tạo trong tuần đang đọc, chẳng hạn khi lớp được ẩn, báo vắng hoặc đổi lịch. Việc dọn lịch tuần chỉ áp dụng cho sự kiện lớp học do tiện ích đồng bộ. Các lớp trùng giờ có cảnh báo và vẫn có thể xuất hoặc đồng bộ.
 
 Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nhập từ file là bản riêng, không phải bản do tính năng đồng bộ tạo. Hãy xoá bản nhập cũ hoặc dùng lịch riêng để tránh thấy hai bản của cùng một buổi học.
 
@@ -204,9 +208,11 @@ Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nh�
 | Thiếu hoặc sai Client ID | Dùng giá trị kết thúc bằng `.apps.googleusercontent.com`, không dùng API key, Client secret, project ID hay Calendar ID. |
 | HTTP 404 | Kiểm tra Calendar ID đích và quyền chỉnh sửa của tài khoản. Thử `primary` để kiểm tra với lịch chính. |
 | HTTP 401 | Bấm đồng bộ lại và hoàn thành đăng nhập Google. |
+| HTTP 400 / Invalid resource ID khi đồng bộ lịch thi | Cập nhật và tải lại tiện ích, rồi đồng bộ lại đợt thi. |
 | Thiếu môn hoặc lớp | Kiểm tra Môn học được ẩn và bộ lọc báo vắng. Xoá `000000` khỏi danh sách ẩn nếu muốn lấy lớp tiếng Anh dự kiến. |
 | Mất màu sau khi nhập ICS | Dùng đồng bộ trực tiếp; Google không giữ màu theo sự kiện từ file ICS. |
 | Không tìm thấy lớp | Chờ trang thời khoá biểu tải xong, rồi thử lại tại trang lịch theo tuần. |
+| Không tìm thấy ca thi | Kiểm tra học kỳ và đợt thi đã chọn có ca thi đủ ngày, giờ bắt đầu và thời lượng, rồi bấm **Làm mới**. |
 
 ## Dữ liệu và giới hạn
 
