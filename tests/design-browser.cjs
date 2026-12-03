@@ -54,21 +54,32 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       if (!['?testCollection=1', '?collect=1'].includes(location.search)) return;
       chrome.storage.local.get = async () => ({settings: {language: 'en', clientId: '12345-demo.apps.googleusercontent.com'}});
       const review = location.search === '?collect=1';
-      const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+      const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
       const timetable = { id: 2, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+      const stale = { ...timetable, id: 5 };
+      let loginTabOpen = false;
       let portalOpened = false;
       let weekly = false;
       let shown = -1;
       Object.assign(chrome.tabs, {
-        query: async () => review ? (portalOpened ? [portal, timetable] : [portal]) : [{ id: 3, url: 'https://example.org/' }],
-        create: async ({ url }) => { location.assign(url); },
+        query: async () => review ? [stale, ...(loginTabOpen ? [portal] : []), ...(portalOpened ? [timetable] : [])] :
+          [{ id: 3, url: 'https://example.org/' }],
+        create: async ({ url, active }) => {
+          if (!review) return location.assign(url);
+          if (url !== 'https://stdportal.tdtu.edu.vn' || !active) throw Error('Expected the portal sign-in tab');
+          loginTabOpen = true;
+          return portal;
+        },
         get: async id => id === 1 ? portal : timetable,
-        update: async () => {},
+        update: async id => id === portal.id ? portal : { id },
         getCurrent: async () => ({ id: 4 })
       });
       chrome.runtime.getURL = url => '/' + url;
-      chrome.scripting.executeScript = async ({ func, args }) => {
+      window.finishPortalLogin = () => { portal.url = 'https://stdportal.tdtu.edu.vn/'; };
+      chrome.scripting.executeScript = async ({ func, args, target }) => {
+        if (target.tabId === stale.id) throw Error('Read an unrelated timetable');
         if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') return [{ result: portal.url.includes('/Login/') }];
           if (args[0] === 'portal') portalOpened = true;
           if (args[0] === 'weekly') weekly = true;
           if (args[0] === 'next') shown++;
@@ -435,6 +446,15 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
     await page.goto('http://ui.test/popup.html?testCollection=1');
     await page.getByRole('button', { name: 'Start', exact: true }).click();
     await page.waitForURL('**/popup.html?collect=1');
+    await page.getByRole('status').filter({hasText:'Sign in to the Student Portal'}).waitFor();
+    assert.equal(await page.locator('.review-weeks li').count(), 0);
+    await page.evaluate(() => window.finishPortalLogin());
+    await page.locator('.review-weeks li').first().waitFor();
+    for (const width of [320, 1100]) {
+      await page.setViewportSize({width, height: 740});
+      await noOverflow();
+      await page.screenshot({path:path.join(artifactDir,`collection-${width}.png`)});
+    }
     await page.getByRole('button', { name: 'Sync', exact: true }).click();
     assert.equal(await page.locator('.timetable-panel li').count(), 2);
     const batch = await page.evaluate(() => window.batch);

@@ -1,5 +1,9 @@
 // UI translations only. Subject names, filters and exported event identities stay unchanged.
 const UI_EN = {
+  "Đăng nhập Student Portal. Lịch sẽ được lấy tự động sau khi đăng nhập.": "Sign in to the Student Portal. Collection starts automatically once you’re signed in.",
+  "Đã đóng Student Portal. Hãy thử lại để mở lại trang đăng nhập.": "The Student Portal tab was closed. Retry to reopen sign-in.",
+  "Đang mở thời khóa biểu…": "Opening your timetable…",
+  "Chỉ lấy các buổi học từ ": "Including classes from ",
   "Tự động lấy lịch học": "Automatic timetable collection",
   "Đọc các tuần liên tiếp từ tuần hiện tại.": "Read consecutive weeks starting with the current week.",
   "Số tuần cần lấy": "Weeks to collect",

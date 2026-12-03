@@ -930,7 +930,7 @@ function updateWorkflow(stage) {
   cutoff.textContent = tr('Từ ngày ') + dateCutoff();
   if (!ready && SETTINGS.automaticTimetable && activePage !== 'exam') {
     title.textContent = tr('Lấy lịch các tuần tới');
-    hint.textContent = tr('Mở TDTU và lấy lịch từ tuần hiện tại.');
+    hint.textContent = tr('Đăng nhập Student Portal. Lịch sẽ được lấy tự động sau khi đăng nhập.');
     notOnPortal.style.display = 'none';
     fetchBtn.style.display = '';
     fetchBtn.textContent = tr('Bắt đầu');

@@ -8,6 +8,10 @@ function useTimetableControl(action) {
     node.querySelector('img')?.alt, node.getAttribute('aria-label')]
     .filter(Boolean).join(' '));
   const visible = node => !node.disabled && node.getClientRects().length > 0;
+  if (action === 'signIn') {
+    return /\/login(?:\/|$)/i.test(location.pathname) ||
+      Array.from(document.querySelectorAll('input[type=password]')).some(visible);
+  }
   let control;
   if (action === 'portal') {
     control = controls.find(node => visible(node) &&
@@ -53,23 +57,40 @@ async function inspectTab(tabId, func, args = []) {
 }
 
 async function timetableTab() {
-  const tabs = () => ext.tabs.query({ url: [PORTAL_URL + '/*', SCHEDULE_URL + '/*'] });
+  const tabs = () => ext.tabs.query({ currentWindow: true, url: [PORTAL_URL + '/*', SCHEDULE_URL + '/*'] });
   const existing = await tabs();
-  const timetable = existing.find(tab => schedulePage(tab.url) === 'schedule');
-  if (timetable) return timetable;
-  const portal = existing.find(tab => schedulePage(tab.url) === 'portal') ||
+  const login = existing.find(tab => isOnPortal(tab.url) && /^\/login(?:\/|$)/i.test(new URL(tab.url).pathname));
+  setStatus('loading', tr('Đăng nhập Student Portal. Lịch sẽ được lấy tự động sau khi đăng nhập.'));
+  // Opening the portal root lets TDTU validate the session and supply its own SSO return URL.
+  const portal = login ? await ext.tabs.update(login.id, { active: true }) :
     await ext.tabs.create({ url: PORTAL_URL, active: true });
-  await ext.tabs.update(portal.id, { active: true });
-  setStatus('loading', tr('Đang mở thời khóa biểu. Đăng nhập TDTU nếu được yêu cầu.'));
+  const previousTabs = new Set(existing.map(tab => tab.id));
   let clicked = false;
   let expanded = false;
-  return waitForCollection(async () => {
-    const found = (await tabs()).find(tab => schedulePage(tab.url) === 'schedule');
+  let navigationStarted = 0;
+  for (;;) {
+    const current = await ext.tabs.get(portal.id).catch(() => null);
+    const found = (await tabs()).find(tab => schedulePage(tab.url) === 'schedule' &&
+      (tab.id === portal.id || (clicked && (tab.openerTabId === portal.id || !previousTabs.has(tab.id)))));
     if (found) return found;
-    if (!clicked) clicked = await inspectTab(portal.id, useTimetableControl, ['portal']);
-    if (!clicked && !expanded) expanded = await inspectTab(portal.id, useTimetableControl, ['training']);
-    return null;
-  }, 300000);
+    if (!current) throw new Error(tr('Đã đóng Student Portal. Hãy thử lại để mở lại trang đăng nhập.'));
+    if (isOnPortal(current.url) && current.status === 'complete') {
+      const signIn = await inspectTab(portal.id, useTimetableControl, ['signIn']);
+      if (signIn === false) {
+        navigationStarted ||= Date.now();
+        if (!clicked) clicked = await inspectTab(portal.id, useTimetableControl, ['portal']);
+        if (!clicked && !expanded) expanded = await inspectTab(portal.id, useTimetableControl, ['training']);
+        if (clicked || expanded) setStatus('loading', tr('Đang mở thời khóa biểu…'));
+      } else if (signIn) {
+        navigationStarted = 0;
+        clicked = expanded = false;
+      }
+    }
+    if (navigationStarted && Date.now() - navigationStarted > 30000) {
+      throw new Error(tr('Không đọc được trang lịch. Hãy mở Thời khóa biểu trên TDTU rồi thử lại.'));
+    }
+    await new Promise(resolve => setTimeout(resolve, 700));
+  }
 }
 
 async function collectWeeks(count, onProgress) {
@@ -121,10 +142,11 @@ async function startCollectionReview() {
   document.getElementById('actionButtons').hidden = true;
   const title = h('h2', { text: tr('Lịch các tuần tới') });
   const cutoffLabel = h('p', {});
-  const list = h('ul', {});
+  const list = h('ul', { class: 'review-weeks' });
   const retry = h('button', { type: 'button', class: 'btn btn-secondary', text: tr('🔄 Thử lại') });
   const sync = h('button', { type: 'button', class: 'btn btn-primary', text: tr('Đồng bộ') });
-  panel.replaceChildren(title, cutoffLabel, list, retry, sync);
+  const actions = h('div', { class: 'review-actions' }, [retry, sync]);
+  panel.replaceChildren(title, cutoffLabel, document.querySelector('.talk'), list, actions);
   const review = await ext.tabs.getCurrent();
   let weeks = [];
   let completed = 0;
@@ -134,13 +156,21 @@ async function startCollectionReview() {
   function render() {
     const cutoff = dateCutoff();
     cutoffLabel.hidden = !cutoff;
-    cutoffLabel.textContent = tr('Từ ngày ') + cutoff;
+    const date = value => new Intl.DateTimeFormat(SETTINGS.language, {
+      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
+    }).format(new Date(value + 'T00:00:00Z'));
+    cutoffLabel.textContent = cutoff ? tr('Chỉ lấy các buổi học từ ') + date(cutoff) : '';
+    list.hidden = weeks.length === 0;
     list.replaceChildren(...weeks.map(({ range, classes }, index) => {
       const count = classes.filter(cls => !isExcluded(cls, cutoff)).length;
-      const label = range.from + ' – ' + offsetCalendarDate(range.to, -1) + ' · ' +
-        (count ? classCount(count) : tr('Không có lớp'));
-      return h('li', { text: label + (index < completed ? ' · ' + tr('Đã đồng bộ') : '') });
+      return h('li', {}, [
+        h('div', {}, [h('strong', { text: tr('Tuần ') + (index + 1) }),
+          h('span', { text: date(range.from) + ' – ' + date(offsetCalendarDate(range.to, -1)) })]),
+        h('span', { class: 'week-total', text: (count ? classCount(count) : tr('Không có lớp')) +
+          (index < completed ? ' · ' + tr('Đã đồng bộ') : '') })
+      ]);
     }));
+    sync.hidden = weeks.length === 0 || completed === weeks.length;
     sync.disabled = collecting || syncing || completed === weeks.length;
   }
 
@@ -149,7 +179,7 @@ async function startCollectionReview() {
     weeks = [];
     completed = 0;
     retry.hidden = true;
-    panel.setAttribute('aria-busy', 'true');
+    list.setAttribute('aria-busy', 'true');
     render();
     try {
       const count = SETTINGS.weeksToCollect;
@@ -160,7 +190,7 @@ async function startCollectionReview() {
       setStatus('error', error.message);
     } finally {
       collecting = false;
-      panel.removeAttribute('aria-busy');
+      list.removeAttribute('aria-busy');
       render();
       if (review) await ext.tabs.update(review.id, { active: true }).catch(() => {});
       (weeks.length ? sync : retry).focus();

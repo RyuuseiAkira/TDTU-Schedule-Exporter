@@ -47,7 +47,7 @@ Gói Firefox chưa được ký và chỉ cài được đến khi khởi độn
 
 ## Lấy lịch học
 
-Khi bật chế độ tự động, bấm **Bắt đầu** trong tiện ích. Tiện ích mở TDTU, chọn thời khóa biểu theo tuần và đọc hai tuần kể từ tuần hiện tại ở Việt Nam. Đăng nhập TDTU nếu được yêu cầu. Kiểm tra kết quả rồi bấm **Đồng bộ**. Trong **Cài đặt → Bộ lọc**, bạn có thể chọn từ 1 đến 8 tuần hoặc tắt chế độ tự động để làm theo các bước thủ công bên dưới.
+Khi bật chế độ tự động, bấm **Bắt đầu**. Tiện ích mở Student Portal để bạn đăng nhập. Sau khi bạn đăng nhập, tiện ích tự động mở thời khóa biểu theo tuần và đọc hai tuần kể từ tuần hiện tại ở Việt Nam. Kiểm tra ngày và số buổi học rồi bấm **Đồng bộ**. Trong **Cài đặt → Bộ lọc**, bạn có thể chọn từ 1 đến 8 tuần hoặc tắt chế độ tự động để làm theo các bước thủ công bên dưới.
 
 **Chỉ lấy từ hôm nay** được bật mặc định và áp dụng cho lịch học lẫn lịch thi theo ngày ở Việt Nam. Các sự kiện cũ trên Google Calendar được giữ lại. Tắt tùy chọn này để lấy cả những buổi đã qua trên trang đang đọc.
 

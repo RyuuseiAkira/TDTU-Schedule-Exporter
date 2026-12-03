@@ -47,7 +47,7 @@ The Firefox package is unsigned and the temporary installation lasts until Firef
 
 ## Get your schedule
 
-With automatic collection enabled, choose **Start** in the extension. It opens TDTU, selects the weekly timetable, and reads two weeks starting with the current week in Vietnam. Sign in to TDTU if prompted. Review the results, then choose **Sync**. Under **Settings → Filters**, you can choose 1–8 weeks or turn automatic collection off to use the manual workflow below.
+With automatic collection enabled, choose **Start**. The Student Portal opens for sign-in. Once signed in, the extension automatically opens the weekly timetable and reads two weeks starting with the current week in Vietnam. Review the dates and class counts, then choose **Sync**. Under **Settings → Filters**, you can choose 1–8 weeks or turn automatic collection off to use the manual workflow below.
 
 **Only include today and later** is enabled by default. It applies to classes and exams using the date in Vietnam. Older Calendar events stay intact. Turn the setting off to include earlier sessions on the pages you read.
 
