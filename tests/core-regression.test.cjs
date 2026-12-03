@@ -97,7 +97,7 @@ test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory toke
   const id1 = makeId(events[1].key);
   const staleA = 'tdtu' + 'a'.repeat(40);
   const staleB = 'tdtu' + 'b'.repeat(40);
-  const examId = 'tdtuexam' + 'a'.repeat(40);
+  const examId = 'tdtue' + 'a'.repeat(40);
 
   const fetchMock = async (url, opts) => {
     inFlight++;
@@ -176,6 +176,7 @@ test('exam sync validates times, updates rescheduled exams, and leaves other eve
     calls.push(method);
     const id = new URL(url).pathname.split('/').pop();
     const data = method === 'GET' ? stored.get(id) : JSON.parse(body);
+    assert.match(method === 'POST' ? data.id : id, /^[0-9a-v]{5,1024}$/);
     if (!data) return { ok: false, status: 404, json: async () => ({}) };
     if (method !== 'GET') {
       data.status = 'confirmed';
@@ -209,7 +210,7 @@ test('exam sync validates times, updates rescheduled exams, and leaves other eve
   assert.deepEqual(calls, ['GET', 'POST', 'GET', 'GET', 'PUT']);
   assert.equal(stored.size, 1);
   const [event] = stored.values();
-  assert.match(event.id, /^tdtuexam[0-9a-f]{40}$/);
+  assert.match(event.id, /^tdtue[0-9a-f]{40}$/);
   assert.equal(event.start.dateTime, '2026-09-01T15:30:00+07:00');
 });
 

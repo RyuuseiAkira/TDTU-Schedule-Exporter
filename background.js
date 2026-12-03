@@ -140,9 +140,9 @@ async function getToken(forceInteractive = false) {
   return token;
 }
 
-// Google yêu cầu event id: chữ thường a-v và số, 5–1024 ký tự → dùng hex của SHA-1
+// Google event IDs allow a–v and 0–9. Keep exam IDs distinct from weekly timetable IDs.
 async function eventId(key, isExam = false) {
-  const prefix = isExam ? 'tdtuexam' : 'tdtu';
+  const prefix = isExam ? 'tdtue' : 'tdtu';
   const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(prefix + '|' + key));
   return prefix + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
