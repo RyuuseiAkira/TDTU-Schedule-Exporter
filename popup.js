@@ -4,6 +4,7 @@
 let scheduleData = [];
 let examSchedule = null;
 let activePage = 'outside';
+const collectionView = new URLSearchParams(location.search).get('collect') === '1';
 let lastOverlapCount = 0;
 let isReadingSchedule = false;
 let selectedDayKey = null; // null means the whole week; this never filters exports.
@@ -86,6 +87,10 @@ fetchBtn.addEventListener('click', async () => {
   const url = tab ? tab.url : '';
 
   activePage = schedulePage(url);
+  if (SETTINGS.automaticTimetable && activePage !== 'exam') {
+    await ext.tabs.create({ url: ext.runtime.getURL('popup.html?collect=1') });
+    return;
+  }
   if (activePage === 'outside') {
     notOnPortal.style.display = 'block';
     fetchBtn.style.display = 'none';
@@ -210,7 +215,8 @@ function fmtShortDate(d) {
 }
 
 function visibleExams() {
-  return examSchedule.exams.filter(exam => !isBlacklisted(exam));
+  const cutoff = dateCutoff();
+  return examSchedule.exams.filter(exam => eligibleDate(exam.start.slice(0, 10), cutoff) && !isBlacklisted(exam));
 }
 
 function renderExamSchedule() {
@@ -388,7 +394,7 @@ function h(tag, attrs, children) {
 // We must build a virtual 2D grid first (expanding rowspan),
 // then collect ONLY cells that ORIGINATE at that row (not just occupied).
 // ─────────────────────────────────────────────────────────────────────────────
-function scrapeWeeklyCalendar() {
+function scrapeWeeklyCalendar(verified = false) {
   // Both view selectors exist in either mode: the checked radio identifies the active view.
   var generalView = document.getElementById('ThoiKhoaBieu1_radXemTKBTongHop');
   if (generalView && generalView.checked) return { view: 'general' };
@@ -618,7 +624,20 @@ function scrapeWeeklyCalendar() {
     return a.periodStart - b.periodStart;
   });
 
-  return results;
+  if (!verified) return results;
+  const periodRows = Object.keys(rowToPeriod);
+  if (!wm || !periodRows.length || periodRows.some(row =>
+    Object.keys(colDay).some(column => !grid[row][column]))) return null;
+  const isoDate = (day, month, year) => [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-');
+  const from = isoDate(wm[1], wm[2], wm[3]);
+  const last = isoDate(wm[4], wm[5], wm[6]);
+  const dates = Object.values(colDate).map(date =>
+    isoDate(String(date.getDate()), String(date.getMonth() + 1), String(date.getFullYear()))).sort();
+  const firstDay = Date.parse(from + 'T00:00:00Z');
+  if (dates.length !== 7 || dates[6] !== last || dates.some((date, index) =>
+    Date.parse(date + 'T00:00:00Z') !== firstDay + index * 86400000) ||
+    results.some(cls => cls.exactDate === null)) return null;
+  return { from, last, classes: results };
 }
 
 // ─── Export ICS ───────────────────────────────────────────────────────────────
@@ -777,6 +796,10 @@ function setSyncUI(state, msg) { // state: running | done | error
 syncGoogleBtn.addEventListener('click', function() {
   const exams = examSchedule ? visibleExams() : null;
   if (exams ? !exams.length : !scheduleData.length) return;
+  if (!exams && dateCutoff() && scheduleData.some(cls => !cls.exactDate)) {
+    setStatus('error', tr('Không xác định được ngày của một số lớp.'));
+    return;
+  }
   if (!SETTINGS.clientId) {
     ext.runtime.openOptionsPage();
     return;
@@ -806,6 +829,7 @@ function showSyncStatus(s) {
 }
 ext.storage.onChanged.addListener(function(ch, area) {
   if (area !== 'local') return;
+  if (collectionView) return;
   if (ch.syncStatus) showSyncStatus(ch.syncStatus.newValue);
   if (ch.settings) loadSettings().then(function() {
     applyLanguage(SETTINGS.language);
@@ -876,6 +900,10 @@ function downloadFile(name, content, mime) {
   document.getElementById('settingsBtn').addEventListener('click', function() {
     ext.runtime.openOptionsPage();
   });
+  if (collectionView) {
+    startCollectionReview();
+    return;
+  }
   var url = tabs[0] ? tabs[0].url : '';
   activePage = schedulePage(url);
   updateWorkflow(activePage);
@@ -897,6 +925,18 @@ function updateWorkflow(stage) {
   document.getElementById('workflowStep').textContent = ready ? tr('LỊCH ĐÃ SẴN SÀNG') : tr('BƯỚC 1 / 2');
   const title = document.getElementById('workflowTitle');
   const hint = document.getElementById('workflowHint');
+  const cutoff = document.getElementById('dateCutoff');
+  cutoff.hidden = !ready || !dateCutoff();
+  cutoff.textContent = tr('Từ ngày ') + dateCutoff();
+  if (!ready && SETTINGS.automaticTimetable && activePage !== 'exam') {
+    title.textContent = tr('Lấy lịch các tuần tới');
+    hint.textContent = tr('Mở TDTU và lấy lịch từ tuần hiện tại.');
+    notOnPortal.style.display = 'none';
+    fetchBtn.style.display = '';
+    fetchBtn.textContent = tr('Bắt đầu');
+    setStatus('idle', tr('Sẵn sàng lấy lịch học.'));
+    return;
+  }
   if (exams) {
     if (ready) {
       const kindLabel = {midterm: 'Thi giữa kỳ', final: 'Thi cuối kỳ', 'second-final': 'Thi cuối kỳ lần 2'};

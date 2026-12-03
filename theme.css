@@ -116,7 +116,7 @@ html{scrollbar-width:thin;scrollbar-color:#527682 #0d272a}
 .class-card:before{content:'';position:absolute;top:17px;left:7px;width:4px;height:4px;border-radius:50%;background:var(--subject-color,#a6d1db)}
 .popup-page .class-name{font-size:12px;line-height:1.55;color:#e8fffd;font-weight:600}
 .popup-page .class-meta{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:5px;min-width:0}
-.popup-page .badge{font-size:10.5px;line-height:1.6;color:#9bd0cb;max-width:100%}
+.popup-page .badge{font-size:12px;line-height:1.6;color:#9bd0cb;max-width:100%}
 .popup-page .badge.day{color:#cbf5ed}
 .popup-page .badge.time{color:#a8ded6}
 .popup-page .badge.room{color:#acccd2}
@@ -128,9 +128,9 @@ html{scrollbar-width:thin;scrollbar-color:#527682 #0d272a}
 
 .popup-page .actions{margin:0;display:flex;flex-direction:column;gap:12px}
 .popup-page .btn{border-radius:12px;min-height:44px;font-size:12px;padding:12px;font-weight:700}
-.popup-page .btn-primary{background:linear-gradient(135deg,#7fe9e0,#39c5bb 60%,#2aa79e);color:#04211f;border:0;font-size:13px;letter-spacing:.3px;box-shadow:0 4px 0 #0e7c75,0 10px 20px #39c5bb4d}
+.popup-page .btn-primary{background:linear-gradient(135deg,#7fe9e0,#39c5bb 60%,#2aa79e);color:#04211f;border:0;font-size:13px;letter-spacing:.3px;box-shadow:0 4px 0 #0e7c75,0 10px 20px #0005}
 .popup-page .btn-primary:hover:not(:disabled){filter:brightness(1.08);background:linear-gradient(135deg,#7fe9e0,#39c5bb 60%,#2aa79e)}
-.popup-page .btn-primary:active:not(:disabled){transform:translateY(3px);box-shadow:0 1px 0 #0e7c75,0 4px 10px #39c5bb40}
+.popup-page .btn-primary:active:not(:disabled){transform:translateY(3px);box-shadow:0 1px 0 #0e7c75,0 4px 10px #0004}
 .popup-page .btn-primary:disabled{opacity:.45;filter:grayscale(.7) brightness(.75);box-shadow:0 4px 0 #2a4147}
 .popup-page .btn-secondary{border:1.5px solid #e1288599;background:#e128851f;color:#ffd1e6;box-shadow:0 3px 0 #e1288547}
 .popup-page .btn-secondary:hover:not(:disabled){background:#e1288538;border-color:#e12885}
@@ -168,7 +168,7 @@ html{scrollbar-width:thin;scrollbar-color:#527682 #0d272a}
 .format-dialog{box-sizing:border-box;width:calc(100% - 28px);max-width:340px;max-height:calc(100dvh - 28px);margin:auto;padding:18px;border:1.5px solid #39a59e;border-radius:16px;background:#0d2931;color:#e8fffd;box-shadow:0 14px 45px #0008;overflow:auto}
 .format-dialog::backdrop{background:#031116bf}
 .format-dialog h2{font-size:17px;line-height:1.4;letter-spacing:-.2px;margin:0 0 8px}
-.format-dialog>p{font-size:11px;line-height:1.7;color:#a6d6d1;margin:0 0 17px;overflow-wrap:anywhere}
+.format-dialog>p{font-size:12px;line-height:1.7;color:#a6d6d1;margin:0 0 17px;overflow-wrap:anywhere}
 .format-options{display:grid;gap:10px}
 .format-option{display:flex;width:100%;align-items:center;gap:10px;padding:12px 10px;min-height:65px;border:1px solid #387078;border-radius:11px;background:#133942;color:#e4faf6;text-align:left;font:inherit;cursor:pointer;transition:background 150ms,border-color 150ms}
 .format-option:hover:not(:disabled){background:#1b4c53;border-color:#7fe9e0}
@@ -184,6 +184,12 @@ html{scrollbar-width:thin;scrollbar-color:#527682 #0d272a}
 .format-cancel:hover{background:#ffffff0a}
 .format-dialog :focus-visible{outline:2px solid #f09bc6;outline-offset:3px}
 html:has(.popup-page .format-dialog[open]){overflow:hidden}
+.popup-page.collection-review{width:min(100%,480px);margin-inline:auto;min-height:100vh}
+.collection-review .timetable-panel h2{font-size:17px;margin:0 0 8px}
+.collection-review .timetable-panel p,.collection-review .timetable-panel li{font-size:13px}
+.collection-review .timetable-panel li + li{margin-top:8px}
+.collection-review .timetable-panel .btn + .btn{margin-top:10px}
+#weeksToCollect{display:block;width:5rem;margin:6px 0 12px;font:inherit}
 
 /* ── Settings ──────────────────────────────────────────────────────────────── */
 .settings-page{min-height:100dvh;background-color:#0d272a;background-image:radial-gradient(ellipse at 0% 0%,#22626566 0%,transparent 52%),radial-gradient(ellipse at 100% 85%,#73365524 0%,transparent 46%),linear-gradient(135deg,#102e32 0%,#0d2228 70%);background-repeat:no-repeat}

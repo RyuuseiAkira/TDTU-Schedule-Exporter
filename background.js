@@ -32,6 +32,28 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== ext.runtime.id || !sender.url || sender.url.split(/[?#]/)[0] !== popupUrl) {
     return false;
   }
+  if (message?.type === 'syncWeeks') {
+    if (syncing || !Array.isArray(message.weeks) || !message.weeks.length || message.weeks.length > 8) {
+      sendResponse({ completed: 0, error: tr('Không bắt đầu được đồng bộ. Vui lòng thử lại.') });
+      return false;
+    }
+    syncing = true;
+    let completed = 0;
+    (async () => {
+      for (const week of message.weeks) {
+        await syncToGoogle(week.events, week.range);
+        completed++;
+      }
+      return { completed };
+    })().catch(error => {
+      setSync('error', tr('Lỗi: ') + error.message, true, true);
+      return { completed, error: error.message };
+    }).then(result => {
+      syncing = false;
+      sendResponse(result);
+    });
+    return true;
+  }
   if (message && message.type === 'syncGoogle') {
     if (syncing) { sendResponse({ started: false, reason: 'busy' }); return false; }
     syncing = true;
@@ -313,10 +335,14 @@ async function fetchExisting(token, range) {
 // Xoá các sự kiện DO EXTENSION TẠO (id đúng mẫu tdtu + 40 hex) trong khoảng tuần
 // mà không còn nằm trong danh sách mới (lớp báo vắng / blacklist / đổi giờ).
 // Sự kiện bạn tự tạo hoặc import từ .ics (id khác) không bao giờ bị đụng tới.
-async function cleanupStale(token, keepIds, range, existingMap) {
+async function cleanupStale(token, keepIds, range, existingMap, cutoff = '') {
   const map = existingMap || await fetchExisting(token, range);
   const stale = [];
   for (const [id, ev] of map.entries()) {
+    if (cutoff) {
+      const start = Date.parse(ev.start?.dateTime);
+      if (!Number.isFinite(start) || vietnamDate(new Date(start)) < cutoff) continue;
+    }
     if (ev.status !== 'cancelled' && !keepIds.has(id)) stale.push(id);
   }
 
@@ -338,13 +364,14 @@ async function cleanupStale(token, keepIds, range, existingMap) {
 
 async function syncToGoogle(rawEvents, rawRange, isExam = false) {
   await loadSettings();
+  const cutoff = dateCutoff();
   if (!CLIENT_ID_RE.test(SETTINGS.clientId || '')) throw new Error(tr('Google Client ID chưa nhập hoặc sai định dạng — mở ⚙️ Settings'));
   if (!CALENDAR_ID_RE.test(SETTINGS.calendarId || 'primary')) throw new Error(tr('Calendar ID không hợp lệ — mở ⚙️ Settings'));
 
   if (!Array.isArray(rawEvents)) throw new Error(tr('Dữ liệu đồng bộ không hợp lệ'));
   if (rawEvents.length > MAX_EVENTS) throw new Error(tr('Quá nhiều sự kiện (') + rawEvents.length + ' > ' + MAX_EVENTS + ')');
   if (isExam && rawRange != null) throw new Error(tr('Khoảng ngày đồng bộ không hợp lệ'));
-  const range = rawRange == null ? null : validRange(rawRange);
+  let range = rawRange == null ? null : validRange(rawRange);
   if (rawRange != null && !range) throw new Error(tr('Khoảng ngày đồng bộ không hợp lệ'));
 
   const events = [];
@@ -354,8 +381,13 @@ async function syncToGoogle(rawEvents, rawRange, isExam = false) {
     if (range && (body.start.dateTime.slice(0, 10) < range.from || body.end.dateTime > range.to + 'T00:00:00')) {
       throw new Error(tr('Khoảng ngày đồng bộ không hợp lệ'));
     }
-    events.push({ key: ev.key, body });
+    if (eligibleDate(body.start.dateTime.slice(0, 10), cutoff)) events.push({ key: ev.key, body });
   }
+  if (range && cutoff) {
+    if (range.to <= cutoff) return;
+    range = { ...range, from: range.from < cutoff ? cutoff : range.from };
+  }
+  if (cutoff && isExam && rawEvents.length && !events.length) return;
   if (!events.length && !range) throw new Error(tr('Không có sự kiện để đồng bộ'));
 
   let usedCache = Boolean(getCachedToken(SETTINGS.clientId));
@@ -442,7 +474,7 @@ async function syncToGoogle(rawEvents, rawRange, isExam = false) {
 
   if (range) {
     setSync('running', tr('Đang dọn sự kiện cũ...'), false, true);
-    deleted = await cleanupStale(token, keepIds, range, existingMap);
+    deleted = await cleanupStale(token, keepIds, range, existingMap, cutoff);
   }
   const summary = tr('Xong ✓ Tạo mới ') + created + tr(', cập nhật ') + updated +
     (unchanged ? tr(', giữ nguyên ') + unchanged : '') + tr(', xoá ') + deleted + tr(' sự kiện');

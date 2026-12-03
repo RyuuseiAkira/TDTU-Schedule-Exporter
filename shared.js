@@ -88,6 +88,11 @@ function sanitizeSettings(raw) {
   if (typeof raw.animateMascot === 'boolean') out.animateMascot = raw.animateMascot;
   out.language = raw.language === 'vi' ? 'vi' : 'en';
   if (typeof raw.ignoreAbsent === 'boolean') out.ignoreAbsent = raw.ignoreAbsent;
+  if (typeof raw.automaticTimetable === 'boolean') out.automaticTimetable = raw.automaticTimetable;
+  if (Number.isInteger(raw.weeksToCollect) && raw.weeksToCollect >= 1 && raw.weeksToCollect <= 8) {
+    out.weeksToCollect = raw.weeksToCollect;
+  }
+  if (typeof raw.upcomingOnly === 'boolean') out.upcomingOnly = raw.upcomingOnly;
   if (lookupColor(raw.defaultColor)) out.defaultColor = String(raw.defaultColor).toLowerCase();
   if (typeof raw.clientId === 'string') out.clientId = cleanStr(raw.clientId, 120);
   if (typeof raw.calendarId === 'string') out.calendarId = cleanStr(raw.calendarId, 255) || 'primary';
@@ -158,8 +163,21 @@ function isBlacklisted(cls) {
 }
 
 // Lớp bị loại: nằm trong blacklist, hoặc GV báo vắng (khi bật "bỏ qua GV báo vắng")
-function isExcluded(cls) {
-  return isBlacklisted(cls) || (SETTINGS.ignoreAbsent && !!cls.absent);
+function vietnamDate(now = new Date()) {
+  return new Date(now.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function eligibleDate(date, cutoff = dateCutoff()) {
+  return !cutoff || date >= cutoff;
+}
+
+function dateCutoff() {
+  return SETTINGS.upcomingOnly ? vietnamDate() : '';
+}
+
+function isExcluded(cls, cutoff = dateCutoff()) {
+  const date = localDateTime(classBaseDate(cls), '00:00').slice(0, 10);
+  return (cutoff && !cls.exactDate) || !eligibleDate(date, cutoff) || isBlacklisted(cls) || (SETTINGS.ignoreAbsent && !!cls.absent);
 }
 
 // Tìm các cặp lớp trùng giờ (cùng ngày, khoảng tiết giao nhau).

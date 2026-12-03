@@ -23,6 +23,9 @@ const DEFAULTS = {
     { match: '000000', name: 'Lịch học Tiếng Anh dự kiến' }
   ],
   ignoreAbsent: true,         // bỏ qua các lớp có "GV báo vắng"
+  automaticTimetable: true,
+  weeksToCollect: 2,
+  upcomingOnly: true,
   defaultColor: 'graphite',   // màu cho môn chưa khai báo
   clientId: '',               // Google OAuth Client ID
   calendarId: 'primary'       // 'primary' = lịch chính

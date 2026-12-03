@@ -252,6 +252,9 @@ async function flushSave() {
       subjectColors, subjectNames, defaultColor, language: $('language').value, animateMascot: $('animateMascot').checked,
       blacklist: blacklist.filter(b => b.match),
       ignoreAbsent: $('ignoreAbsent').checked,
+      automaticTimetable: $('automaticTimetable').checked,
+      weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
+      upcomingOnly: $('upcomingOnly').checked,
       clientId: $('clientId').value.trim(),
       calendarId: $('calendarId').value.trim() || 'primary'
     }});
@@ -279,6 +282,10 @@ function loadIntoUI(s) {
   }));
   defaultColor = s.defaultColor;
   $('ignoreAbsent').checked = !!s.ignoreAbsent;
+  $('automaticTimetable').checked = s.automaticTimetable;
+  $('weeksToCollect').value = s.weeksToCollect;
+  $('weeksToCollect').disabled = !s.automaticTimetable;
+  $('upcomingOnly').checked = s.upcomingOnly;
   blacklist = (s.blacklist || []).map(b => ({ match: b.match, name: b.name || '', ...(b.type ? {type:b.type} : {}) }));
   $('clientId').value = s.clientId || '';
   $('calendarId').value = s.calendarId || 'primary';
@@ -347,6 +354,14 @@ $('reset').addEventListener('click', async () => {
 });
 
 $('ignoreAbsent').addEventListener('change', save);
+$('automaticTimetable').addEventListener('change', () => {
+  $('weeksToCollect').disabled = !$('automaticTimetable').checked;
+  save();
+});
+$('weeksToCollect').addEventListener('change', () => {
+  if ($('weeksToCollect').reportValidity()) save();
+});
+$('upcomingOnly').addEventListener('change', save);
 $('clientId').addEventListener('input', () => {
   validateClientId();
   save();

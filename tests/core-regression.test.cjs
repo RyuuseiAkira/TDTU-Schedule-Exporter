@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 function setup() {
-  const chrome = {runtime: {onInstalled: {addListener() {}}, onMessage: {addListener() {}}}, storage: {local: {get: async () => ({settings: {clientId:'12345-test.apps.googleusercontent.com'}})}}};
+  const chrome = {runtime: {onInstalled: {addListener() {}}, onMessage: {addListener() {}}}, storage: {local: {get: async () => ({settings: {clientId:'12345-test.apps.googleusercontent.com', upcomingOnly: false}})}}};
   const ctx = vm.createContext({chrome, Date, TextEncoder});
   for (const name of ['config.js', 'shared.js', 'i18n.js', 'background.js']) vm.runInContext(read(name), ctx);
   return ctx;
@@ -54,7 +54,7 @@ test('typed filters distinguish exact codes from name keywords and preserve lega
 
 test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory token, and recovers on 401', async () => {
   const nodeCrypto = require('node:crypto');
-  const storageData = { settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary' } };
+  const storageData = { settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', upcomingOnly: false } };
   let authCalls = 0, currentToken = 'tok_1';
   let inFlight = 0, maxInFlight = 0, retried429 = false, invalidatedOnce = false;
   const deletedIds = [];
@@ -214,9 +214,42 @@ test('exam sync validates times, updates rescheduled exams, and leaves other eve
   assert.equal(event.start.dateTime, '2026-09-01T15:30:00+07:00');
 });
 
+test('upcoming sync uses Vietnam midnight and protects past Calendar events', async () => {
+  const ctx = setup();
+  ctx.chrome.storage.local.get = async () => ({ settings: { clientId: '12345-test.apps.googleusercontent.com' } });
+  ctx.chrome.storage.local.set = async () => {};
+  vm.runInContext(`
+    const now = new Date('2026-12-02T17:00:00Z');
+    Date = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } };
+    getToken = async () => 'test-token';
+  `, ctx);
+  assert.equal(vm.runInContext('vietnamDate()', ctx), '2026-12-03');
+  assert.equal(vm.runInContext("eligibleDate('2026-12-02')", ctx), false);
+  assert.equal(vm.runInContext("eligibleDate('2026-12-03')", ctx), true);
+  const requests = [];
+  const old = 'tdtu' + 'a'.repeat(40);
+  const upcoming = 'tdtu' + 'b'.repeat(40);
+  ctx.fetch = async (url, options) => {
+    requests.push([options.method, new URL(url)]);
+    return options.method === 'GET'
+      ? { ok: true, status: 200, json: async () => ({ items: [
+        { id: old, start: { dateTime: '2026-12-02T23:30:00+07:00' } },
+        { id: upcoming, start: { dateTime: '2026-12-03T06:50:00+07:00' } }
+      ] }) }
+      : { ok: true, status: 204 };
+  };
+  Object.assign(ctx, { URLSearchParams, AbortController, setTimeout, clearTimeout });
+  await vm.runInContext("syncToGoogle([], {from:'2026-11-23',to:'2026-11-30'})", ctx);
+  assert.equal(requests.length, 0);
+  await vm.runInContext("syncToGoogle([], {from:'2026-11-30',to:'2026-12-07'})", ctx);
+  assert.deepEqual(requests.map(([method]) => method), ['GET', 'DELETE']);
+  assert.equal(requests[0][1].searchParams.get('timeMin'), '2026-12-03T00:00:00+07:00');
+  assert(requests[1][1].pathname.endsWith(upcoming));
+});
+
 test('blockText extracts lines across <br> and nested elements without cloning', () => {
   const source = read('popup.js');
-  const scraper = source.slice(source.indexOf('function scrapeWeeklyCalendar()'), source.indexOf('// ─── Export ICS'));
+  const scraper = source.slice(source.indexOf('function scrapeWeeklyCalendar('), source.indexOf('// ─── Export ICS'));
   const blockFn = scraper.slice(scraper.indexOf('function blockText('), scraper.indexOf('function parseClassCell('));
   const ctx = vm.createContext({});
   vm.runInContext(blockFn, ctx);

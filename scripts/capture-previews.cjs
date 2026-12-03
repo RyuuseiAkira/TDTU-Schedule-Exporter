@@ -25,7 +25,7 @@ const fixtures = [
         route.fulfill({body:fs.readFileSync(file),contentType:mime});
       });
       await page.addInitScript(({language,fixtures})=>{
-        const settings={language,clientId:'123456789-preview.apps.googleusercontent.com'};
+        const settings={language,clientId:'123456789-preview.apps.googleusercontent.com',automaticTimetable:false,upcomingOnly:false};
         window.chrome={
           storage:{local:{get:async()=>({settings}),set:async()=>{},remove:async()=>{}},onChanged:{addListener:()=>{}}},
           tabs:{query:async()=>[{id:1,url:'https://lichhoc-lichthi.tdtu.edu.vn/'}],create:()=>{}},

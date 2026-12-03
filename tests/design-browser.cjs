@@ -50,10 +50,46 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
           return [{ result: window.fixture }];
         } }
       };
+      if (location.pathname !== '/popup.html') return;
+      if (!['?testCollection=1', '?collect=1'].includes(location.search)) return;
+      chrome.storage.local.get = async () => ({settings: {language: 'en', clientId: '12345-demo.apps.googleusercontent.com'}});
+      const review = location.search === '?collect=1';
+      const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+      const timetable = { id: 2, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+      let portalOpened = false;
+      let weekly = false;
+      let shown = -1;
+      Object.assign(chrome.tabs, {
+        query: async () => review ? (portalOpened ? [portal, timetable] : [portal]) : [{ id: 3, url: 'https://example.org/' }],
+        create: async ({ url }) => { location.assign(url); },
+        get: async id => id === 1 ? portal : timetable,
+        update: async () => {},
+        getCurrent: async () => ({ id: 4 })
+      });
+      chrome.runtime.getURL = url => '/' + url;
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'portal') portalOpened = true;
+          if (args[0] === 'weekly') weekly = true;
+          if (args[0] === 'next') shown++;
+          return [{ result: true }];
+        }
+        if (!weekly) return [{ result: { view: 'general' } }];
+        const today = vietnamDate();
+        const monday = offsetCalendarDate(today, -((new Date(today).getUTCDay() + 6) % 7));
+        const from = offsetCalendarDate(monday, shown * 7);
+        return [{ result: { from, last: offsetCalendarDate(from, 6), classes: [] } }];
+      };
+      chrome.runtime.sendMessage = async message => {
+        window.batch = message;
+        return { completed: message.weeks.length };
+      };
     });
     async function open(language) {
       await page.goto('http://ui.test/popup.html');
-      await page.evaluate(language => localStorage.setItem('settings', JSON.stringify({ language })), language);
+      await page.evaluate(language => localStorage.setItem('settings', JSON.stringify({
+        language, automaticTimetable: false, upcomingOnly: false
+      })), language);
       await page.reload();
       await page.waitForFunction(language => document.documentElement.lang === language && !!document.body.dataset.stage, language);
     }
@@ -394,6 +430,17 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(() => showSettingsNotice('Reduced motion'));
     assert.equal(await page.locator('#saved').evaluate(el => getComputedStyle(el).animationName), 'none');
+    checks++;
+
+    await page.goto('http://ui.test/popup.html?testCollection=1');
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.waitForURL('**/popup.html?collect=1');
+    await page.getByRole('button', { name: 'Sync', exact: true }).click();
+    assert.equal(await page.locator('.timetable-panel li').count(), 2);
+    const batch = await page.evaluate(() => window.batch);
+    assert.equal(batch.type, 'syncWeeks');
+    assert.equal(batch.weeks[0].range.to, batch.weeks[1].range.from);
+    assert(batch.weeks.every(week => week.events.length === 0));
     checks++;
     assert.deepEqual(errors, []);
     console.log(`PASS: ${checks} state, layout, keyboard and feedback checks; EN/VI, long content, failed refresh, empty/filtered/overlapping classes, settings at 320/390/651/800/1100px. Artifacts: ${artifactDir}`);
