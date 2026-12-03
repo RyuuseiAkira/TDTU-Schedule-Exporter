@@ -24,6 +24,7 @@
   ],
   "host_permissions": [
     "https://stdportal.tdtu.edu.vn/*",
+    "https://teaching-quality-survey.tdtu.edu.vn/*",
     "https://lichhoc-lichthi.tdtu.edu.vn/*",
     "https://www.googleapis.com/*"
   ],

@@ -62,25 +62,36 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
       const timetable = { id: 2, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
       const stale = { ...timetable, id: 5 };
+      const fallback = { ...timetable, id: 6 };
+      const surveyUrl = 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx';
+      const surveyMode = sessionStorage.getItem('surveyMode');
       let loginTabOpen = false;
       let portalOpened = false;
       let weekly = false;
       let shown = -1;
       Object.assign(chrome.tabs, {
-        query: async () => review ? [stale, ...(loginTabOpen ? [portal] : []), ...(portalOpened ? [timetable] : [])] :
+        query: async () => review ? [stale, ...(loginTabOpen ? [portal] : []), ...(portalOpened ? [timetable] : []),
+          ...(window.fallbackOpens && !window.closedSurvey ? [fallback] : [])] :
           [{ id: 3, url: 'https://example.org/' }],
         create: async ({ url, active }) => {
           if (!review) return location.assign(url);
+          if (url === 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx' && !active && surveyMode) {
+            window.fallbackOpens = (window.fallbackOpens || 0) + 1;
+            if (surveyMode === 'wait') fallback.url = surveyUrl;
+            return fallback;
+          }
           if (url !== 'https://stdportal.tdtu.edu.vn' || !active) throw Error('Expected the portal sign-in tab');
           loginTabOpen = true;
           return portal;
         },
-        get: async id => id === 1 ? portal : timetable,
-        update: async id => id === portal.id ? portal : { id },
+        get: async id => id === 1 ? (loginTabOpen ? portal : null) : id === fallback.id ? fallback : timetable,
+        update: async id => { window.activatedTab = id; return id === portal.id ? portal : { id }; },
         getCurrent: async () => ({ id: 4 })
       });
       chrome.runtime.getURL = url => '/' + url;
-      window.finishPortalLogin = () => { portal.url = 'https://stdportal.tdtu.edu.vn/'; };
+      window.finishPortalLogin = () => { portal.url = surveyMode ? surveyUrl : 'https://stdportal.tdtu.edu.vn/'; };
+      window.completeSurvey = () => { portal.url = timetable.url; };
+      window.closeSurvey = () => { loginTabOpen = false; window.closedSurvey = true; };
       chrome.scripting.executeScript = async ({ func, args, target }) => {
         if (target.tabId === stale.id) throw Error('Read an unrelated timetable');
         if (func.name === 'useTimetableControl') {
@@ -425,7 +436,7 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       return { moving: first !== second, visible: Number(getComputedStyle(note).opacity) > 0, decorative: container.getAttribute('aria-hidden') === 'true', clicks: getComputedStyle(container).pointerEvents };
     });
     assert(notes.moving && notes.visible && notes.decorative);
-    assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el, '::after').animationName), 'sound-wave-pulse');
+    assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el, '::after').content), 'none');
     assert.equal(notes.clicks, 'none');
     checks++;
     await page.locator('#animateMascot').uncheck();
@@ -514,6 +525,38 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
         await noOverflow();
         if (count === 8) await page.screenshot({path:path.join(artifactDir,`collection-vi-${width}.png`), fullPage:true});
       }
+      checks++;
+    }
+    for (const mode of ['direct', 'wait', 'closed']) {
+      await page.evaluate(mode => {
+        sessionStorage.setItem('collectionLanguage', 'en');
+        sessionStorage.setItem('collectionWeeks', '1');
+        sessionStorage.setItem('surveyMode', mode === 'closed' ? 'wait' : mode);
+      }, mode);
+      await page.reload();
+      await page.getByRole('status').filter({hasText:'Sign in to the Student Portal'}).waitFor();
+      await page.evaluate(() => window.finishPortalLogin());
+      if (mode !== 'direct') {
+        const back = page.getByRole('button', {name:'Return to survey'});
+        await back.click();
+        assert.equal(await page.evaluate(() => window.activatedTab), 1);
+        await page.evaluate(mode => {
+          if (mode === 'closed') window.closeSurvey();
+          else {
+            const now = Date.now;
+            Date.now = () => now() + 120_000;
+          }
+        }, mode);
+        if (mode === 'closed') {
+          await page.getByRole('button', {name:'Try again'}).waitFor();
+        } else {
+          await page.waitForTimeout(850);
+          assert(await back.isVisible());
+          await page.evaluate(() => window.completeSurvey());
+        }
+      }
+      if (mode !== 'closed') await page.locator('.review-weeks details').first().waitFor();
+      assert.equal(await page.evaluate(() => window.fallbackOpens), 1);
       checks++;
     }
     assert.deepEqual(errors, []);

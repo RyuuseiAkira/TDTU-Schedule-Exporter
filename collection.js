@@ -56,8 +56,11 @@ async function inspectTab(tabId, func, args = []) {
     .then(results => results[0]?.result).catch(() => null);
 }
 
-async function timetableTab() {
-  const tabs = () => ext.tabs.query({ currentWindow: true, url: [PORTAL_URL + '/*', SCHEDULE_URL + '/*'] });
+async function timetableTab(showSurvey) {
+  const surveyHost = 'teaching-quality-survey.tdtu.edu.vn';
+  const tabs = () => ext.tabs.query({ currentWindow: true, url: [
+    PORTAL_URL + '/*', SCHEDULE_URL + '/*', 'https://' + surveyHost + '/*'
+  ] });
   const existing = await tabs();
   const login = existing.find(tab => isOnPortal(tab.url) && /^\/login(?:\/|$)/i.test(new URL(tab.url).pathname));
   setStatus('loading', tr('Đăng nhập Student Portal. Lịch sẽ được lấy tự động sau khi đăng nhập.'));
@@ -68,33 +71,59 @@ async function timetableTab() {
   let clicked = false;
   let expanded = false;
   let navigationStarted = 0;
+  let fallback;
+  let waitingForSurvey = false;
   for (;;) {
     const current = await ext.tabs.get(portal.id).catch(() => null);
-    const found = (await tabs()).find(tab => schedulePage(tab.url) === 'schedule' &&
-      (tab.id === portal.id || (clicked && (tab.openerTabId === portal.id || !previousTabs.has(tab.id)))));
-    if (found) return found;
-    if (!current) throw new Error(tr('Đã đóng Student Portal. Hãy thử lại để mở lại trang đăng nhập.'));
-    if (isOnPortal(current.url) && current.status === 'complete') {
-      const signIn = await inspectTab(portal.id, useTimetableControl, ['signIn']);
+    const candidates = (await tabs()).filter(tab => tab.id === portal.id || tab.id === fallback?.id ||
+      tab.openerTabId === portal.id || (fallback && tab.openerTabId === fallback.id) ||
+      (clicked && schedulePage(tab.url) === 'schedule' && !previousTabs.has(tab.id)));
+    for (const candidate of candidates) {
+      if (schedulePage(candidate.url) !== 'schedule') continue;
+      const result = await inspectTab(candidate.id, scrapeWeeklyCalendar, [true]);
+      if (result?.view === 'general' || result?.from) return candidate;
+    }
+    const survey = candidates.find(tab => hostOf(tab.url) === surveyHost);
+    if (survey) {
+      if (!waitingForSurvey) {
+        waitingForSurvey = true;
+        navigationStarted = 0;
+        clicked = expanded = false;
+      }
+      showSurvey(survey.id);
+      if (!fallback) fallback = await ext.tabs.create({ url: SCHEDULE_URL + '/tkb2.aspx', active: false });
+    } else if (waitingForSurvey) {
+      waitingForSurvey = false;
+      showSurvey(null);
+      navigationStarted = Date.now();
+      setStatus('loading', tr('Đang mở thời khóa biểu…'));
+    }
+    if (!current && !survey && !candidates.length) {
+      throw new Error(tr('Đã đóng Student Portal. Hãy thử lại để mở lại trang đăng nhập.'));
+    }
+    const portalPage = candidates.find(tab => isOnPortal(tab.url) && tab.status === 'complete');
+    if (portalPage && portalPage.id !== survey?.openerTabId) {
+      const signIn = await inspectTab(portalPage.id, useTimetableControl, ['signIn']);
       if (signIn === false) {
         navigationStarted ||= Date.now();
-        if (!clicked) clicked = await inspectTab(portal.id, useTimetableControl, ['portal']);
-        if (!clicked && !expanded) expanded = await inspectTab(portal.id, useTimetableControl, ['training']);
-        if (clicked || expanded) setStatus('loading', tr('Đang mở thời khóa biểu…'));
+        if (!clicked) clicked = await inspectTab(portalPage.id, useTimetableControl, ['portal']);
+        if (!clicked && !expanded) expanded = await inspectTab(portalPage.id, useTimetableControl, ['training']);
+        if (!survey && (clicked || expanded)) setStatus('loading', tr('Đang mở thời khóa biểu…'));
       } else if (signIn) {
         navigationStarted = 0;
         clicked = expanded = false;
       }
     }
-    if (navigationStarted && Date.now() - navigationStarted > 30000) {
+    if (!survey && navigationStarted && Date.now() - navigationStarted > 30000) {
       throw new Error(tr('Không đọc được trang lịch. Hãy mở Thời khóa biểu trên TDTU rồi thử lại.'));
     }
     await new Promise(resolve => setTimeout(resolve, 700));
   }
 }
 
-async function collectWeeks(count, onProgress) {
-  const tab = await timetableTab();
+async function collectWeeks(count, onProgress, showSurvey) {
+  const tab = await timetableTab(showSurvey);
+  showSurvey(null);
   const read = () => inspectTab(tab.id, scrapeWeeklyCalendar, [true]);
   let selectedWeekly = false;
   let week = await waitForCollection(async () => {
@@ -206,10 +235,11 @@ async function startCollectionReview() {
   const cutoffLabel = h('p', {});
   const list = h('ul', { class: 'review-weeks' });
   const retry = h('button', { type: 'button', class: 'btn btn-secondary', text: tr('🔄 Thử lại') });
+  const returnToSurvey = h('button', { type: 'button', class: 'btn btn-secondary', text: tr('Quay lại khảo sát'), hidden: '' });
   const sync = h('button', { type: 'button', class: 'btn btn-primary', text: tr('Đồng bộ') });
   const scope = h('p', { id: 'review-sync-scope', text: tr('Đồng bộ tất cả lớp phù hợp trong các tuần đã lấy.') });
   sync.setAttribute('aria-describedby', scope.id);
-  const actions = h('div', { class: 'review-actions' }, [scope, retry, sync]);
+  const actions = h('div', { class: 'review-actions' }, [scope, returnToSurvey, retry, sync]);
   panel.replaceChildren(title, cutoffLabel, document.querySelector('.talk'), actions, list);
   const review = await ext.tabs.getCurrent();
   let weeks = [];
@@ -217,6 +247,15 @@ async function startCollectionReview() {
   let completed = 0;
   let collecting = true;
   let syncing = false;
+  let surveyTabId = null;
+  function showSurvey(tabId) {
+    surveyTabId = tabId;
+    returnToSurvey.hidden = tabId === null;
+    if (tabId !== null) setStatus('loading', tr('TDTU đã mở khảo sát. Nếu lịch chưa hiện, hãy hoàn tất hoặc đóng khảo sát trên trang TDTU để tiếp tục.'));
+  }
+  returnToSurvey.addEventListener('click', () => {
+    if (surveyTabId !== null) ext.tabs.update(surveyTabId, { active: true }).catch(() => {});
+  });
 
   function render() {
     const cutoff = dateCutoff();
@@ -243,7 +282,7 @@ async function startCollectionReview() {
     render();
     try {
       const count = SETTINGS.weeksToCollect;
-      weeks = await collectWeeks(count, index => setStatus('loading', tr('Đang đọc tuần ') + index + '/' + count));
+      weeks = await collectWeeks(count, index => setStatus('loading', tr('Đang đọc tuần ') + index + '/' + count), showSurvey);
       previews = weeks.map(collectionWeekPreview);
       const counts = previews.map(preview => preview.refresh(dateCutoff()));
       previews[Math.max(0, counts.findIndex(count => count > 0))].details.open = true;
@@ -253,6 +292,7 @@ async function startCollectionReview() {
       retry.hidden = false;
       setStatus('error', error.message);
     } finally {
+      showSurvey(null);
       collecting = false;
       list.removeAttribute('aria-busy');
       render();
