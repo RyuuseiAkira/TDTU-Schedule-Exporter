@@ -472,35 +472,45 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
     await page.getByRole('button', { name: 'Start', exact: true }).click();
     await page.waitForURL('**/popup.html?collect=1');
     await page.getByRole('status').filter({hasText:'Sign in to the Student Portal'}).waitFor();
-    assert.equal(await page.locator('.review-weeks li').count(), 0);
+    assert.equal(await page.locator('.review-week-body').count(), 0);
     await page.evaluate(() => window.finishPortalLogin());
-    await page.locator('.review-weeks li').first().waitFor();
-    const firstWeek = page.locator('.review-weeks details').nth(0);
-    const secondWeek = page.locator('.review-weeks details').nth(1);
-    assert.equal(await firstWeek.getAttribute('open'), null);
-    assert.notEqual(await secondWeek.getAttribute('open'), null);
+    const visibleWeek = page.locator('.review-week-body:visible');
+    const weekInfo = page.locator('.review-week-info');
+    const previous = page.getByRole('button', { name: 'Previous week' });
+    const next = page.getByRole('button', { name: 'Next week' });
+    await visibleWeek.waitFor();
+    const secondWeek = page.locator('.review-week-body').nth(1);
+    assert.match(await weekInfo.innerText(), /Week 2 of 2/);
+    assert(await next.isDisabled());
     assert.equal(await secondWeek.locator('.class-card').count(), 3);
     assert.match(await secondWeek.locator('.overlap-warning').innerText(), /1 time conflict/);
     assert.match(await secondWeek.locator('.class-card').first().innerText(), /F307[\s\S]*Group 5[\s\S]*Bring lab notes/);
-    await firstWeek.locator('summary').press('Enter');
-    assert.notEqual(await firstWeek.getAttribute('open'), null);
+    assert.equal(await secondWeek.locator('.agenda-day').count(), 2);
     await secondWeek.locator('.week-day').nth(1).click();
     assert.equal(await secondWeek.locator('.class-card').count(), 2);
+    await previous.press('Enter');
+    assert.match(await weekInfo.innerText(), /Week 1 of 2/);
+    assert.match(await visibleWeek.locator('.review-empty').innerText(), /No classes/);
+    assert(await previous.isDisabled());
+    await next.click();
+    assert.equal(await secondWeek.locator('.week-day').nth(1).getAttribute('aria-pressed'), 'true');
     for (const width of [320, 1100]) {
       await page.setViewportSize({width, height: 740});
       await noOverflow();
       await page.screenshot({path:path.join(artifactDir,`collection-${width}.png`), fullPage:true});
     }
-    await page.getByRole('button', { name: 'Sync', exact: true }).click();
-    assert.equal(await page.locator('.timetable-panel li').count(), 2);
+    const syncAllWeeks = page.getByRole('button', { name: 'Sync all weeks', exact: true });
+    await syncAllWeeks.click();
     const batch = await page.evaluate(() => window.batch);
     assert.equal(batch.type, 'syncWeeks');
     assert.equal(batch.weeks[0].range.to, batch.weeks[1].range.from);
     assert.deepEqual(batch.weeks.map(week => week.events.length), [0, 3]);
     await page.getByRole('status').filter({hasText:'Simulated partial failure'}).waitFor();
-    assert.match(await firstWeek.locator('summary').innerText(), /Synced/);
+    assert.match(await weekInfo.innerText(), /Week 2 of 2/);
     assert.equal(await secondWeek.locator('.week-day').nth(1).getAttribute('aria-pressed'), 'true');
-    await page.getByRole('button', { name: 'Sync', exact: true }).click();
+    await previous.click();
+    assert.match(await weekInfo.innerText(), /Synced/);
+    await syncAllWeeks.click();
     await page.getByRole('status').filter({hasText:'All weeks synced.'}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.batch.weeks.map(week => week.events.length)), [3]);
     checks++;
@@ -513,12 +523,19 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       await page.reload();
       await page.getByRole('status').filter({hasText:'Đăng nhập Student Portal'}).waitFor();
       await page.evaluate(() => window.finishPortalLogin());
-      await page.locator('.review-weeks details').nth(count - 1).waitFor();
-      assert.equal(await page.locator('.review-weeks details[open]').count(), 1);
+      await visibleWeek.waitFor();
+      assert.equal(await visibleWeek.count(), 1);
       if (count === 8) {
-        const filteredWeek = page.locator('.review-weeks details').nth(2);
-        await filteredWeek.locator('summary').click();
-        assert.match(await filteredWeek.locator('.review-empty').innerText(), /đã bị ẩn/);
+        const nextVi = page.getByRole('button', { name: 'Tuần sau' });
+        const previousVi = page.getByRole('button', { name: 'Tuần trước' });
+        await nextVi.click();
+        assert.match(await visibleWeek.locator('.review-empty').innerText(), /đã bị ẩn/);
+        for (let week = 4; week <= 8; week++) await nextVi.click();
+        assert.match(await weekInfo.innerText(), /Tuần 8\/8/);
+        assert(await nextVi.isDisabled());
+        for (let week = 7; week >= 2; week--) await previousVi.click();
+      } else {
+        assert.equal(await page.locator('.review-arrow:visible').count(), 0);
       }
       for (const width of [320, 1100]) {
         await page.setViewportSize({width, height: 740});
@@ -555,7 +572,7 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
           await page.evaluate(() => window.completeSurvey());
         }
       }
-      if (mode !== 'closed') await page.locator('.review-weeks details').first().waitFor();
+      if (mode !== 'closed') await visibleWeek.waitFor();
       assert.equal(await page.evaluate(() => window.fallbackOpens), 1);
       checks++;
     }

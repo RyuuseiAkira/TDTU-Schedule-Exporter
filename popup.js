@@ -368,8 +368,7 @@ function renderScheduleConflicts(warn, overlaps, hint) {
   return clashing;
 }
 
-function renderClassCard(cls, conflict) {
-  const days = scheduleDayNames();
+function renderClassCard(cls, conflict, agenda = false) {
   const pt  = PERIOD_TIMES[cls.periodStart] || {s:'?',e:'?'};
   const pte = PERIOD_TIMES[cls.periodEnd]   || pt;
   const card = document.createElement('div');
@@ -378,15 +377,27 @@ function renderClassCard(cls, conflict) {
   card.style.setProperty('--subject-color', col.hex);
   const badge = function(kind, text, style) { return h('span', { 'class': 'badge' + (kind ? ' ' + kind : ''), style: style || '', text: text }); };
   const meta = h('div', { 'class': 'class-meta' });
-  const dayLabel = (days[cls.dayOfWeek] || 'N/A') + (cls.exactDate ? ' (' + fmtShortDate(new Date(cls.exactDate)) + ')' : '');
-  meta.appendChild(badge('day',  dayLabel));
-  meta.appendChild(badge('time', pt.s + '–' + pte.e + tr(' (Tiết ') + cls.periodStart + '–' + cls.periodEnd + ')'));
+  const time = pt.s + '–' + pte.e;
+  const periods = cls.periodStart + '–' + cls.periodEnd;
+  if (agenda) {
+    meta.appendChild(badge('time', tr('Tiết ') + periods));
+  } else {
+    const day = scheduleDayNames()[cls.dayOfWeek] || 'N/A';
+    const dayLabel = day + (cls.exactDate ? ' (' + fmtShortDate(new Date(cls.exactDate)) + ')' : '');
+    meta.appendChild(badge('day', dayLabel));
+    meta.appendChild(badge('time', time + tr(' (Tiết ') + periods + ')'));
+  }
   if (cls.room)  meta.appendChild(badge('room', cls.room));
   if (cls.group) meta.appendChild(badge('', cls.group, 'color:#67e8f9;border-color:rgba(103,232,249,.25)'));
   if (cls.note)  meta.appendChild(badge('', '⚠️ ' + cls.note, 'color:#fbbf24;border-color:rgba(251,191,36,.25)'));
   if (conflict) meta.appendChild(badge('', tr('⛔ Trùng lịch'), 'color:#f87171;border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1)'));
-  card.appendChild(h('div', { 'class': 'class-name', text: cls.name }));
-  card.appendChild(meta);
+  const name = h('div', { class: 'class-name', text: cls.name });
+  if (agenda) {
+    card.classList.add('agenda-class');
+    card.append(h('span', { class: 'agenda-time', text: time }), h('div', {}, [name, meta]));
+  } else {
+    card.append(name, meta);
+  }
   return card;
 }
 

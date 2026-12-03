@@ -197,40 +197,54 @@ html:has(.popup-page .format-dialog[open]){overflow:hidden}
 .collection-review .app-header{padding:24px 0;margin-bottom:0;border-bottom:1px solid var(--border);gap:14px}
 .collection-review .app-brand>span,.collection-review .version{font-size:12px}
 .collection-review #settingsBtn{width:44px;height:44px}
-.collection-review .content{padding:56px 0}
+.collection-review .content{padding:32px 0 56px}
 .collection-review .timetable-panel{padding:0;margin:0;background:transparent;border:0}
-.collection-review .timetable-panel h2{font-size:38px;line-height:1.18;letter-spacing:-.035em;margin:0}
-.collection-review .timetable-panel p{font-size:15px;color:var(--text-dim);margin:10px 0 0}
-.collection-review .talk{align-items:center;margin:28px 0;padding:0;gap:16px}
-.collection-review .status-banner{flex:0 1 auto;font-size:15px;padding:12px 18px;overflow-wrap:anywhere}
-.review-weeks{padding:0;margin:32px 0 0;list-style:none;border-top:2px solid var(--accent)}
-.review-weeks li{border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
-.review-week-summary{display:grid;grid-template-columns:1fr auto 12px;align-items:center;gap:12px;padding:16px 8px;list-style:none;cursor:pointer}
-.review-week-summary::-webkit-details-marker{display:none}
-.review-week-summary:hover{background:var(--surface)}
-.review-week-summary::after{content:'';width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);justify-self:center}
-.review-weeks details[open] .review-week-summary::after{transform:rotate(225deg)}
-.review-week-dates{display:grid;gap:3px;color:var(--text-dim);font-size:13px}
-.review-week-dates strong{font-size:18px;color:var(--text)}
-.review-weeks .week-total{text-align:end;color:var(--accent2);font-size:13px}
-.review-week-body{padding:0 8px 18px}
-.collection-review .week-strip{margin:8px 0 12px}
+.review-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:center}
+.review-heading>div{flex:1;min-width:0}
+.review-heading h2{font-size:30px;line-height:1.2;letter-spacing:-.025em;margin:0;text-wrap:balance}
+.review-week-info,.review-cutoff{font-size:13px;color:var(--text-dim);margin:6px 0 0;text-align:center}
+.review-arrow{display:grid;place-items:center;flex:none;width:44px;height:44px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--accent2)}
+.review-arrow::before{content:'';width:9px;height:9px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg)}
+.review-arrow.previous::before{transform:rotate(-135deg)}
+.review-arrow[aria-disabled=true]{opacity:.45;cursor:default}
+.review-arrow:hover:not([aria-disabled=true]){background:var(--surface2);border-color:var(--accent)}
+.collection-review .talk{align-items:center;min-width:0;margin:0;padding:0;gap:8px}
+.collection-review .talk .mascot-head,.collection-review .mascot-avatar{width:36px;height:36px}
+.collection-review .status-banner{flex:0 1 auto;font-size:13px;padding:5px 0;min-height:0;border:0;background:none;color:var(--text-dim);overflow-wrap:anywhere}
+.collection-review .status-banner.error{color:var(--error)}
+.collection-review .status-banner::before,.collection-review .status-banner::after{display:none}
+.review-week-body{padding-top:12px;border-top:1px solid var(--border)}
+.review-day-controls{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.collection-review .week-strip{flex:1;margin:0;gap:5px}
+.collection-review .day-view-tools{margin:0}
 .collection-review .week-day-name,.collection-review .conflict-hint{font-size:12px}
 .collection-review button.week-day{min-height:44px}
 .collection-review .day-view-tools button{min-height:36px;font-size:13px}
 .collection-review .class-name{font-size:15px;overflow-wrap:anywhere}
 .collection-review .class-meta{overflow-wrap:anywhere}
 .collection-review .overlap-warning{font-size:13px}
-.review-empty{padding:12px;color:var(--text-dim);background:var(--surface)}
-.review-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:24px}
-.collection-review .timetable-panel .review-actions p{margin:0;font-size:14px}
+.agenda-day{margin:0 0 20px}
+.agenda-day h3{font-size:14px;color:var(--accent2);margin:0 0 8px}
+.collection-review .agenda-class{display:grid;grid-template-columns:6.75rem minmax(0,1fr);gap:10px;background:#102e35;padding:13px 10px 13px 15px;border-radius:0}
+.collection-review .agenda-class::before{display:none}
+.agenda-class .class-name::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin-inline-end:7px;background:var(--subject-color,#a6d1db);vertical-align:1px}
+.collection-review .agenda-class:first-of-type{border-radius:8px 8px 0 0}
+.collection-review .agenda-class:last-child{border:0;border-end-start-radius:8px;border-end-end-radius:8px}
+.agenda-time{font-size:14px;font-weight:600;color:var(--accent2);font-variant-numeric:tabular-nums}
+.review-empty{padding:16px;color:var(--text-dim);background:var(--surface);border-radius:8px}
+.review-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0}
 .collection-review .review-actions .btn{width:auto;min-width:144px;font-size:15px}
 @media(max-width:540px){
   .collection-review .app-header,.collection-review .content{width:calc(100% - 32px)}
   .collection-review .app-header{gap:8px;padding:16px 0}
-  .collection-review .content{padding:32px 0}
-  .collection-review .timetable-panel h2{font-size:30px}
-  .review-actions{align-items:stretch;flex-direction:column}
+  .collection-review .content{padding:22px 0 36px}
+  .review-heading{gap:6px}
+  .review-heading h2{font-size:22px}
+  .review-day-controls{align-items:flex-start;flex-direction:column;gap:8px}
+  .collection-review .week-strip{width:100%}
+  .collection-review .agenda-class{grid-template-columns:5rem minmax(0,1fr);gap:7px;padding-inline:11px 8px}
+  .agenda-time{font-size:12px}
+  .review-actions{align-items:stretch;flex-direction:column;gap:8px}
   .collection-review .review-actions .btn{width:100%}
 }
 #weeksToCollect{display:block;width:5rem;margin:6px 0 12px;font:inherit}

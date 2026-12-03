@@ -1,5 +1,9 @@
 // UI translations only. Subject names, filters and exported event identities stay unchanged.
 const UI_EN = {
+  "Tuần trước": "Previous week",
+  "Tuần sau": "Next week",
+  "Tuần {week}/{total}": "Week {week} of {total}",
+  "Đồng bộ tất cả các tuần": "Sync all weeks",
   "Quay lại khảo sát": "Return to survey",
   "TDTU đã mở khảo sát. Nếu lịch chưa hiện, hãy hoàn tất hoặc đóng khảo sát trên trang TDTU để tiếp tục.": "TDTU opened a survey. If the timetable still hasn’t loaded, complete or dismiss the survey on TDTU to continue.",
   "Không có lớp phù hợp": "No eligible classes",
