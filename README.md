@@ -8,11 +8,13 @@
 
 A Chrome, Edge, and Firefox extension for TDTU schedules. Download your weekly timetable as an ICS calendar file or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors.
 
+[Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
+
 This is a personal project, not affiliated with TDTU or Google. Based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
 ## Preview
 
-Current interface with sample timetable data. English is shown here; switch to Vietnamese in Settings.
+Example with sample timetable data. Switch to Vietnamese in Settings.
 
 <img src="docs/images/popup-en.png" alt="English Miku popup with the selected week, Google Calendar sync and file export controls" width="320">
 
@@ -25,11 +27,11 @@ Current interface with sample timetable data. English is shown here; switch to V
 
 ## Install
 
-Download this repository using **Code → Download ZIP**, then extract it. Keep the extension folder somewhere permanent.
+Download the browser ZIP from [GitHub Releases](https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter/releases/latest) and extract it to a folder you can keep.
 
 ### Chrome / Edge
 
-1. Open `chrome://extensions` or `edge://extensions`.
+1. Download the **chrome.zip** package, then open `chrome://extensions` or `edge://extensions`.
 2. Enable **Developer mode**.
 3. Choose **Load unpacked** and select the extracted folder containing `manifest.json`.
 4. Pin the extension to your browser toolbar if you want quick access.
@@ -38,15 +40,10 @@ After updating the files, use **Reload** on the extension card.
 
 ### Firefox 140+
 
-Firefox needs its own build. Install [Node.js](https://nodejs.org/) and run this command from the project folder:
+1. Download and extract the **firefox.zip** package.
+2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select the extracted `manifest.json`.
 
-```sh
-node build.js firefox
-```
-
-Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `dist/firefox/manifest.json`.
-
-This unsigned installation lasts until Firefox restarts. A permanent installation requires Mozilla signing. If you customize the add-on ID (`GECKO_ID` in `build.js`), do so before setting up Google Calendar, because changing it changes the Redirect URI.
+The Firefox package is unsigned and the temporary installation lasts until Firefox restarts. A permanent installation requires Mozilla signing.
 
 ## Get your schedule
 
@@ -74,7 +71,9 @@ The interface starts in English. Change it under **Settings → Appearance → I
 3. Open the extension, choose **Get exam schedule**, and review the dated exams.
 4. Choose **Sync to Google Calendar**. Use the same Calendar setup as for classes.
 
-Events use the portal’s start time, duration, and room. Subject colors and hidden-subject filters also apply to exams. Sync each exam tab you need. Syncing the same tab again updates matching events. If an exam disappears from the portal, remove its old event from Google Calendar manually.
+Each exam event uses the portal’s date, start time, duration, and room. Exams need a valid date, start time, and duration to appear in the review. Subject colors and hidden-subject filters also apply.
+
+To sync another exam tab, select it on the portal and choose **Refresh** in the extension. Syncing the same tab again updates matching exams. If an exam disappears from the portal, remove its old event from Google Calendar manually.
 
 ## Connect Google Calendar
 
@@ -160,8 +159,8 @@ Return to extension **Settings → Connect Google Calendar**:
 
 ### 6. Sync for the first time
 
-1. Return to the TDTU timetable and select your week.
-2. Open the extension → **Get schedule** → **Sync to Google Calendar**.
+1. Open the TDTU timetable and choose your week, or open **Exam Schedule** and choose the semester and exam tab.
+2. Open the extension and choose **Get schedule** or **Get exam schedule**, then choose **Sync to Google Calendar**.
 3. In the Google window, choose the account you added to **Test users**, review the requested access, and allow it.
 4. If Google shows **“Google hasn't verified this app”**, check that the app name and account match the project you just created. For your own test app, the continuation is usually **Advanced → Go to [your app name] (unsafe)**.
 5. The popup may close during sign-in. Sync continues in the background; reopen the extension to see its status.
@@ -190,7 +189,7 @@ Open the gear button in the popup. Changes save automatically.
 
 You can also choose **Hide subject** beside a subject color. Hiding keeps its assigned color; restoring brings it back with that color.
 
-Sync updates existing extension events and skips unchanged ones. It removes extension-created events that are no longer in the fetched week, for example after a class becomes hidden, absent, or rescheduled. It does not remove events you created yourself or imported from ICS. Overlapping classes produce a warning; both remain eligible for export and sync.
+Sync updates existing extension events and skips unchanged ones. Weekly timetable sync removes stale class events that the extension created within the fetched week, for example after a class becomes hidden, absent, or rescheduled. Exam events, manually created events, and ICS imports stay outside weekly cleanup. Overlapping classes produce a warning and remain eligible for export and sync.
 
 If you already imported an ICS file into the same calendar, those imported events are separate from synced events. Remove the old imported copies or use a separate calendar to avoid seeing both.
 
@@ -204,15 +203,23 @@ If you already imported an ICS file into the same calendar, those imported event
 | Missing or invalid Client ID | Use the value ending in `.apps.googleusercontent.com`, not an API key, Client secret, project ID, or Calendar ID. |
 | HTTP 404 | Check the destination Calendar ID and the account's edit access. Try `primary` to check your main calendar. |
 | HTTP 401 | Start sync again and complete Google sign-in. |
+| HTTP 400 / Invalid resource ID during exam sync | Update and reload the extension, then sync the exam tab again. |
 | Subject or class missing | Check Hidden subjects and the absent-lecturer filter. Remove `000000` from Hidden subjects if you want the English-class placeholder. |
 | Colors missing after ICS import | Use direct Calendar sync; Google does not keep per-event colors from ICS. |
 | No classes found | Wait for the TDTU timetable to finish loading, then retry on its weekly schedule page. |
+| No exams found | Confirm the selected semester and exam tab show exams with a date, start time, and duration, then choose **Refresh**. |
 
 ## Data and limitations
 
-The extension reads the timetable you request and stores preferences locally in your browser. It has no application server. Google sign-in and Calendar requests are used when you start sync; the access token is not persisted. You can revoke access from [your Google account's connections](https://myaccount.google.com/permissions).
+The extension stores preferences locally in your browser and has no application server. It uses Google sign-in and Calendar requests when you start sync and keeps the access token in memory. You can revoke access from [your Google account's connections](https://myaccount.google.com/permissions).
 
 The extension reads the displayed timetable week or the selected exam tab. If TDTU changes its page structure, schedule reading may need an update. Events use the destination calendar's default reminders.
+
+## Build and release
+
+Run `node build.js` from a source checkout to build into `dist/chrome` and `dist/firefox`. If you customize the Firefox add-on ID (`GECKO_ID` in `build.js`), set it before configuring Google Calendar because it determines the Redirect URI.
+
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the popup badge, then push a matching annotated tag such as `v1.10.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 

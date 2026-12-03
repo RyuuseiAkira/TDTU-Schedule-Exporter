@@ -11,7 +11,8 @@ node_modules/
 .vscode/
 .idea/
 
-# Vendored skill data is intentional; personal CSV exports stay ignored.
-!.agents/skills/**/*.csv
+# Local agent tools and audit artifacts
+/.agents/
+/.impeccable/
 __pycache__/
 *.pyc
