@@ -1,5 +1,9 @@
 // UI translations only. Subject names, filters and exported event identities stay unchanged.
 const UI_EN = {
+  "Không có lớp phù hợp": "No eligible classes",
+  "Tất cả lớp trong tuần này đã bị ẩn theo bộ lọc.": "Filters excluded all classes this week.",
+  "Cả hai lớp vẫn được đồng bộ.": "Both classes will still sync.",
+  "Đồng bộ tất cả lớp phù hợp trong các tuần đã lấy.": "Sync includes all eligible classes in the collected weeks.",
   "Đăng nhập Student Portal. Lịch sẽ được lấy tự động sau khi đăng nhập.": "Sign in to the Student Portal. Collection starts automatically once you’re signed in.",
   "Đã đóng Student Portal. Hãy thử lại để mở lại trang đăng nhập.": "The Student Portal tab was closed. Retry to reopen sign-in.",
   "Đang mở thời khóa biểu…": "Opening your timetable…",

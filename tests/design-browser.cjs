@@ -52,7 +52,12 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
       };
       if (location.pathname !== '/popup.html') return;
       if (!['?testCollection=1', '?collect=1'].includes(location.search)) return;
-      chrome.storage.local.get = async () => ({settings: {language: 'en', clientId: '12345-demo.apps.googleusercontent.com'}});
+      chrome.storage.local.get = async () => ({settings: {
+        language: sessionStorage.getItem('collectionLanguage') || 'en',
+        weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
+        clientId: '12345-demo.apps.googleusercontent.com', upcomingOnly: false,
+        blacklist: [{ type: 'name', match: 'Excluded seminar' }]
+      }});
       const review = location.search === '?collect=1';
       const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
       const timetable = { id: 2, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
@@ -89,10 +94,19 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
         const today = vietnamDate();
         const monday = offsetCalendarDate(today, -((new Date(today).getUTCDay() + 6) % 7));
         const from = offsetCalendarDate(monday, shown * 7);
-        return [{ result: { from, last: offsetCalendarDate(from, 6), classes: [] } }];
+        const course = (name, day, periodStart, periodEnd) => ({
+          name, room: 'F307', group: 'Group 5', note: 'Bring lab notes', dayOfWeek: day + 1,
+          exactDate: new Date(offsetCalendarDate(from, day) + 'T00:00:00').getTime(), periodStart, periodEnd
+        });
+        const classes = shown === 1 ? [
+          course('Distributed systems and advanced network architecture for application development', 1, 1, 3),
+          course('Algorithms', 1, 2, 4), course('Database lab', 2, 1, 2)
+        ] : shown === 2 ? [course('Excluded seminar', 1, 1, 2)] : [];
+        return [{ result: { from, last: offsetCalendarDate(from, 6), classes } }];
       };
       chrome.runtime.sendMessage = async message => {
         window.batch = message;
+        if (message.weeks.length === 2) return { completed: 1, error: 'Simulated partial failure' };
         return { completed: message.weeks.length };
       };
     });
@@ -450,18 +464,58 @@ const base = { name: 'Phương pháp lập trình', code: '501042', room: 'F307'
     assert.equal(await page.locator('.review-weeks li').count(), 0);
     await page.evaluate(() => window.finishPortalLogin());
     await page.locator('.review-weeks li').first().waitFor();
+    const firstWeek = page.locator('.review-weeks details').nth(0);
+    const secondWeek = page.locator('.review-weeks details').nth(1);
+    assert.equal(await firstWeek.getAttribute('open'), null);
+    assert.notEqual(await secondWeek.getAttribute('open'), null);
+    assert.equal(await secondWeek.locator('.class-card').count(), 3);
+    assert.match(await secondWeek.locator('.overlap-warning').innerText(), /1 time conflict/);
+    assert.match(await secondWeek.locator('.class-card').first().innerText(), /F307[\s\S]*Group 5[\s\S]*Bring lab notes/);
+    await firstWeek.locator('summary').press('Enter');
+    assert.notEqual(await firstWeek.getAttribute('open'), null);
+    await secondWeek.locator('.week-day').nth(1).click();
+    assert.equal(await secondWeek.locator('.class-card').count(), 2);
     for (const width of [320, 1100]) {
       await page.setViewportSize({width, height: 740});
       await noOverflow();
-      await page.screenshot({path:path.join(artifactDir,`collection-${width}.png`)});
+      await page.screenshot({path:path.join(artifactDir,`collection-${width}.png`), fullPage:true});
     }
     await page.getByRole('button', { name: 'Sync', exact: true }).click();
     assert.equal(await page.locator('.timetable-panel li').count(), 2);
     const batch = await page.evaluate(() => window.batch);
     assert.equal(batch.type, 'syncWeeks');
     assert.equal(batch.weeks[0].range.to, batch.weeks[1].range.from);
-    assert(batch.weeks.every(week => week.events.length === 0));
+    assert.deepEqual(batch.weeks.map(week => week.events.length), [0, 3]);
+    await page.getByRole('status').filter({hasText:'Simulated partial failure'}).waitFor();
+    assert.match(await firstWeek.locator('summary').innerText(), /Synced/);
+    assert.equal(await secondWeek.locator('.week-day').nth(1).getAttribute('aria-pressed'), 'true');
+    await page.getByRole('button', { name: 'Sync', exact: true }).click();
+    await page.getByRole('status').filter({hasText:'All weeks synced.'}).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.batch.weeks.map(week => week.events.length)), [3]);
     checks++;
+
+    for (const count of [1, 8]) {
+      await page.evaluate(count => {
+        sessionStorage.setItem('collectionWeeks', count);
+        sessionStorage.setItem('collectionLanguage', 'vi');
+      }, count);
+      await page.reload();
+      await page.getByRole('status').filter({hasText:'Đăng nhập Student Portal'}).waitFor();
+      await page.evaluate(() => window.finishPortalLogin());
+      await page.locator('.review-weeks details').nth(count - 1).waitFor();
+      assert.equal(await page.locator('.review-weeks details[open]').count(), 1);
+      if (count === 8) {
+        const filteredWeek = page.locator('.review-weeks details').nth(2);
+        await filteredWeek.locator('summary').click();
+        assert.match(await filteredWeek.locator('.review-empty').innerText(), /đã bị ẩn/);
+      }
+      for (const width of [320, 1100]) {
+        await page.setViewportSize({width, height: 740});
+        await noOverflow();
+        if (count === 8) await page.screenshot({path:path.join(artifactDir,`collection-vi-${width}.png`), fullPage:true});
+      }
+      checks++;
+    }
     assert.deepEqual(errors, []);
     console.log(`PASS: ${checks} state, layout, keyboard and feedback checks; EN/VI, long content, failed refresh, empty/filtered/overlapping classes, settings at 320/390/651/800/1100px. Artifacts: ${artifactDir}`);
   } finally { await browser.close(); }

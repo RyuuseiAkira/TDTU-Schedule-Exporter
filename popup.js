@@ -256,14 +256,7 @@ function renderExamSchedule() {
 function renderSchedule(all) {
   classList.setAttribute('aria-label', tr('Danh sách lớp'));
   const data = all.filter(function(c) { return !isExcluded(c); });
-  const dayBuckets = new Map();
-  for (let i = 0; i < data.length; i++) {
-    const cls = data[i];
-    const key = dayKey(classBaseDate(cls));
-    let bucket = dayBuckets.get(key);
-    if (!bucket) { bucket = []; dayBuckets.set(key, bucket); }
-    bucket.push(cls);
-  }
+  const dayBuckets = groupClassesByDate(data);
   const shown = selectedDayKey === null ? data : (dayBuckets.get(selectedDayKey) || []);
   let allOnSelected = all.length;
   if (selectedDayKey !== null) {
@@ -298,32 +291,16 @@ function renderSchedule(all) {
     classList.parentElement.insertBefore(hb, classList);
   }
   hb.textContent = hidden ? (SETTINGS.language === 'vi' ? 'Đã ẩn ' + hidden + ' lớp theo bộ lọc.' : hidden + ' classes hidden by filters.') : '';
-  const days = [tr('CN'),tr('Thứ 2'),tr('Thứ 3'),tr('Thứ 4'),tr('Thứ 5'),tr('Thứ 6'),tr('Thứ 7')];
-
-  // Cảnh báo trùng lịch (chỉ tính các lớp đang hiển thị; chỉ cảnh báo, vẫn xuất cả hai)
   const weekOverlaps = findOverlaps(data);
-  const overlaps = selectedDayKey === null ? weekOverlaps : weekOverlaps.filter(o => isSelectedDay(o.a));
-  const clashing = new Set();
-  overlaps.forEach(function(o) { clashing.add(o.a); clashing.add(o.b); });
-  const warn = document.getElementById('overlapWarn');
-  warn.replaceChildren();
-  if (overlaps.length) {
-    warn.style.display = 'block';
-    warn.appendChild(h('strong', {text: SETTINGS.language === 'vi' ? overlaps.length + ' cặp trùng giờ' : overlaps.length + (overlaps.length === 1 ? ' time conflict' : ' time conflicts')}));
-    // Group identical date/period ranges, without repeating long subject names.
-    const ranges = new Map();
-    overlaps.forEach(o => {
-      const date = classBaseDate(o.a);
-      const when = (days[o.a.dayOfWeek] || '') + ' ' + fmtShortDate(date);
-      const text = when + ' · ' + tr('Tiết ') + o.from + '–' + o.to;
-      ranges.set(date.toDateString() + '|' + o.from + '|' + o.to, text);
-    });
-    const lines = h('div', {class:'conflict-ranges'});
-    ranges.forEach(text => lines.appendChild(h('div', {text})));
-    warn.append(lines, h('span', {class:'conflict-hint',text:tr('Vẫn xuất cả hai lớp. Xem nhãn trùng giờ bên dưới.')}));
-  } else { warn.style.display = 'none'; }
+  const overlaps = selectedDayKey === null ? weekOverlaps :
+    weekOverlaps.filter(({ a }) => dayKey(classBaseDate(a)) === selectedDayKey);
+  const clashing = renderScheduleConflicts(document.getElementById('overlapWarn'), overlaps,
+    'Vẫn xuất cả hai lớp. Xem nhãn trùng giờ bên dưới.');
   lastOverlapCount = weekOverlaps.length;
-  renderWeekStrip(all, dayBuckets, range);
+  renderScheduleDays(document.getElementById('weekStrip'), classList.id, dayBuckets,
+    range, selectedDayKey, selectScheduleDay, isReadingSchedule);
+  document.getElementById('allDaysBtn').setAttribute('aria-pressed', String(selectedDayKey === null));
+  document.getElementById('dayViewHint').hidden = selectedDayKey === null;
   const missing = Object.create(null);
   shown.forEach(function(cls) { if (cls.code && !colorForClass(cls).assigned) missing[cls.code] = cls.name; });
   const missKeys = Object.keys(missing);
@@ -348,27 +325,69 @@ function renderSchedule(all) {
     }));
   }
 
-  shown.forEach(function(cls) {
-    const pt  = PERIOD_TIMES[cls.periodStart] || {s:'?',e:'?'};
-    const pte = PERIOD_TIMES[cls.periodEnd]   || pt;
-    const card = document.createElement('div');
-    card.className = 'class-card';
-    var col = colorForClass(cls);
-    card.style.setProperty('--subject-color', col.hex);
-    var badge = function(kind, text, style) { return h('span', { 'class': 'badge' + (kind ? ' ' + kind : ''), style: style || '', text: text }); };
-    var meta = h('div', { 'class': 'class-meta' });
-    var dayLabel = (days[cls.dayOfWeek] || 'N/A') + (cls.exactDate ? ' (' + fmtShortDate(new Date(cls.exactDate)) + ')' : '');
-    meta.appendChild(badge('day',  dayLabel));
-    meta.appendChild(badge('time', pt.s + '–' + pte.e + tr(' (Tiết ') + cls.periodStart + '–' + cls.periodEnd + ')'));
-    if (cls.room)  meta.appendChild(badge('room', cls.room));
-    if (cls.group) meta.appendChild(badge('', cls.group, 'color:#67e8f9;border-color:rgba(103,232,249,.25)'));
-    if (cls.note)  meta.appendChild(badge('', '⚠️ ' + cls.note, 'color:#fbbf24;border-color:rgba(251,191,36,.25)'));
-    if (clashing.has(cls)) meta.appendChild(badge('', tr('⛔ Trùng lịch'), 'color:#f87171;border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1)'));
-    card.appendChild(h('div', { 'class': 'class-name', text: cls.name }));
-    card.appendChild(meta);
-    listFrag.appendChild(card);
-  });
+  shown.forEach(cls => listFrag.appendChild(renderClassCard(cls, clashing.has(cls))));
   classList.replaceChildren(listFrag);
+}
+
+function groupClassesByDate(data) {
+  const dayBuckets = new Map();
+  for (const cls of data) {
+    const key = dayKey(classBaseDate(cls));
+    let bucket = dayBuckets.get(key);
+    if (!bucket) { bucket = []; dayBuckets.set(key, bucket); }
+    bucket.push(cls);
+  }
+  return dayBuckets;
+}
+
+function scheduleDayNames() {
+  return [tr('CN'),tr('Thứ 2'),tr('Thứ 3'),tr('Thứ 4'),tr('Thứ 5'),tr('Thứ 6'),tr('Thứ 7')];
+}
+
+function renderScheduleConflicts(warn, overlaps, hint) {
+  const days = scheduleDayNames();
+
+  const clashing = new Set();
+  overlaps.forEach(function(o) { clashing.add(o.a); clashing.add(o.b); });
+  warn.replaceChildren();
+  if (overlaps.length) {
+    warn.style.display = 'block';
+    warn.appendChild(h('strong', {text: SETTINGS.language === 'vi' ? overlaps.length + ' cặp trùng giờ' : overlaps.length + (overlaps.length === 1 ? ' time conflict' : ' time conflicts')}));
+    // Group identical date/period ranges, without repeating long subject names.
+    const ranges = new Map();
+    overlaps.forEach(o => {
+      const date = classBaseDate(o.a);
+      const when = (days[o.a.dayOfWeek] || '') + ' ' + fmtShortDate(date);
+      const text = when + ' · ' + tr('Tiết ') + o.from + '–' + o.to;
+      ranges.set(date.toDateString() + '|' + o.from + '|' + o.to, text);
+    });
+    const lines = h('div', {class:'conflict-ranges'});
+    ranges.forEach(text => lines.appendChild(h('div', {text})));
+    warn.append(lines, h('span', {class:'conflict-hint',text:tr(hint)}));
+  } else { warn.style.display = 'none'; }
+  return clashing;
+}
+
+function renderClassCard(cls, conflict) {
+  const days = scheduleDayNames();
+  const pt  = PERIOD_TIMES[cls.periodStart] || {s:'?',e:'?'};
+  const pte = PERIOD_TIMES[cls.periodEnd]   || pt;
+  const card = document.createElement('div');
+  card.className = 'class-card';
+  const col = colorForClass(cls);
+  card.style.setProperty('--subject-color', col.hex);
+  const badge = function(kind, text, style) { return h('span', { 'class': 'badge' + (kind ? ' ' + kind : ''), style: style || '', text: text }); };
+  const meta = h('div', { 'class': 'class-meta' });
+  const dayLabel = (days[cls.dayOfWeek] || 'N/A') + (cls.exactDate ? ' (' + fmtShortDate(new Date(cls.exactDate)) + ')' : '');
+  meta.appendChild(badge('day',  dayLabel));
+  meta.appendChild(badge('time', pt.s + '–' + pte.e + tr(' (Tiết ') + cls.periodStart + '–' + cls.periodEnd + ')'));
+  if (cls.room)  meta.appendChild(badge('room', cls.room));
+  if (cls.group) meta.appendChild(badge('', cls.group, 'color:#67e8f9;border-color:rgba(103,232,249,.25)'));
+  if (cls.note)  meta.appendChild(badge('', '⚠️ ' + cls.note, 'color:#fbbf24;border-color:rgba(251,191,36,.25)'));
+  if (conflict) meta.appendChild(badge('', tr('⛔ Trùng lịch'), 'color:#f87171;border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1)'));
+  card.appendChild(h('div', { 'class': 'class-name', text: cls.name }));
+  card.appendChild(meta);
+  return card;
 }
 
 // Dựng phần tử DOM an toàn: văn bản luôn đi qua textContent, không dùng innerHTML
@@ -977,9 +996,8 @@ function updateWorkflow(stage) {
 }
 
 // Week preview is derived from the fetched week, never the machine's current week.
-function renderWeekStrip(all, dayBuckets, range) {
-  const strip = document.getElementById('weekStrip');
-  if (!all.length || !range) { strip.replaceChildren(); return; }
+function renderScheduleDays(strip, listId, dayBuckets, range, selectedDay, selectDay, disabled = false) {
+  if (!range) { strip.replaceChildren(); return; }
   const fmt = getDateFormatters();
   const monday = new Date(range.from + 'T00:00:00');
   const frag = document.createDocumentFragment();
@@ -987,9 +1005,9 @@ function renderWeekStrip(all, dayBuckets, range) {
     const date = new Date(monday); date.setDate(monday.getDate() + i);
     const key = dayKey(date);
     const matches = dayBuckets.get(key) || [];
-    const day = h('button', {type:'button', class: 'week-day' + (matches.length ? ' has-classes' : ''), 'data-date':key, 'aria-pressed':String(selectedDayKey === key), 'aria-controls':'classList'});
-    day.disabled = isReadingSchedule;
-    day.addEventListener('click', () => selectScheduleDay(key));
+    const day = h('button', {type:'button', class: 'week-day' + (matches.length ? ' has-classes' : ''), 'data-date':key, 'aria-pressed':String(selectedDay === key), 'aria-controls':listId});
+    day.disabled = disabled;
+    day.addEventListener('click', () => selectDay(key));
     day.addEventListener('keydown', event => {
       const keys = ['ArrowLeft','ArrowRight','Home','End'];
       if (!keys.includes(event.key)) return;
@@ -1007,8 +1025,6 @@ function renderWeekStrip(all, dayBuckets, range) {
     frag.append(day);
   }
   strip.replaceChildren(frag);
-  document.getElementById('allDaysBtn').setAttribute('aria-pressed', String(selectedDayKey === null));
-  document.getElementById('dayViewHint').hidden = selectedDayKey === null;
 }
 
 function setReadingState(reading) {
@@ -1039,9 +1055,6 @@ function clearScheduleView() {
 
 function dayKey(date) {
   return localDateTime(date, '00:00').slice(0, 10);
-}
-function isSelectedDay(cls) {
-  return selectedDayKey === null || dayKey(classBaseDate(cls)) === selectedDayKey;
 }
 function selectScheduleDay(key) {
   if (isReadingSchedule) return;

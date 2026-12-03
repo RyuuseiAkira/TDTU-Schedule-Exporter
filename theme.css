@@ -197,18 +197,33 @@ html:has(.popup-page .format-dialog[open]){overflow:hidden}
 .collection-review .talk{align-items:center;margin:28px 0;padding:0;gap:16px}
 .collection-review .status-banner{flex:0 1 auto;font-size:15px;padding:12px 18px;overflow-wrap:anywhere}
 .review-weeks{padding:0;margin:32px 0 0;list-style:none;border-top:2px solid var(--accent)}
-.review-weeks li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 4px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
-.review-weeks li>div{display:grid;gap:3px}
-.review-weeks strong{font-size:18px}
-.review-weeks span{font-size:14px;color:var(--text-dim)}
-.review-weeks .week-total{text-align:end;color:var(--accent2)}
-.review-actions{display:flex;justify-content:flex-end;margin-top:24px}
+.review-weeks li{border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+.review-week-summary{display:grid;grid-template-columns:1fr auto 12px;align-items:center;gap:12px;padding:16px 8px;list-style:none;cursor:pointer}
+.review-week-summary::-webkit-details-marker{display:none}
+.review-week-summary:hover{background:var(--surface)}
+.review-week-summary::after{content:'';width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);justify-self:center}
+.review-weeks details[open] .review-week-summary::after{transform:rotate(225deg)}
+.review-week-dates{display:grid;gap:3px;color:var(--text-dim);font-size:13px}
+.review-week-dates strong{font-size:18px;color:var(--text)}
+.review-weeks .week-total{text-align:end;color:var(--accent2);font-size:13px}
+.review-week-body{padding:0 8px 18px}
+.collection-review .week-strip{margin:8px 0 12px}
+.collection-review .week-day-name,.collection-review .conflict-hint{font-size:12px}
+.collection-review button.week-day{min-height:44px}
+.collection-review .day-view-tools button{min-height:36px;font-size:13px}
+.collection-review .class-name{font-size:15px;overflow-wrap:anywhere}
+.collection-review .class-meta{overflow-wrap:anywhere}
+.collection-review .overlap-warning{font-size:13px}
+.review-empty{padding:12px;color:var(--text-dim);background:var(--surface)}
+.review-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:24px}
+.collection-review .timetable-panel .review-actions p{margin:0;font-size:14px}
 .collection-review .review-actions .btn{width:auto;min-width:144px;font-size:15px}
 @media(max-width:540px){
   .collection-review .app-header,.collection-review .content{width:calc(100% - 32px)}
   .collection-review .app-header{gap:8px;padding:16px 0}
   .collection-review .content{padding:32px 0}
   .collection-review .timetable-panel h2{font-size:30px}
+  .review-actions{align-items:stretch;flex-direction:column}
   .collection-review .review-actions .btn{width:100%}
 }
 #weeksToCollect{display:block;width:5rem;margin:6px 0 12px;font:inherit}

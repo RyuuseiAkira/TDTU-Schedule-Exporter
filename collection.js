@@ -136,6 +136,68 @@ async function collectWeeks(count, onProgress) {
   return weeks;
 }
 
+function collectionWeekPreview({ range, classes }, index) {
+  const title = tr('Tuần ') + (index + 1);
+  const date = new Intl.DateTimeFormat(SETTINGS.language, {
+    day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
+  });
+  const format = value => date.format(new Date(value + 'T00:00:00Z'));
+  const dates = format(range.from) + ' – ' + format(offsetCalendarDate(range.to, -1));
+  const total = h('span', { class: 'week-total' });
+  const summary = h('summary', { class: 'review-week-summary' }, [
+    h('span', { class: 'review-week-dates' }, [h('strong', { text: title }), h('span', { text: dates })]),
+    total
+  ]);
+  const strip = h('div', { class: 'week-strip', role: 'group', 'aria-label': title + ' · ' + tr('Chọn ngày') });
+  const listId = 'review-classes-' + index;
+  const allDays = h('button', { type: 'button', 'aria-controls': listId, text: tr('Cả tuần') });
+  const dayTools = h('div', { class: 'day-view-tools' }, [allDays]);
+  const warn = h('div', { class: 'overlap-warning', role: 'status' });
+  const cards = h('div', { id: listId, role: 'region', 'aria-label': title + ' · ' + tr('Danh sách lớp') });
+  const details = h('details', {}, [summary, h('div', { class: 'review-week-body' }, [
+    dayTools, strip, warn, cards
+  ])]);
+  let selectedDay = null;
+  let eligible = [];
+
+  function renderDay(key, focus = false) {
+    selectedDay = key;
+    const buckets = groupClassesByDate(eligible);
+    const shown = key === null ? eligible : (buckets.get(key) || []);
+    strip.hidden = dayTools.hidden = eligible.length === 0;
+    allDays.setAttribute('aria-pressed', String(key === null));
+    renderScheduleDays(strip, listId, buckets, eligible.length ? range : null, key, day => renderDay(day, true));
+    const clashing = renderScheduleConflicts(warn, findOverlaps(shown), 'Cả hai lớp vẫn được đồng bộ.');
+    if (shown.length) {
+      cards.replaceChildren(...shown.map(cls => renderClassCard(cls, clashing.has(cls))));
+    } else {
+      const message = !classes.length ? 'Không có lớp' : !eligible.length ?
+        'Tất cả lớp trong tuần này đã bị ẩn theo bộ lọc.' : 'Không có ca học trong ngày này.';
+      cards.replaceChildren(h('div', { class: 'review-empty', text: tr(message) }));
+    }
+    if (focus) {
+      const target = key === null ? allDays : strip.querySelector('[data-date="' + key + '"]');
+      target?.focus({ preventScroll: true });
+    }
+  }
+
+  return {
+    item: h('li', {}, [details]),
+    details,
+    refresh(cutoff) {
+      eligible = classes.filter(cls => !isExcluded(cls, cutoff))
+        .sort((a, b) => a.exactDate - b.exactDate || a.periodStart - b.periodStart);
+      renderDay(selectedDay);
+      return eligible.length;
+    },
+    updateStatus(synced) {
+      total.textContent = (eligible.length ? classCount(eligible.length) :
+        tr(classes.length ? 'Không có lớp phù hợp' : 'Không có lớp')) +
+        (synced ? ' · ' + tr('Đã đồng bộ') : '');
+    }
+  };
+}
+
 async function startCollectionReview() {
   document.body.classList.add('collection-review');
   const panel = document.querySelector('.timetable-panel');
@@ -145,10 +207,13 @@ async function startCollectionReview() {
   const list = h('ul', { class: 'review-weeks' });
   const retry = h('button', { type: 'button', class: 'btn btn-secondary', text: tr('🔄 Thử lại') });
   const sync = h('button', { type: 'button', class: 'btn btn-primary', text: tr('Đồng bộ') });
-  const actions = h('div', { class: 'review-actions' }, [retry, sync]);
-  panel.replaceChildren(title, cutoffLabel, document.querySelector('.talk'), list, actions);
+  const scope = h('p', { id: 'review-sync-scope', text: tr('Đồng bộ tất cả lớp phù hợp trong các tuần đã lấy.') });
+  sync.setAttribute('aria-describedby', scope.id);
+  const actions = h('div', { class: 'review-actions' }, [scope, retry, sync]);
+  panel.replaceChildren(title, cutoffLabel, document.querySelector('.talk'), actions, list);
   const review = await ext.tabs.getCurrent();
   let weeks = [];
+  let previews = [];
   let completed = 0;
   let collecting = true;
   let syncing = false;
@@ -161,22 +226,17 @@ async function startCollectionReview() {
     }).format(new Date(value + 'T00:00:00Z'));
     cutoffLabel.textContent = cutoff ? tr('Chỉ lấy các buổi học từ ') + date(cutoff) : '';
     list.hidden = weeks.length === 0;
-    list.replaceChildren(...weeks.map(({ range, classes }, index) => {
-      const count = classes.filter(cls => !isExcluded(cls, cutoff)).length;
-      return h('li', {}, [
-        h('div', {}, [h('strong', { text: tr('Tuần ') + (index + 1) }),
-          h('span', { text: date(range.from) + ' – ' + date(offsetCalendarDate(range.to, -1)) })]),
-        h('span', { class: 'week-total', text: (count ? classCount(count) : tr('Không có lớp')) +
-          (index < completed ? ' · ' + tr('Đã đồng bộ') : '') })
-      ]);
-    }));
+    previews.forEach((preview, index) => preview.updateStatus(index < completed));
     sync.hidden = weeks.length === 0 || completed === weeks.length;
+    scope.hidden = sync.hidden;
     sync.disabled = collecting || syncing || completed === weeks.length;
   }
 
   async function collect() {
     collecting = true;
     weeks = [];
+    previews = [];
+    list.replaceChildren();
     completed = 0;
     retry.hidden = true;
     list.setAttribute('aria-busy', 'true');
@@ -184,6 +244,10 @@ async function startCollectionReview() {
     try {
       const count = SETTINGS.weeksToCollect;
       weeks = await collectWeeks(count, index => setStatus('loading', tr('Đang đọc tuần ') + index + '/' + count));
+      previews = weeks.map(collectionWeekPreview);
+      const counts = previews.map(preview => preview.refresh(dateCutoff()));
+      previews[Math.max(0, counts.findIndex(count => count > 0))].details.open = true;
+      list.replaceChildren(...previews.map(preview => preview.item));
       setStatus('success', tr('Lịch đã sẵn sàng để đồng bộ.'));
     } catch (error) {
       retry.hidden = false;
@@ -203,13 +267,14 @@ async function startCollectionReview() {
     render();
     try {
       await loadSettings();
+      const cutoff = dateCutoff();
+      previews.forEach(preview => preview.refresh(cutoff));
+      render();
       if (!SETTINGS.clientId) {
         await ext.runtime.openOptionsPage();
         return;
       }
-      render();
       setStatus('loading', tr('Đang đồng bộ...'));
-      const cutoff = dateCutoff();
       const pending = weeks.slice(completed).map(({ range, classes }) => ({
         range,
         events: buildGoogleEvents(classes.filter(cls => !isExcluded(cls, cutoff)))
