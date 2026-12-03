@@ -27,11 +27,11 @@ Example with sample timetable data. Switch to Vietnamese in Settings.
 
 ## Install
 
-Download this repository using **Code → Download ZIP**, then extract it. Keep the extension folder somewhere permanent.
+Download the browser ZIP from [GitHub Releases](https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter/releases/latest) and extract it to a folder you can keep.
 
 ### Chrome / Edge
 
-1. Open `chrome://extensions` or `edge://extensions`.
+1. Download the **chrome.zip** package, then open `chrome://extensions` or `edge://extensions`.
 2. Enable **Developer mode**.
 3. Choose **Load unpacked** and select the extracted folder containing `manifest.json`.
 4. Pin the extension to your browser toolbar if you want quick access.
@@ -40,15 +40,10 @@ After updating the files, use **Reload** on the extension card.
 
 ### Firefox 140+
 
-Firefox needs its own build. Install [Node.js](https://nodejs.org/) and run this command from the project folder:
+1. Download and extract the **firefox.zip** package.
+2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select the extracted `manifest.json`.
 
-```sh
-node build.js firefox
-```
-
-Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `dist/firefox/manifest.json`.
-
-This unsigned installation lasts until Firefox restarts. A permanent installation requires Mozilla signing. If you customize the add-on ID (`GECKO_ID` in `build.js`), do so before setting up Google Calendar, because changing it changes the Redirect URI.
+The Firefox package is unsigned and the temporary installation lasts until Firefox restarts. A permanent installation requires Mozilla signing.
 
 ## Get your schedule
 
@@ -219,6 +214,12 @@ If you already imported an ICS file into the same calendar, those imported event
 The extension stores preferences locally in your browser and has no application server. It uses Google sign-in and Calendar requests when you start sync and keeps the access token in memory. You can revoke access from [your Google account's connections](https://myaccount.google.com/permissions).
 
 The extension reads the displayed timetable week or the selected exam tab. If TDTU changes its page structure, schedule reading may need an update. Events use the destination calendar's default reminders.
+
+## Build and release
+
+Run `node build.js` from a source checkout to build into `dist/chrome` and `dist/firefox`. If you customize the Firefox add-on ID (`GECKO_ID` in `build.js`), set it before configuring Google Calendar because it determines the Redirect URI.
+
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the popup badge, then push a matching annotated tag such as `v1.10.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 

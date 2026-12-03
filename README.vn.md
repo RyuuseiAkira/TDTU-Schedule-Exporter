@@ -27,11 +27,11 @@ Giao diện hiện tại với dữ liệu lịch học mẫu. Ảnh bên dướ
 
 ## Cài đặt
 
-Tải mã nguồn bằng **Code → Download ZIP**, rồi giải nén. Nên giữ thư mục extension ở một vị trí cố định.
+Tải gói ZIP cho trình duyệt từ [GitHub Releases](https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter/releases/latest), rồi giải nén vào một thư mục cố định.
 
 ### Chrome / Edge
 
-1. Mở `chrome://extensions` hoặc `edge://extensions`.
+1. Tải gói **chrome.zip**, rồi mở `chrome://extensions` hoặc `edge://extensions`.
 2. Bật **Developer mode**.
 3. Bấm **Load unpacked**, chọn thư mục đã giải nén có file `manifest.json`.
 4. Ghim extension lên thanh công cụ nếu muốn mở nhanh.
@@ -40,15 +40,10 @@ Sau khi cập nhật các file, bấm **Reload** trên thẻ extension.
 
 ### Firefox 140+
 
-Firefox cần bản build riêng. Cài [Node.js](https://nodejs.org/), mở terminal trong thư mục dự án và chạy:
+1. Tải và giải nén gói **firefox.zip**.
+2. Mở `about:debugging#/runtime/this-firefox`, bấm **Load Temporary Add-on** và chọn file `manifest.json` đã giải nén.
 
-```sh
-node build.js firefox
-```
-
-Mở `about:debugging#/runtime/this-firefox`, bấm **Load Temporary Add-on** và chọn `dist/firefox/manifest.json`.
-
-Bản chưa ký này chỉ được cài tạm thời và sẽ bị gỡ khi khởi động lại Firefox. Muốn cài lâu dài cần ký qua Mozilla. Nếu muốn đổi ID add-on (`GECKO_ID` trong `build.js`), hãy đổi trước khi thiết lập Google Calendar, vì thay ID sẽ làm đổi Redirect URI.
+Gói Firefox chưa được ký và chỉ cài được đến khi khởi động lại trình duyệt. Muốn cài lâu dài cần ký qua Mozilla.
 
 ## Lấy lịch học
 
@@ -219,6 +214,12 @@ Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nh�
 Tiện ích đọc lịch học hoặc lịch thi khi bạn yêu cầu và lưu tuỳ chọn cục bộ trong trình duyệt. Không có máy chủ ứng dụng riêng. Đăng nhập Google và các yêu cầu Calendar được dùng khi bạn bắt đầu đồng bộ; access token không được lưu lâu dài. Có thể thu hồi quyền tại [trang kết nối của tài khoản Google](https://myaccount.google.com/permissions).
 
 Tiện ích đọc tuần đang hiển thị hoặc mục lịch thi đang mở. Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Sự kiện dùng nhắc nhở mặc định của lịch đích.
+
+## Build và phát hành
+
+Chạy `node build.js` trong thư mục mã nguồn để tạo gói trong `dist/chrome` và `dist/firefox`. Nếu cần đổi ID tiện ích Firefox (`GECKO_ID` trong `build.js`), hãy đổi trước khi thiết lập Google Calendar vì ID quyết định Redirect URI.
+
+GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json` và trên popup, rồi đẩy tag có chú thích tương ứng, ví dụ `v1.10.0`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 
 ## Giấy phép
 
