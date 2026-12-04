@@ -47,14 +47,23 @@ Gói Firefox chưa được ký và chỉ cài được đến khi khởi độn
 
 ## Lấy lịch học
 
-Khi bật chế độ tự động, bấm **Bắt đầu**. Tiện ích mở Student Portal để bạn đăng nhập. Sau khi bạn đăng nhập, tiện ích tự động mở thời khóa biểu theo tuần và đọc hai tuần kể từ tuần hiện tại ở Việt Nam. Kiểm tra ngày và số buổi học rồi bấm **Đồng bộ**. Trong **Cài đặt → Bộ lọc**, bạn có thể chọn từ 1 đến 8 tuần hoặc tắt chế độ tự động để làm theo các bước thủ công bên dưới.
+Khi bật chế độ tự động, bấm **Bắt đầu** để mở tab **Lấy lịch tự động** chuyên biệt. Nếu bạn đã đăng nhập sẵn trên TDTU, tiện ích sẽ đọc lịch nền ngay lập tức; nếu chưa, tiện ích mở Student Portal để bạn đăng nhập và tự động tiếp tục sau đó (kể cả khi gặp trang khảo sát chất lượng giảng dạy).
+
+Trong giao diện này, bạn có thể:
+- Chuyển nhanh giữa **Lịch học** (1–8 tuần liên tiếp) và **Lịch thi tự động** (Giữa kỳ, Cuối kỳ, Cuối kỳ lần 2).
+- Bấm trực tiếp vào chấm màu của bất kỳ môn nào để đổi màu ngay tại chỗ (giao diện cập nhật tức thì và chỉ đồng bộ lại các tuần bị ảnh hưởng).
+- Bấm **Xem trước thay đổi** để biết số sự kiện sẽ tạo mới, cập nhật hay xoá trước khi thay đổi Google Calendar.
+- Bấm **Đồng bộ tất cả các tuần** (có thể **Huỷ đồng bộ** giữa chừng) hoặc **Tải tất cả tuần…** / **Tải lịch thi…** dưới dạng `.ics` và `.csv`.
+- Tải lại trang trong cùng phiên trình duyệt mà không phải đọc lại từ TDTU, hoặc bấm nút làm mới để lấy lại lịch.
+
+Trong **Cài đặt → Bộ lọc**, bạn có thể chọn từ 1 đến 8 tuần hoặc tắt chế độ tự động để dùng quy trình thủ công bên dưới.
 
 **Chỉ lấy từ hôm nay** được bật mặc định và áp dụng cho lịch học lẫn lịch thi theo ngày ở Việt Nam. Các sự kiện cũ trên Google Calendar được giữ lại. Tắt tùy chọn này để lấy cả những buổi đã qua trên trang đang đọc.
 
 1. Đăng nhập [Student Portal](https://stdportal.tdtu.edu.vn), mở **Thời khoá biểu / Timetable**.
 2. Chọn tuần cần lấy trên trang TDTU.
 3. Mở extension, bấm **Lấy lịch học**.
-4. Mở mục **Lịch học** để kiểm tra các lớp. Bấm **Tải lịch về máy…** rồi chọn định dạng file, hoặc đồng bộ trực tiếp với Google Calendar.
+4. Mở mục **Lịch học** để kiểm tra các lớp (bạn cũng có thể bấm trực tiếp chấm màu môn học để đổi màu). Bấm **Tải lịch về máy…** rồi chọn định dạng file, hoặc đồng bộ trực tiếp với Google Calendar.
 
 | Lựa chọn | Kết quả | Cần thiết lập Google? |
 |---|---|---|
@@ -70,14 +79,16 @@ Giao diện mặc định là tiếng Anh. Đổi sang tiếng Việt tại **Se
 
 ## Đồng bộ lịch thi
 
+Bạn có thể lấy tự động tất cả đợt thi ngay trong mục **Lịch thi tự động** của trang Lấy lịch tự động, hoặc lấy từng đợt thủ công từ popup:
+
 1. Mở **Lịch thi / Exam Schedule** từ Cổng thông tin sinh viên TDTU.
-2. Chọn học kỳ và đợt thi cần đồng bộ.
+2. Chọn học kỳ và đợt thi cần đọc.
 3. Mở tiện ích, bấm **Lấy lịch thi** và kiểm tra các ca thi.
-4. Bấm **Đồng bộ với Google Calendar**. Dùng chung cấu hình Google Calendar với lịch học.
+4. Bấm **Đồng bộ với Google Calendar**, hoặc bấm **Tải lịch thi về máy…** để xuất file `.ics` hoặc `.csv`.
 
-Sự kiện dùng ngày thi, giờ bắt đầu, thời lượng và phòng thi trên cổng sinh viên. Ca thi cần có ngày, giờ bắt đầu và thời lượng hợp lệ để xuất hiện trong danh sách. Màu môn học và bộ lọc ẩn môn cũng áp dụng cho lịch thi.
+Sự kiện dùng ngày thi, giờ bắt đầu, thời lượng và phòng thi trên cổng sinh viên. Ca thi cần có ngày, giờ bắt đầu và thời lượng hợp lệ để xuất hiện trong danh sách. Màu môn học, định dạng tiêu đề, nhắc nhở ca thi và bộ lọc ẩn môn đều áp dụng cho lịch thi.
 
-Để đồng bộ đợt thi khác, chọn đợt đó trên cổng sinh viên rồi bấm **Làm mới** trong tiện ích. Khi đồng bộ lại cùng một đợt, tiện ích cập nhật các sự kiện tương ứng. Nếu một ca thi biến mất khỏi cổng sinh viên, bạn cần xoá sự kiện cũ trong Google Calendar.
+Khi đồng bộ lại cùng một học kỳ và đợt thi, tiện ích tự cập nhật ca thi thay đổi tại chỗ và dọn các ca thi đã bị xoá khỏi đợt đó mà không ảnh hưởng đến các đợt thi hay học kỳ khác.
 
 ## Kết nối Google Calendar
 
@@ -177,8 +188,7 @@ Tạo lịch riêng giúp bạn ẩn hoặc xoá lịch của một học kỳ m
 
 1. Mở [Google Calendar](https://calendar.google.com/) trên máy tính.
 2. Cạnh **Other calendars**, bấm **+ → Create new calendar**. Đặt tên `TDTU Schedule`.
-3. Mở **Settings and sharing → Integrate calendar** của lịch vừa tạo.
-4. Sao chép **Calendar ID**, dán vào ô **Calendar ID** trong extension để thay cho `primary`.
+3. Sao chép **Calendar ID** trong **Settings and sharing → Integrate calendar**, hoặc bấm **Chọn lịch Google** trong Cài đặt tiện ích (chỉ xin quyền đọc danh sách lịch khi bạn bấm) để chọn trực tiếp từ danh sách.
 
 Không dán đường dẫn công khai của lịch hoặc link đăng ký ICS vào ô này. Lịch phải thuộc tài khoản đang đăng nhập, hoặc tài khoản đó phải có quyền chỉnh sửa sự kiện trên lịch.
 
@@ -186,14 +196,15 @@ Không dán đường dẫn công khai của lịch hoặc link đăng ký ICS v
 
 Bấm bánh răng trong popup để mở Cài đặt. Các thay đổi được lưu tự động.
 
-- **Giao diện:** chọn English/Tiếng Việt và bật/tắt hiệu ứng chuyển động. Extension tôn trọng chế độ giảm chuyển động của hệ thống.
-- **Màu theo môn học:** gán màu Google Calendar theo mã môn, hoặc chọn màu mặc định cho môn chưa khai báo. Google hỗ trợ 11 màu sự kiện.
-- **Bộ lọc:** ẩn lớp có ghi chú `GV báo vắng` (mặc định bật), hoặc chọn **Mã môn** để khớp chính xác và **Tên chứa** để lọc theo từ khoá. Bấm **Ẩn môn** để áp dụng; **Khôi phục** để đưa môn trở lại. Môn dự kiến `000000` được ẩn mặc định.
-- **Google Calendar:** OAuth Client ID, Calendar ID đích và Redirect URI của bản cài đặt hiện tại.
+- **Giao diện:** chọn English/Tiếng Việt, **định dạng tiêu đề sự kiện** (Tên tiếng Việt, Tên tiếng Anh khi có, hoặc `Mã môn · Tên tiếng Việt`), **nhắc trước ca học & ca thi** (mặc định lịch, không nhắc, hoặc trước 10/15/30/60 phút) và hiệu ứng chuyển động. Extension tôn trọng chế độ giảm chuyển động của hệ thống.
+- **Màu theo môn học:** gán màu Google Calendar theo mã môn (không phân biệt chữ hoa/thường), hoặc chọn màu mặc định cho môn chưa khai báo. Google hỗ trợ 11 màu sự kiện. Bạn cũng có thể bấm trực tiếp chấm màu môn học trên popup hoặc trang lấy lịch tự động để đổi màu ngay.
+- **Bộ lọc:** ẩn lớp có ghi chú `GV báo vắng` (mặc định bật), cấu hình lấy lịch tự động (1–8 tuần), bật/tắt **Chỉ lấy từ hôm nay**, hoặc thêm quy tắc theo **Mã môn** / **Tên chứa**. Bấm **Ẩn môn** để áp dụng; **Khôi phục** để đưa môn trở lại. Môn dự kiến `000000` được ẩn mặc định.
+- **Google Calendar:** OAuth Client ID, Calendar ID đích (có nút **Chọn lịch Google** tuỳ chọn) và Redirect URI của bản cài đặt hiện tại.
+- **Sao lưu & khôi phục:** xuất hoặc nhập màu môn, bộ lọc và cài đặt lịch ra file `.json` (tự động loại bỏ Client ID khi xuất và giữ nguyên Client ID hiện tại khi nhập).
 
 Bạn cũng có thể bấm **Ẩn môn** ngay cạnh màu môn học. Màu đã chọn vẫn được giữ khi ẩn và khôi phục môn.
 
-Đồng bộ cập nhật sự kiện do tiện ích tạo và bỏ qua các sự kiện giữ nguyên. Khi đồng bộ thời khoá biểu tuần, tiện ích xoá sự kiện lớp học cũ do chính nó tạo trong tuần đang đọc, chẳng hạn khi lớp được ẩn, báo vắng hoặc đổi lịch. Việc dọn lịch tuần chỉ áp dụng cho sự kiện lớp học do tiện ích đồng bộ. Các lớp trùng giờ có cảnh báo và vẫn có thể xuất hoặc đồng bộ.
+Đồng bộ dùng cập nhật `PATCH` không phá huỷ, nên nhắc nhở hoặc ghi chú bạn tự thêm trên Google Calendar vẫn được giữ nguyên (khi nhắc nhở để mặc định). Nếu một buổi học đổi giờ/phòng trong cùng tuần, tiện ích cập nhật trực tiếp sự kiện cũ thay vì xoá đi tạo mới. Khi đồng bộ lịch tuần, tiện ích dọn sự kiện lớp cũ trong khoảng tuần đang đọc; khi đồng bộ lịch thi, tiện ích dọn ca thi cũ đúng theo học kỳ và đợt thi đó. Sự kiện bạn tự tạo và sự kiện nhập từ file ICS không bị ảnh hưởng. Các lớp trùng giờ có cảnh báo và vẫn có thể xuất hoặc đồng bộ.
 
 Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nhập từ file là bản riêng, không phải bản do tính năng đồng bộ tạo. Hãy xoá bản nhập cũ hoặc dùng lịch riêng để tránh thấy hai bản của cùng một buổi học.
 
@@ -215,13 +226,15 @@ Nếu đã nhập file ICS vào cùng lịch trước đó, các sự kiện nh�
 
 ## Dữ liệu và giới hạn
 
-Tiện ích đọc lịch học hoặc lịch thi khi bạn yêu cầu và lưu tuỳ chọn cục bộ trong trình duyệt. Không có máy chủ ứng dụng riêng. Đăng nhập Google và các yêu cầu Calendar được dùng khi bạn bắt đầu đồng bộ; access token không được lưu lâu dài. Có thể thu hồi quyền tại [trang kết nối của tài khoản Google](https://myaccount.google.com/permissions).
+Tiện ích đọc lịch học hoặc lịch thi khi bạn yêu cầu và lưu tuỳ chọn cục bộ trong trình duyệt (`chrome.storage.local`). Không có máy chủ ứng dụng riêng. Access token Google và bản tạm lịch vừa lấy chỉ lưu trong RAM (`chrome.storage.session`, tự xoá khi đóng trình duyệt) và không bao giờ ghi ra ổ đĩa. Có thể thu hồi quyền bất cứ lúc nào tại [trang kết nối của tài khoản Google](https://myaccount.google.com/permissions).
 
-Tiện ích đọc tuần đang hiển thị hoặc mục lịch thi đang mở. Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Sự kiện dùng nhắc nhở mặc định của lịch đích.
+Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Mặc định sự kiện dùng nhắc nhở của lịch đích trừ khi bạn chọn thời gian nhắc riêng cho ca học/ca thi trong Cài đặt.
 
 ## Build và phát hành
 
-Chạy `node build.js` trong thư mục mã nguồn để tạo gói trong `dist/chrome` và `dist/firefox`. Nếu cần đổi ID tiện ích Firefox (`GECKO_ID` trong `build.js`), hãy đổi trước khi thiết lập Google Calendar vì ID quyết định Redirect URI.
+Chạy `node build.js` trong thư mục mã nguồn để build và tự động kiểm tra tính toàn vẹn của `dist/chrome` và `dist/firefox`. Nếu cần đổi ID tiện ích Firefox trước khi thiết lập Google Calendar (vì ID quyết định Redirect URI), đặt biến môi trường `TDTU_GECKO_ID` hoặc sửa `GECKO_ID` trong `build.js`.
+
+Xem tài liệu kiến trúc kỹ thuật, Schema v3, cơ chế đồng bộ và lệnh chạy test cục bộ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json` và trên popup, rồi đẩy tag có chú thích tương ứng, ví dụ `v1.10.0`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 

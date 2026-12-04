@@ -4,30 +4,25 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>TDTU Schedule Exporter — Settings</title>
-
-<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/options.css">
 </head>
 <body class="settings-page"><div class="ambient-notes" aria-hidden="true"><span>♫</span><span>♪</span><span>♫</span><span>♪</span><span>♫</span><span>♪</span></div>
 <div class="wrap">
   <header class="settings-header"><div class="mascot-head"><svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
-        <!-- hai bím tóc -->
         <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
         <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
         <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
         <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <!-- dây buộc tóc -->
         <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
         <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
-        <!-- tóc + mặt -->
         <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
         <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
         <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
         <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <!-- headphone -->
         <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
         <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
         <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <!-- mắt -->
         <g class="mascot-eyes">
           <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
           <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
@@ -36,95 +31,159 @@
           <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
           <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
         </g>
-        <!-- má hồng + miệng -->
         <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
         <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
         <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
-        <!-- giọt mồ hôi: chỉ hiện khi có lỗi -->
         <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
       </svg>
-</div><div><div class="eyebrow">Miku / Schedule</div><h1><span data-i18n="Cài đặt">Settings</span></h1><p class="sub"><span data-i18n="Điều chỉnh giao diện, chọn lớp cần giữ và kết nối lịch.">Make it yours. Choose your classes and connect your calendar.</span></p></div><span class="autosave"><span class="save-dot" aria-hidden="true"></span><span data-i18n="Tự động lưu thay đổi">Changes saved automatically</span></span></header><nav class="settings-nav" aria-label="Settings sections" data-i18n-aria-label="Các mục cài đặt"><a href="#appearance"><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="Giao diện">Appearance</span></a><a href="#colors"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="Màu theo môn học">Subject colors</span></a><a href="#classes"><span data-icon="filter" aria-hidden="true"></span><span data-i18n="Bộ lọc">Filters</span></a><a href="#calendar"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="Lịch Google">Google Calendar</span></a></nav>
+  </div><div><div class="eyebrow">Miku / Schedule</div><h1><span data-i18n="settings.title">Settings</span></h1><p class="sub"><span data-i18n="settings.subtitle">Make it yours. Choose your classes and connect your calendar.</span></p></div><span class="autosave"><span class="save-dot" aria-hidden="true"></span><span data-i18n="settings.autosave">Changes saved automatically</span></span></header>
+  <nav class="settings-nav" aria-label="Settings sections" data-i18n-aria-label="settings.navLabel">
+    <a href="#appearance"><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></a>
+    <a href="#colors"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></a>
+    <a href="#classes"><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.navFilters">Filters</span></a>
+    <a href="#calendar"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="settings.navCalendar">Google Calendar</span></a>
+  </nav>
 
-  <section id="appearance"><h2><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="Giao diện">Appearance</span></h2><p class="hint"><span data-i18n="Chọn ngôn ngữ cho popup và trang cài đặt.">Choose the language for the popup and settings.</span></p><label for="language"><span data-i18n="Ngôn ngữ giao diện">Interface language</span></label><select id="language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select><label class="motion-option"><input type="checkbox" id="animateMascot"><span data-i18n="Hiệu ứng chuyển động">Animations</span></label><p class="hint" data-i18n="Tự động tắt khi hệ thống bật giảm chuyển động.">Automatically disabled when your system requests reduced motion.</p></section>
+  <section id="appearance">
+    <h2><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></h2>
+    <p class="hint"><span data-i18n="settings.appearanceHint">Choose the language, animations, and event presentation.</span></p>
+    <label for="language"><span data-i18n="settings.languageLabel">Interface language</span></label>
+    <select id="language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
+    <label for="titleFormat"><span data-i18n="settings.titleFormatLabel">Event title format</span></label>
+    <select id="titleFormat">
+      <option value="vi" data-i18n="settings.titleFormatVi">Vietnamese name (default)</option>
+      <option value="en" data-i18n="settings.titleFormatEn">English name (when available)</option>
+      <option value="code-vi" data-i18n="settings.titleFormatCodeVi">Code + Vietnamese name (e.g. 501042 · Name)</option>
+    </select>
+    <div class="reminder-grid">
+      <div>
+        <label for="classReminder"><span data-i18n="settings.classReminderLabel">Class reminder</span></label>
+        <select id="classReminder">
+          <option value="default" data-i18n="settings.reminderDefault">Calendar default</option>
+          <option value="none" data-i18n="settings.reminderNone">No reminder</option>
+          <option value="10">10 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60">60 min</option>
+        </select>
+      </div>
+      <div>
+        <label for="examReminder"><span data-i18n="settings.examReminderLabel">Exam reminder</span></label>
+        <select id="examReminder">
+          <option value="default" data-i18n="settings.reminderDefault">Calendar default</option>
+          <option value="none" data-i18n="settings.reminderNone">No reminder</option>
+          <option value="10">10 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60">60 min</option>
+        </select>
+      </div>
+    </div>
+    <label class="motion-option"><input type="checkbox" id="animateMascot"><span data-i18n="settings.animationsLabel">Animations</span></label>
+    <p class="hint" data-i18n="settings.animationsHint">Automatically disabled when your system requests reduced motion.</p>
+  </section>
+
   <section id="colors">
-    <h2><span data-icon="palette" aria-hidden="true"></span><span data-i18n="Màu theo môn học">Subject colors</span></h2>
-    <p class="hint"><span data-i18n="Chọn màu cho từng môn khi đồng bộ Google Calendar. Mã môn có trên thời khoá biểu TDTU.">Choose a color for each subject in Google Calendar. Find subject codes on your TDTU timetable.</span></p>
+    <h2><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></h2>
+    <p class="hint"><span data-i18n="settings.colorsHint">Choose a color for each subject in Google Calendar. Find subject codes on your TDTU timetable.</span></p>
     <div id="subjects"></div><p id="duplicateCodes" class="field-error" role="status" hidden></p>
     <div class="actions">
-      <button class="btn" id="addRow"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="Thêm môn">Add subject</span></button>
+      <button class="btn" id="addRow"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="settings.addSubject">Add subject</span></button>
     </div>
-<div class="default-color"><h3><span data-i18n="Màu mặc định">Default color</span></h3><p class="hint"><span data-i18n="Dùng cho các môn chưa có màu riêng.">Used for subjects without an assigned color.</span></p><div class="palette" id="defaultPalette"></div></div>
+    <div class="default-color"><h3><span data-i18n="settings.defaultColor">Default color</span></h3><p class="hint"><span data-i18n="settings.defaultColorHint">Used for subjects without an assigned color.</span></p><div class="palette" id="defaultPalette"></div></div>
   </section>
 
   <section id="classes">
-    <div class="section-heading"><h2><span data-icon="filter" aria-hidden="true"></span><span data-i18n="Bộ lọc lịch học">Schedule filters</span></h2><span id="filterCount" class="settings-count"></span></div>
-    <p class="hint"><span data-i18n="Chọn lớp xuất hiện trong popup, file tải về và Google Calendar.">Choose which classes appear in the popup, downloads, and Google Calendar.</span></p>
-    <label class="filter-toggle" for="ignoreAbsent"><span><strong><span data-i18n="Ẩn lớp giảng viên báo vắng">Hide cancelled classes</span></strong><small><span data-i18n="Bỏ qua các ca được đánh dấu “GV báo vắng”.">Skip sessions marked “GV báo vắng” (lecturer absent).</span></small></span><input type="checkbox" id="ignoreAbsent" role="switch"></label>
-    <label class="filter-toggle"><span><strong data-i18n="Tự động lấy lịch học">Automatic timetable collection</strong><small data-i18n="Đọc các tuần liên tiếp từ tuần hiện tại.">Read consecutive weeks starting with the current week.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
-    <label for="weeksToCollect" data-i18n="Số tuần cần lấy">Weeks to collect</label>
-    <input type="number" id="weeksToCollect" min="1" max="8" step="1" required>
-    <label class="filter-toggle"><span><strong data-i18n="Chỉ lấy từ hôm nay">Only include today and later</strong><small data-i18n="Áp dụng cho lịch học và lịch thi theo ngày Việt Nam.">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
+    <div class="section-heading"><h2><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.filtersTitle">Schedule filters</span></h2><span id="filterCount" class="settings-count"></span></div>
+    <p class="hint"><span data-i18n="settings.filtersHint">Choose which classes appear in the popup, downloads, and Google Calendar.</span></p>
+    <label class="filter-toggle" for="ignoreAbsent"><span><strong><span data-i18n="settings.hideAbsent">Hide cancelled classes</span></strong><small><span data-i18n="settings.hideAbsentHint">Skip sessions marked “GV báo vắng” (lecturer absent).</span></small></span><input type="checkbox" id="ignoreAbsent" role="switch"></label>
+    <label class="filter-toggle"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+    <div class="filter-setting" id="weeksSetting">
+      <div class="filter-setting-copy">
+        <label for="weeksToCollect" data-i18n="settings.weeksLabel">Weeks to collect</label>
+        <small id="weeksHint" data-i18n="settings.weeksHint">Choose between 1 and 8 consecutive weeks.</small>
+      </div>
+      <div class="stepper">
+        <button type="button" id="weeksDec" class="stepper-btn" aria-label="Decrease weeks" data-i18n-aria-label="settings.weeksDec" title="Decrease weeks" data-i18n-title="settings.weeksDec"><span data-icon="minus" aria-hidden="true"></span></button>
+        <input type="number" id="weeksToCollect" min="1" max="8" step="1" inputmode="numeric" aria-describedby="weeksHint" required>
+        <button type="button" id="weeksInc" class="stepper-btn" aria-label="Increase weeks" data-i18n-aria-label="settings.weeksInc" title="Increase weeks" data-i18n-title="settings.weeksInc"><span data-icon="plus" aria-hidden="true"></span></button>
+      </div>
+    </div>
+    <label class="filter-toggle"><span><strong data-i18n="settings.upcomingOnly">Only include today and later</strong><small data-i18n="settings.upcomingOnlyHint">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
     <div id="excluded" class="filter-rules">
-      <h3><span data-i18n="Môn muốn ẩn">Subjects to hide</span></h3>
-      <p class="hint"><span data-i18n="Ẩn theo mã môn chính xác hoặc từ khoá trong tên môn.">Match an exact subject code or a word in the subject name.</span></p>
+      <h3><span data-i18n="settings.hideTitle">Subjects to hide</span></h3>
+      <p class="hint"><span data-i18n="settings.hideHint">Match an exact subject code or a word in the subject name.</span></p>
       <form id="filterForm" class="filter-composer">
         <fieldset id="filterType" class="filter-modes">
-          <legend data-i18n="Ẩn theo">Match by</legend>
+          <legend data-i18n="settings.matchBy">Match by</legend>
           <div class="filter-mode-options">
-            <label><input class="visually-hidden" type="radio" name="filterMode" value="legacy" checked><span data-i18n="Mã hoặc từ khoá">Code or keyword</span></label>
-            <label><input class="visually-hidden" type="radio" name="filterMode" value="code"><span data-i18n="Mã môn">Subject code</span></label>
-            <label><input class="visually-hidden" type="radio" name="filterMode" value="name"><span data-i18n="Tên chứa">Name contains</span></label>
+            <label><input class="visually-hidden" type="radio" name="filterMode" value="legacy" checked><span data-i18n="settings.modeLegacy">Code or keyword</span></label>
+            <label><input class="visually-hidden" type="radio" name="filterMode" value="code"><span data-i18n="settings.modeCode">Subject code</span></label>
+            <label><input class="visually-hidden" type="radio" name="filterMode" value="name"><span data-i18n="settings.modeName">Name contains</span></label>
           </div>
         </fieldset>
         <div class="filter-inputs">
-          <div class="filter-field filter-value"><label for="filterMatch" id="filterMatchLabel"><span data-i18n="Mã môn">Subject code</span></label><input type="text" id="filterMatch" maxlength="100" placeholder="e.g. 501042" spellcheck="false" aria-describedby="filterError filterCombinedHint"></div>
-          <span id="filterOr" class="filter-or" data-i18n="hoặc" aria-hidden="true">or</span>
-          <div class="filter-field" id="filterKeywordField"><label for="filterKeyword" data-i18n="Từ khoá">Keyword</label><input type="text" id="filterKeyword" maxlength="100" spellcheck="false" aria-describedby="filterError filterCombinedHint"></div>
+          <div class="filter-field filter-value"><label for="filterMatch" id="filterMatchLabel"><span data-i18n="settings.modeCode">Subject code</span></label><input type="text" id="filterMatch" maxlength="100" placeholder="e.g. 501042" spellcheck="false" aria-describedby="filterError filterCombinedHint"></div>
+          <span id="filterOr" class="filter-or" data-i18n="common.or" aria-hidden="true">or</span>
+          <div class="filter-field" id="filterKeywordField"><label for="filterKeyword" data-i18n="settings.keyword">Keyword</label><input type="text" id="filterKeyword" maxlength="100" spellcheck="false" aria-describedby="filterError filterCombinedHint"></div>
         </div>
         <p id="filterError" class="field-error" role="status" hidden></p>
         <div class="filter-form-footer">
           <p id="filterCombinedHint" class="filter-combined-hint">Enter a code, a keyword, or both.</p>
-          <button class="btn" id="addBlack" type="submit"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="Ẩn môn">Hide subject</span></button>
+          <button class="btn" id="addBlack" type="submit"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="settings.hideSubject">Hide subject</span></button>
         </div>
       </form>
-      <div id="blacklist" aria-label="Hidden subjects" data-i18n-aria-label="Môn học được ẩn"></div>
+      <div id="blacklist" aria-label="Hidden subjects" data-i18n-aria-label="settings.hiddenListAria"></div>
     </div>
-    <p class="filter-scope"><span data-icon="info" aria-hidden="true"></span><span data-i18n="Lần đồng bộ tiếp theo sẽ xoá sự kiện cũ của các lớp bị ẩn. Khôi phục để đưa chúng trở lại.">Your next sync removes old events for hidden classes. Restore a subject to include it again.</span></p>
+    <p class="filter-scope"><span data-icon="info" aria-hidden="true"></span><span data-i18n="settings.filterScope">Your next sync removes old events for hidden classes. Restore a subject to include it again.</span></p>
   </section>
 
   <section id="calendar">
-    <h2><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="Kết nối Google Calendar">Connect Google Calendar</span></h2>
-    <p class="hint"><span data-i18n="Cần để đồng bộ có màu (Google bỏ qua màu khi import file .ics).">Connect to sync subject colors. Google ignores colors when importing ICS files.</span></p>
+    <h2><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="settings.calendarTitle">Connect Google Calendar</span></h2>
+    <p class="hint"><span data-i18n="settings.calendarHint">Connect to sync subject colors. Google ignores colors when importing ICS files.</span></p>
     <label for="clientId">Google OAuth Client ID</label>
-    <div class="secret-field"><input type="password" class="full" id="clientId" placeholder="Enter your Google OAuth Client ID" data-i18n-placeholder="Nhập Google OAuth Client ID" spellcheck="false" autocomplete="off" aria-describedby="clientIdHint"><button type="button" id="toggleClientId" class="reveal" aria-label="Show Client ID" data-i18n-aria-label="Hiện Client ID" aria-pressed="false" title="Show Client ID" data-i18n-title="Hiện Client ID"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m4 4 16 16"/></svg></button></div>
-    <div id="clientIdHint" role="status" class="hint" style="display:none;color:var(--err);margin:4px 0 0"><span data-i18n="Client ID sai định dạng: phải kết thúc bằng">Invalid Client ID: it must end with</span> <code>.apps.googleusercontent.com</code></div>
-    <label for="calendarId"><span data-i18n="Calendar ID (để">Calendar ID (use</span> <code>primary</code> <span data-i18n="= lịch chính; nên tạo lịch riêng cho TDTU để dễ xoá)">for your main calendar; a dedicated TDTU calendar is recommended)</span></label>
-    <input type="text" class="full" id="calendarId" placeholder="primary" spellcheck="false">
-    <label for="redirect"><span data-i18n="Redirect URI — dán vào Google Cloud → Credentials → Authorized redirect URIs">Redirect URI — paste into Google Cloud → Credentials → Authorized redirect URIs</span></label>
+    <div class="secret-field"><input type="password" class="full" id="clientId" placeholder="Enter your Google OAuth Client ID" data-i18n-placeholder="settings.clientIdPlaceholder" spellcheck="false" autocomplete="off" aria-describedby="clientIdHint"><button type="button" id="toggleClientId" class="reveal" aria-label="Show Client ID" data-i18n-aria-label="settings.showClientId" aria-pressed="false" title="Show Client ID" data-i18n-title="settings.showClientId"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m4 4 16 16"/></svg></button></div>
+    <div id="clientIdHint" role="status" class="hint" style="display:none;color:var(--err);margin:4px 0 0"><span data-i18n="settings.clientIdInvalid">Invalid Client ID: it must end with</span> <code>.apps.googleusercontent.com</code></div>
+    <label for="calendarId"><span data-i18n="settings.calendarIdPrefix">Calendar ID (use</span> <code>primary</code> <span data-i18n="settings.calendarIdSuffix">for your main calendar; a dedicated TDTU calendar is recommended)</span></label>
+    <div class="copy-row">
+      <input type="text" class="full" id="calendarId" placeholder="primary" spellcheck="false">
+      <button type="button" class="btn" id="browseCalendars" data-i18n="settings.browseCalendars">Browse calendars</button>
+    </div>
+    <div id="calendarPickerRow" class="calendar-picker-row" hidden>
+      <select id="calendarPicker" aria-label="Choose a calendar…" data-i18n-aria-label="settings.pickCalendar"></select>
+    </div>
+    <label for="redirect"><span data-i18n="settings.redirectLabel">Redirect URI — paste into Google Cloud → Credentials → Authorized redirect URIs</span></label>
     <div class="copy-row">
       <input type="text" class="full" id="redirect" readonly>
-      <button class="btn" id="copyRedirect" data-i18n="Sao chép">Copy</button>
+      <button class="btn" id="copyRedirect" data-i18n="common.copy">Copy</button>
     </div>
-    <details class="setup-help"><summary><span data-i18n="Cách lấy Client ID">Get a Google OAuth Client ID</span> <span><span data-i18n="Thiết lập một lần">One-time setup</span></span></summary>
+    <details class="setup-help"><summary><span data-i18n="settings.setupSummary">Get a Google OAuth Client ID</span> <span><span data-i18n="settings.setupOneTime">One-time setup</span></span></summary>
     <ol>
-      <li><span data-i18n="Vào">Open</span> <a href="https://console.cloud.google.com" target="_blank" rel="noopener noreferrer">console.cloud.google.com</a> <span data-i18n="→ tạo project.">→ create a project.</span></li>
-      <li><span data-i18n="APIs &amp; Services → Library → bật">APIs &amp; Services → Library → enable</span> <b>Google Calendar API</b>.</li>
-      <li><span data-i18n="OAuth consent screen → External → thêm email của bạn vào">OAuth consent screen → External → add your email to</span> <b>Test users</b>.</li>
-      <li><span data-i18n="Credentials → Create → OAuth client ID → loại">Credentials → Create → OAuth client ID → select</span> <b>Web application</b> <span data-i18n="→ dán Redirect URI ở trên.">→ paste the Redirect URI above.</span></li>
-      <li><span data-i18n="Copy Client ID dán vào ô phía trên.">Copy your Client ID and paste it into the field above.</span></li>
+      <li><span data-i18n="settings.setupStep1a">Open</span> <a href="https://console.cloud.google.com" target="_blank" rel="noopener noreferrer">console.cloud.google.com</a> <span data-i18n="settings.setupStep1b">→ create a project.</span></li>
+      <li><span data-i18n="settings.setupStep2">APIs &amp; Services → Library → enable</span> <b>Google Calendar API</b>.</li>
+      <li><span data-i18n="settings.setupStep3">OAuth consent screen → External → add your email to</span> <b>Test users</b>.</li>
+      <li><span data-i18n="settings.setupStep4a">Credentials → Create → OAuth client ID → select</span> <b>Web application</b> <span data-i18n="settings.setupStep4b">→ paste the Redirect URI above.</span></li>
+      <li><span data-i18n="settings.setupStep5">Copy your Client ID and paste it into the field above.</span></li>
     </ol></details>
   </section>
 
+  <section id="backup-section">
+    <h2><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.backupTitle">Backup &amp; restore</span></h2>
+    <p class="hint" data-i18n="settings.backupHint">Export or import subject colors, filters, and schedule preferences (excludes Client ID).</p>
+    <div class="backup-actions">
+      <button type="button" class="btn" id="exportSettingsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.exportBtn">Export settings (.json)</span></button>
+      <button type="button" class="btn" id="importSettingsBtn"><span data-icon="upload" aria-hidden="true"></span><span data-i18n="settings.importBtn">Import settings (.json)</span></button>
+      <input type="file" id="importSettingsFile" accept="application/json,.json" hidden>
+    </div>
+  </section>
+
   <section id="reset-section">
-    <h2><span data-icon="reset" aria-hidden="true"></span><span data-i18n="Bắt đầu lại">Reset settings</span></h2>
-    <button class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="Khôi phục mặc định">Restore defaults</span></button>
+    <h2><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetTitle">Reset settings</span></h2>
+    <button class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetBtn">Restore defaults</span></button>
   </section>
 </div>
 <footer class="settings-ambience"><span>Miku Helper</span><a href="https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter" target="_blank" rel="noopener noreferrer">GitHub →</a></footer>
-<div id="saved" role="status" aria-live="polite"><span data-i18n="Đã lưu ✓">Saved ✓</span></div>
-<script src="config.js"></script>
-<script src="shared.js"></script>
-<script src="i18n.js"></script>
-<script src="options.js"></script>
+<div id="saved" role="status" aria-live="polite"><span data-i18n="settings.saved">Saved ✓</span></div>
+<script type="module" src="options.js"></script>
 </body>
 </html>

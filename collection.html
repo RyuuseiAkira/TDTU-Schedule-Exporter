@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TDTU Schedule Exporter — Automatic Collection</title>
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/collection.css">
+</head>
+<body class="collection-page">
+<div class="ambient-notes" aria-hidden="true"><span>♫</span><span>♪</span><span>♫</span><span>♪</span><span>♫</span><span>♪</span></div>
+<header class="app-header">
+  <div class="app-brand">
+    <h1>Miku The Helper <small>ヘルパー</small></h1>
+    <span data-i18n="app.subtitle">Your TDTU study companion</span>
+  </div>
+  <div class="mode-switch" role="group" aria-label="Schedule mode">
+    <button type="button" id="modeClassesBtn" class="mode-tab" aria-pressed="true"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="collection.modeClasses">Classes</span></button>
+    <button type="button" id="modeExamsBtn" class="mode-tab" aria-pressed="false"><span data-icon="exam" aria-hidden="true"></span><span data-i18n="exam.autoTab">Exam schedule</span></button>
+  </div>
+  <span class="version">v1.10.0</span>
+  <button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="app.openSettings" aria-label="Open settings" data-i18n-title="app.settings" title="Settings">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3h5l.6 2.4 1.6.9 2.4-.7 2.5 4.3-1.8 1.7v1.8l1.8 1.7-2.5 4.3-2.4-.7-1.6.9-.6 2.4h-5l-.6-2.4-1.6-.9-2.4.7-2.5-4.3 1.8-1.7v-1.8L2.4 9.9l2.5-4.3 2.4.7 1.6-.9Z"/><circle cx="12" cy="12.5" r="3"/></svg>
+  </button>
+</header>
+<main class="content">
+  <div id="workspace" class="review-shell" data-phase="collecting">
+    <aside class="review-rail">
+      <div class="review-status-card">
+        <div class="talk">
+          <div class="mascot-head">
+            <svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
+              <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
+              <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
+              <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+              <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+              <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
+              <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
+              <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
+              <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
+              <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
+              <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+              <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+              <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
+              <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
+              <g class="mascot-eyes">
+                <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
+                <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
+                <ellipse cx="23.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
+                <ellipse cx="40.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
+                <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
+                <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
+              </g>
+              <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
+              <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
+              <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
+              <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
+            </svg>
+          </div>
+          <div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span id="statusText"></span></div>
+        </div>
+        <div id="statusActions" class="review-status-actions" hidden>
+          <button type="button" id="returnToSurveyBtn" class="btn btn-secondary review-survey-btn" hidden><span data-icon="external" aria-hidden="true"></span><span data-i18n="collection.returnToSurvey">Return to survey</span></button>
+          <button type="button" id="cancelCollectBtn" class="btn btn-secondary" hidden><span data-icon="close" aria-hidden="true"></span><span data-i18n="collection.cancelCollect">Cancel</span></button>
+          <button type="button" id="cancelSyncBtn" class="btn btn-secondary" hidden><span data-icon="close" aria-hidden="true"></span><span data-i18n="collection.cancelSyncBtn">Cancel sync</span></button>
+          <button type="button" id="retryBtn" class="btn btn-secondary" hidden><span data-icon="refresh" aria-hidden="true"></span><span data-i18n="common.retry">Try again</span></button>
+        </div>
+      </div>
+
+      <div id="syncBlock" class="review-actions" hidden>
+        <button type="button" id="syncAllBtn" class="btn btn-primary"><span data-icon="sync" aria-hidden="true"></span><span id="syncBtnLabel" data-i18n="collection.syncAllBtn">Sync all weeks</span></button>
+        <button type="button" id="previewDiffBtn" class="btn btn-secondary"><span data-icon="info" aria-hidden="true"></span><span data-i18n="collection.previewBtn">Preview changes</span></button>
+        <p id="syncHint" class="review-sync-hint" data-i18n="collection.syncHint">Sync includes all eligible classes in the collected weeks.</p>
+      </div>
+
+      <div id="railTools" class="review-secondary-row" hidden>
+        <button type="button" id="downloadAllBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><span data-icon="download" aria-hidden="true"></span><span id="downloadAllLabel" data-i18n="collection.downloadAllBtn">Download all weeks…</span></button>
+        <button type="button" id="recollectBtn" class="btn btn-secondary btn-icon-only" data-i18n-aria-label="collection.recollect" aria-label="Re-collect" data-i18n-title="collection.recollect" title="Re-collect"><span data-icon="refresh" aria-hidden="true"></span></button>
+      </div>
+
+      <nav id="weeksNav" class="review-weeks-nav" data-i18n-aria-label="collection.collectedWeeks" aria-label="Collected weeks" hidden>
+        <div class="review-weeks-header">
+          <span id="weeksNavTitle" data-i18n="collection.collectedWeeks">Collected weeks</span>
+          <span id="weeksTotal" class="review-weeks-total">0</span>
+        </div>
+        <div id="weeksList" class="review-week-list" role="list"></div>
+      </nav>
+
+      <p id="cutoffLabel" class="review-cutoff" hidden></p>
+    </aside>
+
+    <section class="review-stage" aria-labelledby="review-title">
+      <div class="review-heading">
+        <div class="review-heading-copy" aria-live="polite" aria-atomic="true">
+          <h2 id="review-title" data-i18n="collection.upcomingWeeks">Upcoming weeks</h2>
+          <p id="weekInfo" class="review-week-info" hidden></p>
+        </div>
+        <div id="navControls" class="review-nav-controls" hidden>
+          <button type="button" id="prevWeekBtn" class="review-arrow previous" data-i18n-aria-label="collection.prevWeek" aria-label="Previous week" aria-controls="review-agenda" hidden><span data-icon="chevronLeft" aria-hidden="true"></span></button>
+          <button type="button" id="nextWeekBtn" class="review-arrow next" data-i18n-aria-label="collection.nextWeek" aria-label="Next week" aria-controls="review-agenda" hidden><span data-icon="chevronRight" aria-hidden="true"></span></button>
+        </div>
+      </div>
+
+      <div id="progressStage" class="review-progress-stage">
+        <ol id="stepList" class="review-steps">
+          <li class="review-step is-current"><span class="review-step-index">1</span><span class="review-step-label" data-i18n="collection.stepSignIn">Sign in</span></li>
+          <li class="review-step"><span class="review-step-index">2</span><span class="review-step-label" data-i18n="collection.stepRead">Read weeks</span></li>
+          <li class="review-step"><span class="review-step-index">3</span><span class="review-step-label" data-i18n="collection.stepReview">Review &amp; sync</span></li>
+        </ol>
+        <div id="skeletonList" class="review-skeleton-list" aria-hidden="true">
+          <div class="review-skeleton-row"><span class="skel skel-time"></span><div class="skel-main"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div><span class="skel skel-pill"></span></div>
+          <div class="review-skeleton-row"><span class="skel skel-time"></span><div class="skel-main"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div><span class="skel skel-pill"></span></div>
+          <div class="review-skeleton-row"><span class="skel skel-time"></span><div class="skel-main"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div><span class="skel skel-pill"></span></div>
+        </div>
+      </div>
+
+      <div id="review-agenda" hidden></div>
+    </section>
+  </div>
+</main>
+
+<div id="colorPopover" class="color-popover" role="dialog" aria-modal="false" hidden>
+  <div class="color-popover-head">
+    <span id="colorPopoverTitle" data-i18n="collection.chooseColor">Choose a color</span>
+    <button type="button" id="colorPopoverClose" class="color-popover-close" data-i18n-aria-label="common.cancel" aria-label="Cancel"><span data-icon="close" aria-hidden="true"></span></button>
+  </div>
+  <div id="colorPopoverGrid" class="color-popover-grid" role="group" data-i18n-aria-label="collection.chooseColor" aria-label="Choose a color"></div>
+</div>
+
+<dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
+  <h2 id="exportDialogTitle" data-i18n="dialog.title">Choose a download format</h2>
+  <p id="exportDialogHint" data-i18n="dialog.hintAllWeeks">Includes all eligible classes across every collected week.</p>
+  <div class="format-options">
+    <button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
+    <button type="button" id="exportCSV" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="dialog.csvTitle">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
+  </div>
+  <form method="dialog"><button class="format-cancel" data-i18n="common.cancel">Cancel</button></form>
+</dialog>
+
+<script type="module" src="collection.js"></script>
+</body>
+</html>

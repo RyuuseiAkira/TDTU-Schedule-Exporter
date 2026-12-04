@@ -1,34 +1,22 @@
-// options.js — trang Settings (tự lưu vào chrome.storage.local)
-let rows = [];            // [{code, name, color}]
-let blacklist = [];       // [{match, name}]
+// options.js — Settings page entrypoint (v3: Schema v3 subjects registry, reminders, title format, calendar:list, JSON backup).
+import { CLIENT_ID_RE, DEFAULTS, GOOGLE_COLORS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
+import {
+  cleanStr, ext, isBlacklisted, loadSettings, lookupColor, markUIFeedback, matchesFilter,
+  normalizeSubjectCode, saveSettings, SETTINGS
+} from './lib/shared.mjs';
+import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
+import { applyLanguage, ruleCount, tr } from './lib/i18n.mjs';
+import { hydrateIcons, uiIcon } from './lib/icons.mjs';
+import { downloadFile } from './lib/export.mjs';
+
+let rows = [];
+let blacklist = [];
 let defaultColor = 'graphite';
 
 const $ = id => document.getElementById(id);
 const COLOR_KEYS = Object.keys(GOOGLE_COLORS);
 
-// Local SVG icons keep every action consistent across browsers and operating systems.
-const ICON_PATHS = {
-  trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
-  hide: '<path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A11 11 0 0 1 12 5c7 0 10 7 10 7a16 16 0 0 1-3.2 4.2M6.2 6.2A17 17 0 0 0 2 12s3 7 10 7a11 11 0 0 0 5-1.2"/>',
-  restore: '<path d="M3 10h5M3 10V5m0 5a9 9 0 1 1 0 5"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.01"/>',
-  filter: '<path d="M4 4h16l-6 8v7l-4 2v-9Z"/>',
-  sliders: '<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
-  palette: '<path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.5 1.5 0 0 1 1-2.8h2a4 4 0 0 0 4-4C21 6.4 17 3 12 3Z"/><path d="M7 10h.01M10 7h.01M15 7h.01M18 10h.01"/>',
-  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 11h18m-14 4h3m4 0h3"/>',
-  reset: '<path d="M3 10h5M3 10V5m0 5a9 9 0 1 1 0 5"/>'
-};
-function icon(name) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'ui-icon');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  svg.innerHTML = ICON_PATHS[name] || '';
-  return svg;
-}
-document.querySelectorAll('[data-icon]').forEach(el => el.replaceChildren(icon(el.dataset.icon)));
+hydrateIcons();
 
 function actionButton(name, label, onClick, text = false) {
   const button = document.createElement('button');
@@ -36,11 +24,12 @@ function actionButton(name, label, onClick, text = false) {
   button.className = text ? 'subject-action' : 'icon-action';
   button.title = label;
   button.setAttribute('aria-label', label);
-  button.append(icon(name));
+  button.append(uiIcon(name));
   if (text) button.append(document.createTextNode(label));
   button.addEventListener('click', onClick);
   return button;
 }
+
 function labelledField(label, input) {
   const field = document.createElement('label');
   field.className = 'subject-field';
@@ -49,9 +38,10 @@ function labelledField(label, input) {
   field.append(text, input);
   return field;
 }
+
 function ruleType(rule) { return rule.type || 'legacy'; }
 function ruleLabel(rule) {
-  return tr(rule.type === 'code' ? 'Mã môn' : rule.type === 'name' ? 'Tên chứa' : 'Mã hoặc từ khoá');
+  return tr(rule.type === 'code' ? 'settings.modeCode' : rule.type === 'name' ? 'settings.modeName' : 'settings.modeLegacy');
 }
 function exactRuleIndex(code) {
   return blacklist.findIndex(b => b.match.toLowerCase() === code.toLowerCase() && b.type !== 'name');
@@ -72,7 +62,7 @@ function palette(selected, onPick) {
   const wrap = document.createElement('div');
   wrap.className = 'palette';
   wrap.setAttribute('role', 'group');
-  wrap.setAttribute('aria-label', tr('Chọn màu'));
+  wrap.setAttribute('aria-label', tr('collection.chooseColor'));
   const selectedId = lookupColor(selected)?.id;
   COLOR_KEYS.forEach(k => {
     const b = document.createElement('button');
@@ -95,29 +85,44 @@ function palette(selected, onPick) {
 
 function markDuplicates() {
   const counts = Object.create(null);
-  rows.forEach(r => { if (r.code) counts[r.code] = (counts[r.code] || 0) + 1; });
+  rows.forEach(r => {
+    const key = normalizeSubjectCode(r.code);
+    if (key) counts[key] = (counts[key] || 0) + 1;
+  });
   const inputs = document.querySelectorAll('#subjects .code');
   let anyDup = false;
   rows.forEach((r, i) => {
     const inp = inputs[i];
     if (!inp) return;
-    const dup = !!(r.code && counts[r.code] > 1);
+    const key = normalizeSubjectCode(r.code);
+    const dup = !!(key && counts[key] > 1);
     if (dup) anyDup = true;
     inp.style.borderColor = dup ? 'var(--err)' : '';
     inp.setAttribute('aria-invalid', String(dup));
     if (dup) inp.setAttribute('aria-describedby', 'duplicateCodes');
     else inp.removeAttribute('aria-describedby');
-    inp.title = dup ? tr('Mã môn bị trùng — dòng bên dưới sẽ ghi đè dòng trên') : '';
+    inp.title = dup ? tr('settings.duplicateCode') : '';
   });
   const message = $('duplicateCodes');
   message.hidden = !anyDup;
-  message.textContent = tr('Mã môn bị trùng — dòng bên dưới sẽ ghi đè dòng trên');
+  message.textContent = tr('settings.duplicateCode');
 }
 
 function syncSubjectHiddenStates() {
   const children = $('subjects').children;
   for (let i = 0; i < children.length; i++) {
     if (typeof children[i]._syncHidden === 'function') children[i]._syncHidden();
+  }
+}
+
+function renderReminderOptions() {
+  for (const id of ['classReminder', 'examReminder']) {
+    const sel = $(id);
+    for (const opt of sel.options) {
+      if (['10', '15', '30', '60'].includes(opt.value)) {
+        opt.textContent = tr('settings.reminderMinutes', { min: opt.value });
+      }
+    }
   }
 }
 
@@ -129,31 +134,31 @@ function renderSubjects() {
     row.className = 'row';
 
     const code = document.createElement('input');
-    code.type = 'text'; code.className = 'code'; code.placeholder = tr('Mã môn');
-    code.setAttribute('aria-label', tr('Mã môn học'));
+    code.type = 'text'; code.className = 'code'; code.placeholder = tr('settings.subjectCode');
+    code.setAttribute('aria-label', tr('settings.subjectCodeAria'));
     code.value = r.code; code.spellcheck = false;
     code.addEventListener('input', () => { r.code = code.value.trim(); updateSubjectAction(); markDuplicates(); save(); });
 
     const name = document.createElement('input');
-    name.type = 'text'; name.className = 'name'; name.placeholder = tr('Tên môn (tuỳ chọn)');
-    name.setAttribute('aria-label', tr('Tên môn học'));
+    name.type = 'text'; name.className = 'name'; name.placeholder = tr('settings.subjectNameOpt');
+    name.setAttribute('aria-label', tr('settings.subjectNameAria'));
     name.value = r.name;
     name.addEventListener('input', () => { r.name = name.value; updateSubjectAction(); save(); });
 
     const pal = palette(r.color, k => { r.color = k; save(); });
-    pal.setAttribute('aria-label', tr('Màu môn học') + ' ' + r.code);
+    pal.setAttribute('aria-label', tr('collection.subjectColor') + ' ' + r.code);
 
-    const del = actionButton('trash', tr('Xoá màu môn này'), () => {
+    const del = actionButton('trash', tr('settings.removeColor'), () => {
       rows.splice(i, 1); save(); renderSubjects(); markDuplicates();
       ($('subjects').querySelector('.code') || $('addRow')).focus();
     });
     let hidden = false;
     let directHidden = false;
-    const ban = actionButton('hide', tr('Ẩn môn'), () => {
+    const ban = actionButton('hide', tr('settings.hideSubject'), () => {
       if (hidden && !directHidden) {
-        $('excluded').scrollIntoView({block:'start'});
-        const index = blacklist.findIndex(rule => matchesFilter({code:r.code, name:r.name}, rule));
-        $('blacklist').children[index]?.querySelector('button')?.focus({preventScroll:true});
+        $('excluded').scrollIntoView({ block: 'start' });
+        const index = blacklist.findIndex(rule => matchesFilter({ code: r.code, name: r.name }, rule));
+        $('blacklist').children[index]?.querySelector('button')?.focus({ preventScroll: true });
         return;
       }
       if (!r.code) { code.focus(); return; }
@@ -163,15 +168,15 @@ function renderSubjects() {
       save(); renderBlacklist(); syncSubjectHiddenStates();
     }, true);
     function updateSubjectAction() {
-      hidden = blacklist.some(rule => matchesFilter({code:r.code, name:r.name}, rule));
+      hidden = blacklist.some(rule => matchesFilter({ code: r.code, name: r.name }, rule));
       directHidden = !!(r.code && exactRuleIndex(r.code) >= 0);
-      const label = tr(directHidden ? 'Khôi phục' : hidden ? 'Xem bộ lọc' : 'Ẩn môn');
-      ban.replaceChildren(icon(directHidden ? 'restore' : hidden ? 'filter' : 'hide'), document.createTextNode(label));
+      const label = tr(directHidden ? 'common.restore' : hidden ? 'settings.reviewFilter' : 'settings.hideSubject');
+      ban.replaceChildren(uiIcon(directHidden ? 'restore' : hidden ? 'filter' : 'hide'), document.createTextNode(label));
       ban.title = label;
       ban.setAttribute('aria-label', label);
       ban.disabled = !r.code;
       row.classList.toggle('subject-hidden', hidden);
-      pal.setAttribute('aria-label', tr('Màu môn học') + ' ' + r.code);
+      pal.setAttribute('aria-label', tr('collection.subjectColor') + ' ' + r.code);
     }
     row._syncHidden = updateSubjectAction;
     updateSubjectAction();
@@ -179,17 +184,17 @@ function renderSubjects() {
     const actions = document.createElement('div'); actions.className = 'subject-actions';
     actions.append(ban, del);
     const colorField = document.createElement('div'); colorField.className = 'subject-palette';
-    const colorLabel = document.createElement('span'); colorLabel.textContent = tr('Màu sự kiện');
+    const colorLabel = document.createElement('span'); colorLabel.textContent = tr('settings.eventColor');
     colorField.append(colorLabel, pal);
     const controls = document.createElement('div'); controls.className = 'subject-controls';
     controls.append(colorField, actions);
-    row.append(labelledField(tr('Mã môn'), code), labelledField(tr('Tên môn (tuỳ chọn)'), name), controls);
+    row.append(labelledField(tr('settings.subjectCode'), code), labelledField(tr('settings.subjectNameOpt'), name), controls);
     frag.appendChild(row);
   });
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'hint';
-    empty.textContent = tr('Chưa có môn nào. Bấm “Thêm môn”.');
+    empty.textContent = tr('settings.noSubjects');
     frag.appendChild(empty);
   }
   box.replaceChildren(frag);
@@ -205,18 +210,18 @@ function renderBlacklist() {
     const value = document.createElement('strong'); value.textContent = b.match;
     content.append(kind, value);
     if (b.name) { const note = document.createElement('small'); note.textContent = b.name; content.append(note); }
-    const restore = actionButton('restore', tr('Khôi phục'), () => {
+    const restore = actionButton('restore', tr('common.restore'), () => {
       blacklist.splice(i, 1); save(); renderBlacklist(); syncSubjectHiddenStates();
       ($('blacklist').querySelector('button') || $('filterMatch')).focus();
     }, true);
-    row.append(icon('hide'), content, restore); frag.appendChild(row);
+    row.append(uiIcon('hide'), content, restore); frag.appendChild(row);
   });
   if (!blacklist.length) {
     const empty = document.createElement('p'); empty.className = 'filter-empty';
-    empty.textContent = tr('Chưa ẩn môn nào. Thêm mã môn hoặc từ khoá ở trên.'); frag.appendChild(empty);
+    empty.textContent = tr('settings.noHidden'); frag.appendChild(empty);
   }
   bl.replaceChildren(frag);
-  $('filterCount').textContent = SETTINGS.language === 'vi' ? blacklist.length + ' quy tắc' : blacklist.length + (blacklist.length === 1 ? ' rule' : ' rules');
+  $('filterCount').textContent = ruleCount(blacklist.length);
   updateFilterField();
 }
 
@@ -226,6 +231,7 @@ function renderDefaultPalette() {
 }
 
 function render() {
+  renderReminderOptions();
   renderSubjects();
   renderBlacklist();
   renderDefaultPalette();
@@ -233,38 +239,48 @@ function render() {
 }
 
 let timer = null;
-let inFlightSaves = 0;
+let lastSavedSnapshot = '';
+
+function collectCurrentSettings() {
+  const subjects = Object.create(null);
+  rows.forEach(r => {
+    const code = normalizeSubjectCode(r.code);
+    if (!code) return;
+    subjects[code] = { color: r.color, name: cleanStr(r.name, 100) };
+  });
+  return {
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    subjects,
+    defaultColor,
+    language: $('language').value,
+    animateMascot: $('animateMascot').checked,
+    titleFormat: $('titleFormat').value,
+    classReminder: $('classReminder').value,
+    examReminder: $('examReminder').value,
+    blacklist: blacklist.filter(b => b.match),
+    ignoreAbsent: $('ignoreAbsent').checked,
+    automaticTimetable: $('automaticTimetable').checked,
+    weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
+    upcomingOnly: $('upcomingOnly').checked,
+    clientId: $('clientId').value.trim(),
+    calendarId: $('calendarId').value.trim() || 'primary'
+  };
+}
 
 async function flushSave() {
   if (timer) {
     clearTimeout(timer);
     timer = null;
   }
-  const subjectColors = Object.create(null), subjectNames = Object.create(null);
-  rows.forEach(r => {
-    if (!r.code) return;
-    subjectColors[r.code] = r.color;
-    if (r.name) subjectNames[r.code] = r.name;
-  });
-  inFlightSaves++;
+  const current = collectCurrentSettings();
   try {
-    await ext.storage.local.set({ settings: {
-      subjectColors, subjectNames, defaultColor, language: $('language').value, animateMascot: $('animateMascot').checked,
-      blacklist: blacklist.filter(b => b.match),
-      ignoreAbsent: $('ignoreAbsent').checked,
-      automaticTimetable: $('automaticTimetable').checked,
-      weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
-      upcomingOnly: $('upcomingOnly').checked,
-      clientId: $('clientId').value.trim(),
-      calendarId: $('calendarId').value.trim() || 'primary'
-    }});
+    const saved = await saveSettings(current);
+    lastSavedSnapshot = JSON.stringify({ ...saved, subjects: Object.assign({}, saved.subjects) });
   } catch {
-    showSettingsNotice(tr('Không lưu được cài đặt. Vui lòng thử lại.'), true);
+    showSettingsNotice(tr('settings.saveFailed'), true);
     return;
-  } finally {
-    setTimeout(() => { inFlightSaves = Math.max(0, inFlightSaves - 1); }, 100);
   }
-  showSettingsNotice(tr('Đã lưu ✓'));
+  showSettingsNotice(tr('settings.saved'));
 }
 
 function save() {
@@ -275,18 +291,21 @@ function save() {
 function loadIntoUI(s) {
   SETTINGS.animateMascot = s.animateMascot !== false;
   $('animateMascot').checked = SETTINGS.animateMascot;
-  applyLanguage(s.language);
+  applyLanguage(s.language, SETTINGS.animateMascot);
   $('language').value = s.language || 'en';
-  rows = Object.keys(s.subjectColors).map(code => ({
-    code, name: (s.subjectNames || {})[code] || '', color: s.subjectColors[code]
+  $('titleFormat').value = s.titleFormat || 'vi';
+  $('classReminder').value = s.classReminder || 'default';
+  $('examReminder').value = s.examReminder || 'default';
+  rows = Object.keys(s.subjects || {}).map(code => ({
+    code, name: s.subjects[code]?.name || '', color: s.subjects[code]?.color || 'graphite'
   }));
   defaultColor = s.defaultColor;
   $('ignoreAbsent').checked = !!s.ignoreAbsent;
   $('automaticTimetable').checked = s.automaticTimetable;
   $('weeksToCollect').value = s.weeksToCollect;
-  $('weeksToCollect').disabled = !s.automaticTimetable;
+  syncWeeksControl();
   $('upcomingOnly').checked = s.upcomingOnly;
-  blacklist = (s.blacklist || []).map(b => ({ match: b.match, name: b.name || '', ...(b.type ? {type:b.type} : {}) }));
+  blacklist = (s.blacklist || []).map(b => ({ match: b.match, name: b.name || '', ...(b.type ? { type: b.type } : {}) }));
   $('clientId').value = s.clientId || '';
   $('calendarId').value = s.calendarId || 'primary';
   validateClientId();
@@ -306,13 +325,13 @@ function updateFilterField() {
   const mode = selectedFilterMode(), combined = mode === 'legacy';
   const code = mode !== 'name';
   $('filterForm').dataset.mode = mode;
-  $('filterMatchLabel').textContent = tr(code ? 'Mã môn' : 'Tên chứa');
-  $('filterMatch').placeholder = tr(code ? 'Ví dụ: 501042' : 'Ví dụ: tiếng anh');
+  $('filterMatchLabel').textContent = tr(code ? 'settings.modeCode' : 'settings.modeName');
+  $('filterMatch').placeholder = tr(code ? 'settings.placeholderCode' : 'settings.placeholderKeyword');
   $('filterKeywordField').hidden = !combined;
   $('filterKeyword').disabled = !combined;
-  $('filterKeyword').placeholder = tr('Ví dụ: tiếng anh');
+  $('filterKeyword').placeholder = tr('settings.placeholderKeyword');
   $('filterOr').hidden = !combined;
-  $('filterCombinedHint').textContent = tr(combined ? 'Nhập mã môn, từ khoá hoặc cả hai.' : code ? 'Khớp chính xác toàn bộ mã môn.' : 'Khớp từ khoá ở bất kỳ vị trí nào trong tên môn.');
+  $('filterCombinedHint').textContent = tr(combined ? 'settings.hintCombined' : code ? 'settings.hintCode' : 'settings.hintName');
   $('filterMatch').setAttribute('aria-describedby', 'filterError filterCombinedHint');
 }
 function clearFilterError() {
@@ -324,74 +343,162 @@ for (const id of ['filterMatch', 'filterKeyword']) $(id).addEventListener('input
 $('filterForm').addEventListener('submit', event => {
   event.preventDefault();
   const mode = selectedFilterMode();
-  const candidates = [{match: cleanStr($('filterMatch').value, 100), type: mode === 'legacy' ? 'code' : mode, field:'filterMatch'}];
-  if (mode === 'legacy') candidates.push({match:cleanStr($('filterKeyword').value, 100), type:'name', field:'filterKeyword'});
+  const candidates = [{ match: cleanStr($('filterMatch').value, 100), type: mode === 'legacy' ? 'code' : mode, field: 'filterMatch' }];
+  if (mode === 'legacy') candidates.push({ match: cleanStr($('filterKeyword').value, 100), type: 'name', field: 'filterKeyword' });
   const rules = candidates.filter(rule => rule.match);
   const duplicate = rules.find(rule => blacklist.some(b => b.match.toLowerCase() === rule.match.toLowerCase() && ruleType(b) === rule.type));
-  const error = blacklist.length + rules.length > 100 ? 'Tối đa 100 quy tắc. Khôi phục một môn trước khi thêm.' : !rules.length ? 'Nhập mã môn hoặc từ khoá để ẩn.' : duplicate ? 'Quy tắc này đã có trong danh sách.' : '';
-  if (error) {
-    $('filterError').textContent = tr(error); $('filterError').hidden = false;
+  const errorKey = blacklist.length + rules.length > 100
+    ? 'settings.filterErrMax'
+    : !rules.length ? 'settings.filterErrEmpty'
+    : duplicate ? 'settings.filterErrDup' : '';
+  if (errorKey) {
+    $('filterError').textContent = tr(errorKey);
+    $('filterError').hidden = false;
     const field = $(duplicate ? duplicate.field : 'filterMatch');
-    field.setAttribute('aria-invalid', 'true'); field.focus(); return;
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    return;
   }
-  blacklist.push(...rules.map(({match, type}) => ({match, name:'', type})));
+  blacklist.push(...rules.map(({ match, type }) => ({ match, name: '', type })));
   $('filterMatch').value = ''; $('filterKeyword').value = ''; clearFilterError();
   save(); renderBlacklist(); syncSubjectHiddenStates(); $('filterMatch').focus();
 });
 
 $('copyRedirect').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('redirect').value); }
-  catch { showSettingsNotice(tr('Không sao chép được. Hãy chọn và sao chép Redirect URI.'), true); return; }
-  $('copyRedirect').textContent = tr('Đã copy ✓');
-  setTimeout(() => $('copyRedirect').textContent = tr('Sao chép'), 1200);
+  catch { showSettingsNotice(tr('settings.copyFailed'), true); return; }
+  $('copyRedirect').textContent = tr('common.copied');
+  setTimeout(() => { $('copyRedirect').textContent = tr('common.copy'); }, 1200);
+});
+
+$('browseCalendars').addEventListener('click', async () => {
+  const btn = $('browseCalendars');
+  const original = tr('settings.browseCalendars');
+  btn.disabled = true;
+  btn.textContent = tr('settings.loadingCalendars');
+  try {
+    await flushSave();
+    const res = await ext.runtime.sendMessage({ type: 'calendar:list' });
+    if (!res || res.error || !Array.isArray(res.calendars)) {
+      throw new Error(res?.error || tr('settings.calendarsFailed'));
+    }
+    const picker = $('calendarPicker');
+    picker.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = tr('settings.pickCalendar');
+    picker.appendChild(placeholder);
+    res.calendars.forEach(cal => {
+      const opt = document.createElement('option');
+      opt.value = cal.id;
+      opt.textContent = cal.primary ? cal.summary + ' (primary)' : cal.summary;
+      if (cal.id === $('calendarId').value.trim()) opt.selected = true;
+      picker.appendChild(opt);
+    });
+    $('calendarPickerRow').hidden = false;
+    picker.focus();
+  } catch (err) {
+    showSettingsNotice(err.message || tr('settings.calendarsFailed'), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+});
+
+$('calendarPicker').addEventListener('change', () => {
+  const chosen = $('calendarPicker').value;
+  if (!chosen) return;
+  $('calendarId').value = chosen;
+  save();
+});
+
+$('exportSettingsBtn').addEventListener('click', () => {
+  const payload = buildExportableSettings(collectCurrentSettings());
+  downloadFile('tdtu-schedule-settings.json', JSON.stringify(payload, null, 2) + '\n', 'application/json;charset=utf-8');
+  showSettingsNotice(tr('settings.exported'));
+});
+
+$('importSettingsBtn').addEventListener('click', () => {
+  $('importSettingsFile').value = '';
+  $('importSettingsFile').click();
+});
+
+$('importSettingsFile').addEventListener('change', async event => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const imported = parseImportedSettings(text, $('clientId').value.trim());
+    clearTimeout(timer); timer = null;
+    loadIntoUI(imported);
+    await flushSave();
+    showSettingsNotice(tr('settings.imported'));
+  } catch {
+    showSettingsNotice(tr('settings.importInvalid'), true);
+  }
 });
 
 $('reset').addEventListener('click', async () => {
-  if (!confirm(tr('Khôi phục toàn bộ cài đặt về mặc định?'))) return;
+  if (!confirm(tr('settings.resetConfirm'))) return;
   clearTimeout(timer); timer = null;
   await ext.storage.local.remove('settings');
   loadIntoUI(JSON.parse(JSON.stringify(DEFAULTS)));
 });
 
-$('ignoreAbsent').addEventListener('change', save);
-$('automaticTimetable').addEventListener('change', () => {
-  $('weeksToCollect').disabled = !$('automaticTimetable').checked;
+function syncWeeksControl() {
+  const enabled = $('automaticTimetable').checked;
+  const input = $('weeksToCollect');
+  const val = input.valueAsNumber;
+  const valid = input.checkValidity();
+  input.disabled = !enabled;
+  input.setAttribute('aria-invalid', String(enabled && !valid));
+  $('weeksSetting').classList.toggle('is-disabled', !enabled);
+  $('weeksDec').disabled = !enabled || (Number.isFinite(val) && val <= 1);
+  $('weeksInc').disabled = !enabled || (Number.isFinite(val) && val >= 8);
+}
+
+function stepWeeks(delta) {
+  const input = $('weeksToCollect');
+  if (input.disabled) return;
+  const current = Number.isFinite(input.valueAsNumber) ? Math.trunc(input.valueAsNumber) : SETTINGS.weeksToCollect;
+  const next = Math.min(8, Math.max(1, current + delta));
+  input.value = String(next);
+  syncWeeksControl();
   save();
+}
+
+$('ignoreAbsent').addEventListener('change', save);
+$('automaticTimetable').addEventListener('change', () => { syncWeeksControl(); save(); });
+$('weeksDec').addEventListener('click', () => stepWeeks(-1));
+$('weeksInc').addEventListener('click', () => stepWeeks(1));
+$('weeksToCollect').addEventListener('input', () => {
+  syncWeeksControl();
+  if ($('weeksToCollect').checkValidity()) save();
 });
 $('weeksToCollect').addEventListener('change', () => {
+  syncWeeksControl();
   if ($('weeksToCollect').reportValidity()) save();
 });
 $('upcomingOnly').addEventListener('change', save);
-$('clientId').addEventListener('input', () => {
-  validateClientId();
-  save();
-});
+$('titleFormat').addEventListener('change', save);
+$('classReminder').addEventListener('change', save);
+$('examReminder').addEventListener('change', save);
+$('clientId').addEventListener('input', () => { validateClientId(); save(); });
 $('calendarId').addEventListener('input', save);
 
-(async function init() {
-  $('redirect').value = ext.identity.getRedirectURL();
-  loadIntoUI(await loadSettings());
-  ext.storage.onChanged.addListener(async (ch, area) => {
-    if (area === 'local' && ch.settings && inFlightSaves === 0) {
-      loadIntoUI(await loadSettings());
-    }
-  });
-})();
-
-// Client ID stays masked unless the user explicitly reveals it.
 const revealClientId = $('toggleClientId');
 function maskClientId() {
   $('clientId').type = 'password';
   revealClientId.setAttribute('aria-pressed', 'false');
-  revealClientId.setAttribute('aria-label', tr('Hiện Client ID'));
-  revealClientId.title = tr('Hiện Client ID');
+  revealClientId.setAttribute('aria-label', tr('settings.showClientId'));
+  revealClientId.title = tr('settings.showClientId');
 }
 revealClientId.addEventListener('click', () => {
   const show = $('clientId').type === 'password';
   $('clientId').type = show ? 'text' : 'password';
   revealClientId.setAttribute('aria-pressed', String(show));
-  revealClientId.setAttribute('aria-label', show ? tr('Ẩn Client ID') : tr('Hiện Client ID'));
-  revealClientId.title = show ? tr('Ẩn Client ID') : tr('Hiện Client ID');
+  revealClientId.setAttribute('aria-label', tr(show ? 'settings.hideClientId' : 'settings.showClientId'));
+  revealClientId.title = tr(show ? 'settings.hideClientId' : 'settings.showClientId');
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -399,13 +506,19 @@ document.addEventListener('visibilitychange', () => {
     if (timer) flushSave();
   }
 });
-window.addEventListener('pagehide', () => {
-  if (timer) flushSave();
+window.addEventListener('pagehide', () => { if (timer) flushSave(); });
+
+$('language').addEventListener('change', () => {
+  applyLanguage($('language').value, $('animateMascot').checked);
+  maskClientId();
+  render();
+  save();
 });
-
-$('language').addEventListener('change', () => { applyLanguage($('language').value); maskClientId(); render(); save(); });
-
-$('animateMascot').addEventListener('change', () => { SETTINGS.animateMascot = $('animateMascot').checked; document.body.classList.toggle('motion-off', !SETTINGS.animateMascot); save(); });
+$('animateMascot').addEventListener('change', () => {
+  SETTINGS.animateMascot = $('animateMascot').checked;
+  document.body.classList.toggle('motion-off', !SETTINGS.animateMascot);
+  save();
+});
 
 function validateClientId() {
   const value = $('clientId').value.trim();
@@ -413,6 +526,7 @@ function validateClientId() {
   $('clientIdHint').style.display = invalid ? 'block' : 'none';
   $('clientId').setAttribute('aria-invalid', String(invalid));
 }
+
 let noticeTimer;
 function showSettingsNotice(message, error = false) {
   clearTimeout(noticeTimer);
@@ -423,7 +537,7 @@ function showSettingsNotice(message, error = false) {
   noticeTimer = setTimeout(() => $('saved').classList.remove('show'), error ? 6000 : 1600);
 }
 
-// Keep the navigation location in sync with both anchor clicks and manual scrolling.
+// Navigation location sync
 (() => {
   const links = Array.from(document.querySelectorAll('.settings-nav a'));
   const sections = links.map(link => document.querySelector(link.getAttribute('href')));
@@ -437,7 +551,7 @@ function showSettingsNotice(message, error = false) {
     });
   }
   function updateLocation() {
-    const boundary = Math.min(150, window.innerHeight * .22);
+    const boundary = Math.min(150, window.innerHeight * 0.22);
     let current = 0;
     sections.forEach((section, i) => { if (section.getBoundingClientRect().top <= boundary) current = i; });
     activate(current);
@@ -448,9 +562,27 @@ function showSettingsNotice(message, error = false) {
     frame = requestAnimationFrame(() => { frame = 0; updateLocation(); });
   }
   links.forEach((link, index) => link.addEventListener('click', () => activate(index)));
-  window.addEventListener('scroll', scheduleLocationUpdate, {passive:true});
+  window.addEventListener('scroll', scheduleLocationUpdate, { passive: true });
   window.addEventListener('resize', scheduleLocationUpdate);
   window.addEventListener('hashchange', scheduleLocationUpdate);
   document.fonts?.ready.then(scheduleLocationUpdate);
   updateLocation();
+})();
+
+// Test hooks
+Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, buildExportableSettings, parseImportedSettings });
+
+(async function init() {
+  $('redirect').value = ext.identity.getRedirectURL();
+  loadIntoUI(await loadSettings());
+  ext.storage.onChanged.addListener(async (ch, area) => {
+    if (area === 'local' && ch.settings) {
+      const incoming = await loadSettings();
+      const incomingSnapshot = JSON.stringify({ ...incoming, subjects: Object.assign({}, incoming.subjects) });
+      if (incomingSnapshot !== lastSavedSnapshot) {
+        lastSavedSnapshot = incomingSnapshot;
+        loadIntoUI(incoming);
+      }
+    }
+  });
 })();

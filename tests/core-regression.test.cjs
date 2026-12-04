@@ -1,282 +1,548 @@
-const {test} = require('node:test');
+// tests/core-regression.test.cjs — v3 regression & unit suite using native ES module imports.
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const vm = require('node:vm');
-const fs = require('node:fs');
-const path = require('node:path');
-const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
-function setup() {
-  const chrome = {runtime: {onInstalled: {addListener() {}}, onMessage: {addListener() {}}}, storage: {local: {get: async () => ({settings: {clientId:'12345-test.apps.googleusercontent.com', upcomingOnly: false}})}}};
-  const ctx = vm.createContext({chrome, Date, TextEncoder});
-  for (const name of ['config.js', 'shared.js', 'i18n.js', 'background.js']) vm.runInContext(read(name), ctx);
-  return ctx;
-}
-test('color lookup rejects inherited object properties and safely stores special subject codes', () => {
-  const ctx = setup();
-  for (const key of ['constructor', '__proto__', 'toString']) assert.equal(vm.runInContext(`lookupColor(${JSON.stringify(key)})`, ctx), null);
-  assert.equal(vm.runInContext("lookupColor('11').id", ctx), '11');
-  assert.equal(vm.runInContext(`sanitizeSettings(JSON.parse('{"subjectColors":{"__proto__":"tomato"}}')).subjectColors.__proto__`,ctx), 'tomato');
-});
-test('sync validation rejects rollover dates and accepts leap days', () => {
-  const ctx = setup();
-  for (const date of ['2026-02-29T06:50:00', '2026-04-31T06:50:00', '2026-11-12T24:00:00']) assert.equal(vm.runInContext(`validDateTime('${date}')`,ctx),false);
-  assert.equal(vm.runInContext("validDateTime('2028-02-29T06:50:00')",ctx),true);
-  assert.equal(vm.runInContext("validRange({from:'2026-02-30',to:'2026-03-05'})",ctx),null);
-});
-test('out-of-range events are rejected before requesting OAuth or changing calendars', async () => {
-  const ctx = setup();
-  await assert.rejects(vm.runInContext(`syncToGoogle([{key:'test',body:{summary:'Class',colorId:'1',start:{dateTime:'2026-11-16T06:50:00'},end:{dateTime:'2026-11-16T09:20:00'}}}],{from:'2026-11-09',to:'2026-11-16'})`,ctx), /Invalid sync date range/);
-});
-test('date-less Monday belongs to the preceding Monday when today is Sunday', () => {
-  const ctx = setup();
-  vm.runInContext(`Date = class extends Date { constructor(...args) { super(...(args.length ? args : [2026,10,15,12])); } }`,ctx);
-  assert.equal(vm.runInContext("localDateTime(classBaseDate({dayOfWeek:1}), '06:50')",ctx),'2026-11-09T06:50:00');
-});
-test('ICS uses the same period times as Google exports, with valid UTF-8 line folding', () => {
-  const ctx = setup(), source = read('popup.js');
-  vm.runInContext(source.slice(source.indexOf('const PERIOD_TIMES ='),source.indexOf('// ─── DOM refs')) + source.slice(source.indexOf('function icsEscape('),source.indexOf('// ─── Đồng bộ Google Calendar')),ctx);
-  const output = vm.runInContext(`generateICS([{name:'Lập trình '.repeat(30),code:'501042',periodStart:13,periodEnd:16,exactDate:new Date(2026,10,9).getTime()}])`,ctx);
-  assert.match(output,/DTSTART;TZID=Asia\/Ho_Chi_Minh:20261109T180500/);
-  assert.match(output,/DTEND;TZID=Asia\/Ho_Chi_Minh:20261109T212500/);
-  assert(output.endsWith('\r\n'));
-  for (const line of output.split('\r\n')) assert(Buffer.byteLength(line)<=75);
-});
-test('typed filters distinguish exact codes from name keywords and preserve legacy rules', () => {
-  const ctx = setup();
-  vm.runInContext(`const cls={code:'TTSH01',name:'Sinh hoạt TTSH01 - Nhóm 5'};`,ctx);
-  assert.equal(vm.runInContext(`matchesFilter(cls,{type:'code',match:'ttsh01'})`,ctx),true);
-  assert.equal(vm.runInContext(`matchesFilter(cls,{type:'code',match:'sinh hoạt'})`,ctx),false);
-  assert.equal(vm.runInContext(`matchesFilter(cls,{type:'name',match:'NHÓM 5'})`,ctx),true);
-  assert.equal(vm.runInContext(`matchesFilter(cls,{match:'sinh hoạt'})`,ctx),true);
-  assert.equal(vm.runInContext(`matchesFilter(cls,{match:'01'})`,ctx),false);
-  const types=vm.runInContext(`sanitizeSettings({blacklist:[{match:'TTSH01',type:'code'},{match:'Nhóm 5',type:'name'},{match:'legacy'},{match:'bad',type:'invalid'}]}).blacklist.map(b=>b.type).join(',')`,ctx);
-  assert.equal(types,'code,name,,');
-});
+const nodeCrypto = require('node:crypto');
 
-test('syncToGoogle runs concurrent pool <= 5, retries 429, reuses in-memory token, and recovers on 401', async () => {
-  const nodeCrypto = require('node:crypto');
-  const storageData = { settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', upcomingOnly: false } };
-  let authCalls = 0, currentToken = 'tok_1';
-  let inFlight = 0, maxInFlight = 0, retried429 = false, invalidatedOnce = false;
-  const deletedIds = [];
-
-  const chrome = {
-    runtime: { id: 'ext1', getURL: p => 'chrome-extension://ext1/' + p, onInstalled: { addListener() {} }, onMessage: { addListener() {} } },
-    action: { setBadgeText() {} },
-    identity: {
-      getRedirectURL: () => 'https://demo.chromiumapp.org/',
-      launchWebAuthFlow: async ({ url }) => {
-        authCalls++;
-        currentToken = 'tok_' + authCalls;
-        const state = new URL(url).searchParams.get('state');
-        return `https://demo.chromiumapp.org/#access_token=${currentToken}&token_type=Bearer&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events&state=${state}`;
-      }
-    },
-    storage: {
-      local: {
-        get: async key => ({ [key]: storageData[key] }),
-        set: async obj => Object.assign(storageData, obj)
-      }
-    }
-  };
-
-  function makeId(key) {
-    return 'tdtu' + nodeCrypto.createHash('sha1').update('tdtu|' + key).digest('hex');
+let messageListener = null;
+const mockChrome = {
+  runtime: {
+    id: 'ext1',
+    getURL: p => 'chrome-extension://ext1/' + p,
+    onInstalled: { addListener() {} },
+    onMessage: { addListener(fn) { messageListener = fn; } }
+  },
+  action: { setBadgeText() {} },
+  identity: {
+    getRedirectURL: () => 'https://demo.chromiumapp.org/',
+    launchWebAuthFlow: async () => ''
+  },
+  storage: {
+    local: { get: async () => ({}), set: async () => {} },
+    session: { get: async () => ({}), set: async () => {}, remove: async () => {} }
   }
+};
+globalThis.chrome = mockChrome;
 
-  const events = Array.from({ length: 12 }, (_, i) => ({
-    key: `50104${i}|Mon ${i}|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00`,
-    body: {
-      summary: `Môn ${i}`,
-      location: `F30${i % 5}`,
-      colorId: '1',
-      start: { dateTime: '2026-11-09T06:50:00' },
-      end: { dateTime: '2026-11-09T09:20:00' }
-    }
-  }));
-  const id0 = makeId(events[0].key);
-  const id1 = makeId(events[1].key);
-  const staleA = 'tdtu' + 'a'.repeat(40);
-  const staleB = 'tdtu' + 'b'.repeat(40);
-  const examId = 'tdtue' + 'a'.repeat(40);
+const modPromise = (async () => {
+  const config = await import('../lib/config.mjs');
+  const settings = await import('../lib/settings.mjs');
+  const shared = await import('../lib/shared.mjs');
+  const i18n = await import('../lib/i18n.mjs');
+  const scrapers = await import('../lib/scrapers.mjs');
+  const exp = await import('../lib/export.mjs');
+  const sync = await import('../lib/sync-engine.mjs');
+  const bg = await import('../background.js');
+  return { config, settings, shared, i18n, scrapers, exp, sync, bg };
+})();
 
-  const fetchMock = async (url, opts) => {
-    inFlight++;
-    if (inFlight > maxInFlight) maxInFlight = inFlight;
-    await new Promise(r => setTimeout(r, 15));
-    inFlight--;
+test('Schema v3 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
+  const { settings } = await modPromise;
+  for (const key of ['constructor', '__proto__', 'toString']) {
+    assert.equal(settings.lookupColor(key), null);
+  }
+  assert.equal(settings.lookupColor('11').id, '11');
 
-    const auth = opts.headers.Authorization;
-    if (invalidatedOnce && auth === 'Bearer tok_1') {
-      return { ok: false, status: 401, headers: new Map(), json: async () => ({ error: { message: 'Expired' } }) };
-    }
-    if (opts.method === 'GET') {
-      return {
-        ok: true, status: 200, headers: new Map(),
-        json: async () => ({
-          items: [
-            { id: id0, status: 'confirmed', summary: 'Môn 0', location: 'F300', description: '', colorId: '1', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } },
-            { id: id1, status: 'confirmed', summary: 'Môn 1', location: 'OLD', description: '', colorId: '1', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } },
-            { id: staleA, status: 'confirmed', summary: 'Old A' },
-            { id: staleB, status: 'confirmed', summary: 'Old B' },
-            { id: examId, status: 'confirmed', summary: 'Exam in the same week' },
-            { id: 'user_custom_1', status: 'confirmed', summary: 'Personal' }
-          ]
-        })
-      };
-    }
-    if (opts.method === 'POST' && !retried429) {
-      retried429 = true;
-      return { ok: false, status: 429, headers: new Map([['Retry-After', '0']]), json: async () => ({ error: { message: 'Rate limit' } }) };
-    }
-    if (opts.method === 'DELETE') deletedIds.push(url.split('/').pop());
-    return { ok: opts.method === 'DELETE' ? 204 : 200, status: opts.method === 'DELETE' ? 204 : 200, headers: new Map(), json: async () => ({}) };
-  };
+  const legacy = JSON.parse('{"subjectColors":{"ttsh01":"peacock","D02031":"tomato","__proto__":"grape"},"subjectNames":{"ttsh01":"Sinh hoạt","ORPHAN":"Should drop"}}');
+  const clean = settings.sanitizeSettings(legacy);
+  assert.equal(clean.schemaVersion, 3);
+  assert.deepEqual(clean.subjects.TTSH01, { color: 'peacock', name: 'Sinh hoạt' });
+  assert.deepEqual(clean.subjects.D02031, { color: 'tomato', name: '' });
+  assert.equal('ORPHAN' in clean.subjects, false);
+  assert.equal(settings.colorForClass({ code: 'ttsh01' }, clean).id, '7');
+  assert.equal(settings.colorForClass({ code: 'd02031' }, clean).id, '11');
+  assert.equal(settings.colorForClass({ code: 'toString' }, clean).assigned, false);
+});
 
-  const ctx = vm.createContext({
-    chrome, Date, TextEncoder, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
-    fetch: fetchMock,
-    crypto: {
-      getRandomValues: arr => nodeCrypto.randomFillSync(arr),
-      subtle: { digest: async (_alg, buf) => nodeCrypto.createHash('sha1').update(Buffer.from(buf)).digest() }
-    }
+test('Settings JSON export strips clientId and imports both v2 and v3 backups', async () => {
+  const { settings } = await modPromise;
+  const exported = settings.buildExportableSettings({
+    clientId: 'secret-123.apps.googleusercontent.com',
+    calendarId: 'tdtu@group.calendar.google.com',
+    titleFormat: 'code-vi',
+    classReminder: '15',
+    examReminder: '60',
+    subjects: { '501042': { color: 'banana', name: 'PPLT' } }
   });
-  for (const name of ['config.js', 'shared.js', 'i18n.js', 'background.js']) vm.runInContext(read(name), ctx);
-  ctx.__testEvents = events;
+  assert.equal(exported.version, 3);
+  assert.equal('clientId' in exported.settings, false);
 
-  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
-  assert.equal(authCalls, 1);
-  assert(maxInFlight > 1 && maxInFlight <= 5, `Expected concurrency in (1, 5], got ${maxInFlight}`);
-  assert.equal(retried429, true);
-  assert.deepEqual(deletedIds.sort(), [staleA, staleB]);
-  assert.match(storageData.syncStatus.msg, /Created 10, updated 1, unchanged 1, deleted 2/);
-  assert.equal(JSON.stringify(storageData).includes('tok_1'), false);
+  const restored = settings.parseImportedSettings(JSON.stringify(exported), 'existing-999.apps.googleusercontent.com');
+  assert.equal(restored.clientId, 'existing-999.apps.googleusercontent.com');
+  assert.equal(restored.titleFormat, 'code-vi');
+  assert.equal(restored.classReminder, '15');
+  assert.equal(restored.examReminder, '60');
+  assert.equal(restored.subjects['501042'].color, 'banana');
 
-  // Second sync reuses cached in-memory token
-  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
-  assert.equal(authCalls, 1);
-
-  // Third sync with stale token returning 401 clears cache and re-authenticates once
-  invalidatedOnce = true;
-  await vm.runInContext(`syncToGoogle(__testEvents, { from: '2026-11-09', to: '2026-11-16' })`, ctx);
-  assert.equal(authCalls, 2);
-});
-
-test('exam sync validates times, updates rescheduled exams, and leaves other events alone', async () => {
-  const ctx = setup();
-  vm.runInContext(read('exam.js'), ctx);
-  Object.assign(ctx, {
-    crypto: require('node:crypto').webcrypto, AbortController, setTimeout, clearTimeout
+  // Legacy v2 backup JSON auto-migrates cleanly on import
+  const legacyBackup = JSON.stringify({
+    version: 2,
+    settings: { subjectColors: { '502044': 'sage' }, subjectNames: { '502044': 'Computer Org' }, weeksToCollect: 5 }
   });
-  ctx.chrome.storage.local.set = async () => {};
-  vm.runInContext("getToken = async () => 'mock-token'", ctx);
-
-  const stored = new Map();
-  const calls = [];
-  ctx.fetch = async (url, { method, body }) => {
-    calls.push(method);
-    const id = new URL(url).pathname.split('/').pop();
-    const data = method === 'GET' ? stored.get(id) : JSON.parse(body);
-    assert.match(method === 'POST' ? data.id : id, /^[0-9a-v]{5,1024}$/);
-    if (!data) return { ok: false, status: 404, json: async () => ({}) };
-    if (method !== 'GET') {
-      data.status = 'confirmed';
-      for (const key of ['start', 'end']) data[key].dateTime += '+07:00';
-      stored.set(data.id, data);
-    }
-    return { ok: true, status: 200, json: async () => data };
-  };
-  ctx.raw = {
-    termId: '136', kind: 'final',
-    exams: [
-      { name: 'Example', code: 'D02031', group: 'Nhóm 5', room: 'A707', start: '2026-12-31T23:30:00', duration: 60 },
-      { name: 'Invalid date', code: '123456', start: '2026-02-29T11:00:00', duration: 60 },
-      { name: 'Invalid time', code: '123456', start: '2026-12-12T24:00:00', duration: 60 }
-    ]
-  };
-  const events = () => vm.runInContext('buildGoogleExamEvents(sanitizeExamSchedule(raw).exams)', ctx);
-  const first = events();
-  assert.equal(first.length, 1);
-  assert.equal(first[0].body.end.dateTime, '2027-01-01T00:30:00');
-  assert.equal(first[0].body.location, 'A707');
-  ctx.events = first;
-  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
-  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
-  assert.deepEqual(calls, ['GET', 'POST', 'GET']);
-
-  ctx.raw.exams[0].start = '2026-09-01T15:30:00';
-  ctx.events = events();
-  assert.equal(ctx.events[0].key, first[0].key);
-  await vm.runInContext('syncToGoogle(events, null, true)', ctx);
-  assert.deepEqual(calls, ['GET', 'POST', 'GET', 'GET', 'PUT']);
-  assert.equal(stored.size, 1);
-  const [event] = stored.values();
-  assert.match(event.id, /^tdtue[0-9a-f]{40}$/);
-  assert.equal(event.start.dateTime, '2026-09-01T15:30:00+07:00');
+  const importedV2 = settings.parseImportedSettings(legacyBackup, 'keep-id.apps.googleusercontent.com');
+  assert.equal(importedV2.schemaVersion, 3);
+  assert.deepEqual(importedV2.subjects['502044'], { color: 'sage', name: 'Computer Org' });
+  assert.equal(importedV2.weeksToCollect, 5);
+  assert.equal(importedV2.clientId, 'keep-id.apps.googleusercontent.com');
 });
 
-test('upcoming sync uses Vietnam midnight and protects past Calendar events', async () => {
-  const ctx = setup();
-  ctx.chrome.storage.local.get = async () => ({ settings: { clientId: '12345-test.apps.googleusercontent.com' } });
-  ctx.chrome.storage.local.set = async () => {};
-  vm.runInContext(`
-    const now = new Date('2026-12-02T17:00:00Z');
-    Date = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } };
-    getToken = async () => 'test-token';
-  `, ctx);
-  assert.equal(vm.runInContext('vietnamDate()', ctx), '2026-12-03');
-  assert.equal(vm.runInContext("eligibleDate('2026-12-02')", ctx), false);
-  assert.equal(vm.runInContext("eligibleDate('2026-12-03')", ctx), true);
-  const requests = [];
-  const old = 'tdtu' + 'a'.repeat(40);
-  const upcoming = 'tdtu' + 'b'.repeat(40);
-  ctx.fetch = async (url, options) => {
-    requests.push([options.method, new URL(url)]);
-    return options.method === 'GET'
-      ? { ok: true, status: 200, json: async () => ({ items: [
-        { id: old, start: { dateTime: '2026-12-02T23:30:00+07:00' } },
-        { id: upcoming, start: { dateTime: '2026-12-03T06:50:00+07:00' } }
-      ] }) }
-      : { ok: true, status: 204 };
-  };
-  Object.assign(ctx, { URLSearchParams, AbortController, setTimeout, clearTimeout });
-  await vm.runInContext("syncToGoogle([], {from:'2026-11-23',to:'2026-11-30'})", ctx);
-  assert.equal(requests.length, 0);
-  await vm.runInContext("syncToGoogle([], {from:'2026-11-30',to:'2026-12-07'})", ctx);
-  assert.deepEqual(requests.map(([method]) => method), ['GET', 'DELETE']);
-  assert.equal(requests[0][1].searchParams.get('timeMin'), '2026-12-03T00:00:00+07:00');
-  assert(requests[1][1].pathname.endsWith(upcoming));
+test('event title format and reminders propagate to Google payloads and ICS VALARM', async () => {
+  const { settings, exp } = await modPromise;
+  const s = settings.sanitizeSettings({
+    titleFormat: 'code-vi',
+    classReminder: '15',
+    examReminder: '60',
+    subjects: { '501042': { color: 'tomato', name: 'PPLT' } }
+  });
+  const cls = [{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09', room: 'F307' }];
+  const gEvents = exp.buildGoogleEvents(cls, s);
+  assert.equal(gEvents[0].body.summary, '501042 · Phương pháp lập trình');
+  assert.deepEqual(gEvents[0].body.reminders, { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] });
+
+  const enSettings = settings.sanitizeSettings({ titleFormat: 'en', classReminder: 'none' });
+  const enEvents = exp.buildGoogleEvents(cls, enSettings);
+  assert.equal(enEvents[0].body.summary, 'Programming Methodology');
+  assert.deepEqual(enEvents[0].body.reminders, { useDefault: false, overrides: [] });
+
+  const ics = exp.generateICS(cls, s);
+  assert.match(ics, /BEGIN:VALARM[\s\S]*TRIGGER:-PT15M[\s\S]*END:VALARM/);
 });
 
-test('blockText extracts lines across <br> and nested elements without cloning', () => {
-  const source = read('popup.js');
-  const scraper = source.slice(source.indexOf('function scrapeWeeklyCalendar('), source.indexOf('// ─── Export ICS'));
-  const blockFn = scraper.slice(scraper.indexOf('function blockText('), scraper.indexOf('function parseClassCell('));
-  const ctx = vm.createContext({});
-  vm.runInContext(blockFn, ctx);
+test('unified CalendarItem exports Exam schedules to RFC 5545 ICS (+VTIMEZONE/+VALARM) and CSV', async () => {
+  const { settings, exp } = await modPromise;
+  const s = settings.sanitizeSettings({ language: 'en', examReminder: '60' });
+  const exams = [{
+    key: '136|final|D02031|Nhóm 5|1',
+    name: 'Giải thuật',
+    engName: 'Algorithms',
+    code: 'D02031',
+    group: 'Nhóm 5',
+    room: 'A707',
+    start: '2026-12-20T08:00:00',
+    end: '2026-12-20T09:30:00',
+    examKind: 'final'
+  }];
+  const ics = exp.generateICS(exams, s, 'exam');
+  assert.match(ics, /X-WR-CALNAME:Lich thi TDTU/);
+  assert.match(ics, /BEGIN:VTIMEZONE\r\nTZID:Asia\/Ho_Chi_Minh/);
+  assert.match(ics, /DTSTART;TZID=Asia\/Ho_Chi_Minh:20261220T080000/);
+  assert.match(ics, /DTEND;TZID=Asia\/Ho_Chi_Minh:20261220T093000/);
+  assert.match(ics, /SUMMARY:Thi: Giải thuật/);
+  assert.match(ics, /TRIGGER:-PT60M/);
+
+  const csv = exp.generateCSV(exams, s, 'exam');
+  const lines = csv.split('\n');
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /"Exam type","Subject name"/);
+  assert.match(lines[1], /"Finals","Giải thuật","Algorithms","D02031"/);
+});
+
+test('parseClassCell handles 3-16 char codes, rooms, groups, absent/makeup notes', async () => {
+  const { scrapers } = await modPromise;
+  const cell = scrapers.parseClassCell(
+    'Pháp luật đại cương | General Law (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)\nRoom: C305\nGV báo vắng',
+    2, 7, 3
+  );
+  assert.equal(cell.name, 'Pháp luật đại cương');
+  assert.equal(cell.engName, 'General Law');
+  assert.equal(cell.code, 'LAW1002345');
+  assert.equal(cell.group, 'Nhóm 3 - Tổ 2');
+  assert.equal(cell.room, 'C305');
+  assert.equal(cell.periodStart, 7);
+  assert.equal(cell.periodEnd, 9);
+  assert.equal(cell.absent, true);
+  assert.equal(cell.note, 'GV báo vắng');
+});
+
+test('sync validation rejects rollover dates and accepts leap days', async () => {
+  const { sync } = await modPromise;
+  for (const date of ['2026-02-29T06:50:00', '2026-04-31T06:50:00', '2026-11-12T24:00:00']) {
+    assert.equal(sync.validDateTime(date), false);
+  }
+  assert.equal(sync.validDateTime('2028-02-29T06:50:00'), true);
+  assert.equal(sync.validRange({ from: '2026-02-30', to: '2026-03-05' }), null);
+  assert.deepEqual(sync.validRange({ from: '2026-11-09', to: '2026-11-16' }), { from: '2026-11-09', to: '2026-11-16' });
+});
+
+test('pure ISO exactDate works without timezone shift and supports legacy numeric timestamps', async () => {
+  const { shared } = await modPromise;
+  const isoClass = shared.sanitizeClass({ name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' });
+  assert.equal(isoClass.exactDate, '2026-11-09');
+  assert.equal(shared.classDateIso(isoClass), '2026-11-09');
+  const legacyMs = Date.UTC(2026, 10, 9, 5, 0, 0);
+  assert.equal(shared.sanitizeClass({ name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: legacyMs }).exactDate, '2026-11-09');
+  assert.equal(shared.sanitizeClass({ name: 'Bad', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2026-02-29' }).exactDate, null);
+});
+
+test('date-less Monday belongs to the preceding Monday when today is Sunday', async () => {
+  const { shared } = await modPromise;
+  const RealDate = Date;
+  const fixedNow = new RealDate('2026-11-15T05:00:00Z');
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [fixedNow.getTime()])); }
+    static now() { return fixedNow.getTime(); }
+  };
+  try {
+    assert.equal(shared.vietnamDate(), '2026-11-15');
+    assert.equal(shared.classDateIso({ dayOfWeek: 1 }), '2026-11-09');
+    assert.equal(shared.localDateTime(shared.classBaseDate({ dayOfWeek: 1 }), '06:50'), '2026-11-09T06:50:00');
+  } finally {
+    globalThis.Date = RealDate;
+  }
+});
+
+test('out-of-range events are rejected before requesting OAuth or changing calendars', async () => {
+  const { bg } = await modPromise;
+  let oauthRequested = false;
+  mockChrome.storage.local.get = async () => ({
+    settings: { clientId: '12345-test.apps.googleusercontent.com', upcomingOnly: false, language: 'en' }
+  });
+  mockChrome.identity.launchWebAuthFlow = async () => { oauthRequested = true; return ''; };
+  const result = await bg.runSyncJob('bad-range', {
+    kind: 'classWeek',
+    range: { from: '2026-11-09', to: '2026-11-16' },
+    events: [{ key: 'test', body: { summary: 'Class', colorId: '1', start: { dateTime: '2026-11-16T06:50:00' }, end: { dateTime: '2026-11-16T09:20:00' } } }]
+  });
+  assert.match(result.error, /Invalid sync date range/);
+  assert.equal(oauthRequested, false);
+});
+
+test('ICS uses VTIMEZONE Asia/Ho_Chi_Minh and folds multi-byte UTF-8 + 4-byte emoji within 75 bytes', async () => {
+  const { exp } = await modPromise;
+  const output = exp.generateICS([{
+    name: 'Lập trình '.repeat(30), code: '501042', dayOfWeek: 1, periodStart: 13, periodEnd: 16, exactDate: '2026-11-09'
+  }]);
+  assert.match(output, /BEGIN:VTIMEZONE\r\nTZID:Asia\/Ho_Chi_Minh/);
+  assert.match(output, /DTSTART;TZID=Asia\/Ho_Chi_Minh:20261109T180500/);
+  assert.match(output, /DTEND;TZID=Asia\/Ho_Chi_Minh:20261109T212500/);
+  assert(output.endsWith('\r\n'));
+  for (const line of output.split('\r\n')) assert(Buffer.byteLength(line, 'utf8') <= 75);
+
+  const input = 'SUMMARY:' + 'Tiếng Việt 🚀 '.repeat(15);
+  const folded = exp.icsFold(input);
+  for (const line of folded.split('\r\n')) assert(Buffer.byteLength(line, 'utf8') <= 75);
+  assert.equal(folded.includes('\uFFFD'), false);
+  assert.equal(folded.replace(/\r\n /g, ''), input);
+});
+
+test('typed filters distinguish exact codes from name keywords and preserve legacy rules', async () => {
+  const { shared } = await modPromise;
+  const cls = { code: 'TTSH01', name: 'Sinh hoạt TTSH01 - Nhóm 5' };
+  assert.equal(shared.matchesFilter(cls, { type: 'code', match: 'ttsh01' }), true);
+  assert.equal(shared.matchesFilter(cls, { type: 'code', match: 'sinh hoạt' }), false);
+  assert.equal(shared.matchesFilter(cls, { type: 'name', match: 'NHÓM 5' }), true);
+  assert.equal(shared.matchesFilter(cls, { match: 'sinh hoạt' }), true);
+  assert.equal(shared.matchesFilter(cls, { match: '01' }), false);
+});
+
+test('blockText extracts lines across <br> and nested elements without cloning', async () => {
+  const { scrapers } = await modPromise;
   const t = v => ({ nodeType: 3, nodeValue: v, nextSibling: null });
   const el = (name, children) => {
     for (let i = 0; i < children.length - 1; i++) children[i].nextSibling = children[i + 1];
     return { nodeType: 1, nodeName: name, firstChild: children[0] || null, nextSibling: null };
   };
-  ctx.__node = el('TD', [
-    el('SPAN', [t('Lập trình')]),
-    el('BR', []),
-    t('Room: F307'),
-    el('BR', []),
-    el('B', [t('GV báo vắng')])
-  ]);
-  assert.equal(vm.runInContext('blockText(__node)', ctx), 'Lập trình\nRoom: F307\nGV báo vắng');
+  const node = el('TD', [el('SPAN', [t('Lập trình')]), el('BR', []), t('Room: F307'), el('BR', []), el('B', [t('GV báo vắng')])]);
+  assert.equal(scrapers.blockText(node), 'Lập trình\nRoom: F307\nGV báo vắng');
 });
 
-test('icsFold handles 4-byte emoji and multi-byte Vietnamese strictly within 75 UTF-8 bytes', () => {
-  const ctx = setup(), source = read('popup.js');
-  vm.runInContext(source.slice(source.indexOf('function icsEscape('), source.indexOf('// ─── Đồng bộ Google Calendar')), ctx);
-  const input = 'SUMMARY:' + 'Tiếng Việt 🚀 '.repeat(15);
-  ctx.__line = input;
-  const folded = vm.runInContext('icsFold(__line)', ctx);
-  const lines = folded.split('\r\n');
-  assert(lines.length > 1);
-  for (const line of lines) assert(Buffer.byteLength(line, 'utf8') <= 75);
-  assert.equal(folded.includes('\uFFFD'), false);
-  assert.equal(folded.replace(/\r\n /g, ''), input);
+test('pure computeClassSyncPlan diffs creates, non-destructive PATCH, legacy migration, reschedules, and cutoff-safe deletes', async () => {
+  const { sync } = await modPromise;
+  const keyA = '501042|Lập trình|Nhóm 5|2026-11-09T06:50:00|2026-11-09T09:20:00';
+  const keyB = '502044|Giải thuật|Nhóm 1|2026-11-11T09:30:00|2026-11-11T12:00:00';
+  const keyC = '302053|Pháp luật|Nhóm 2|2026-11-12T12:45:00|2026-11-12T15:15:00';
+
+  const prep = sync.prepareClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: [
+      { key: keyA, subjectKey: '501042|Lập trình|Nhóm 5', body: { summary: 'Lập trình', location: 'F307', colorId: '11', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } } },
+      { key: keyB, subjectKey: '502044|Giải thuật|Nhóm 1', body: { summary: 'Giải thuật', location: 'B204', colorId: '7', start: { dateTime: '2026-11-11T09:30:00' }, end: { dateTime: '2026-11-11T12:00:00' } } },
+      { key: keyC, subjectKey: '302053|Pháp luật|Nhóm 2', body: { summary: 'Pháp luật', location: 'C305', colorId: '10', start: { dateTime: '2026-11-12T12:45:00' }, end: { dateTime: '2026-11-12T15:15:00' } } }
+    ]
+  });
+  const legacyIds = await Promise.all(prep.items.map(it => sync.eventId(it.key, false)));
+  const existingMap = new Map([
+    // A: legacy SHA-1 id with old color '8' -> PATCH in place
+    [legacyIds[0], { id: legacyIds[0], status: 'confirmed', summary: 'Lập trình', location: 'F307', colorId: '8', start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' } }],
+    // B: same-week reschedule (was Monday 06:50, moved to Wed 09:30) -> PATCH in place keeping server id!
+    ['gcal_resched_1', {
+      id: 'gcal_resched_1', status: 'confirmed', summary: 'Giải thuật', location: 'OLD', colorId: '7',
+      start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' },
+      extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuSubject: '502044|Giải thuật|Nhóm 1', tdtuKey: 'old-key' } }
+    }],
+    // Stale event to delete
+    ['tdtu' + 'a'.repeat(40), { id: 'tdtu' + 'a'.repeat(40), status: 'confirmed', summary: 'Dropped', start: { dateTime: '2026-11-10T06:50:00+07:00' } }]
+  ]);
+
+  const plan = sync.computeClassSyncPlan({ items: prep.items, legacyIds, existingMap, allowDelete: true, cutoff: '' });
+  assert.deepEqual(plan.counts, { created: 1, updated: 2, unchanged: 0, deleted: 1 });
+  assert.equal(plan.patch.some(p => p.id === legacyIds[0] && p.body.colorId === '11'), true);
+  assert.equal(plan.patch.some(p => p.id === 'gcal_resched_1' && p.body.location === 'B204'), true);
+  assert.deepEqual(plan.remove, ['tdtu' + 'a'.repeat(40)]);
+});
+
+test('unified Job Protocol supports sync:preview (zero writes), sync:start (pool<=5, 429 retry, session token, 401), and sync:cancel', async () => {
+  const { bg } = await modPromise;
+  const storageData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', upcomingOnly: false, language: 'en' }
+  };
+  const sessionData = {};
+  let authCalls = 0, currentToken = 'tok_1';
+  let inFlight = 0, maxInFlight = 0, retried429 = false, invalidatedOnce = false;
+  const writes = [];
+
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: storageData[key] }),
+    set: async obj => Object.assign(storageData, obj)
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+  mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+    authCalls++;
+    currentToken = 'tok_' + authCalls;
+    const state = new URL(url).searchParams.get('state');
+    return `https://demo.chromiumapp.org/#access_token=${currentToken}&token_type=Bearer&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events&state=${state}`;
+  };
+  await bg.clearCachedToken();
+
+  const events = Array.from({ length: 10 }, (_, i) => ({
+    key: `50104${i}|Mon ${i}|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00`,
+    subjectKey: `50104${i}|Môn ${i}|Nhóm 1`,
+    body: {
+      summary: `Môn ${i}`, location: `F30${i % 5}`, colorId: '1',
+      start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' }
+    }
+  }));
+  const staleId = 'tdtu' + 'a'.repeat(40);
+  const realFetch = globalThis.fetch;
+  let slowMode = false;
+
+  globalThis.fetch = async (url, opts) => {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(resolve, slowMode ? 120 : 12);
+      opts.signal?.addEventListener('abort', () => { clearTimeout(t); const e = new Error('Aborted'); e.name = 'AbortError'; reject(e); }, { once: true });
+    });
+    inFlight--;
+
+    if (invalidatedOnce && opts.headers.Authorization === 'Bearer tok_1') {
+      return { ok: false, status: 401, headers: new Map(), json: async () => ({ error: { message: 'Expired' } }) };
+    }
+    if (opts.method === 'GET') {
+      return {
+        ok: true, status: 200, headers: new Map(),
+        json: async () => ({ items: [{ id: staleId, status: 'confirmed', summary: 'Old' }] })
+      };
+    }
+    writes.push(opts.method);
+    if (opts.method === 'POST' && !retried429) {
+      retried429 = true;
+      return { ok: false, status: 429, headers: new Map([['Retry-After', '0']]), json: async () => ({ error: { message: 'Rate limit' } }) };
+    }
+    return { ok: true, status: opts.method === 'DELETE' ? 204 : 200, headers: new Map(), json: async () => ({ id: 'gcal_1' }) };
+  };
+
+  try {
+    // 1) sync:preview performs ZERO write operations
+    const preview = await new Promise(resolve => {
+      messageListener(
+        { type: 'sync:preview', kind: 'classes', weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, events }] },
+        { id: 'ext1', url: 'chrome-extension://ext1/collection.html' },
+        resolve
+      );
+    });
+    assert.deepEqual(preview.counts, { created: 10, updated: 0, unchanged: 0, deleted: 1 });
+    assert.equal(writes.length, 0);
+    assert.equal(authCalls, 1);
+
+    // 2) sync:start reuses cached session token, respects concurrency <= 5, retries 429, sets lease
+    const res = await new Promise(resolve => {
+      messageListener(
+        { type: 'sync:start', awaitResult: true, kind: 'classes', weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, events }] },
+        { id: 'ext1', url: 'chrome-extension://ext1/collection.html' },
+        resolve
+      );
+    });
+    assert.equal(authCalls, 1);
+    assert(maxInFlight > 1 && maxInFlight <= 5);
+    assert.equal(retried429, true);
+    assert.equal(res.created, 10);
+    assert.equal(res.deleted, 1);
+    assert.equal(storageData.syncJob.state, 'done');
+    assert.equal(storageData.syncJob.leaseUntil, 0);
+    assert.equal(JSON.stringify(storageData).includes('tok_1'), false);
+
+    // 3) 401 recovery clears session token and re-authenticates once
+    invalidatedOnce = true;
+    await bg.previewSync({ kind: 'classWeek', range: { from: '2026-11-09', to: '2026-11-16' }, events: [events[0]] });
+    assert.equal(authCalls, 2);
+    assert.equal(sessionData.cachedAuth.token, 'tok_2');
+
+    // 4) sync:cancel aborts an in-flight job cleanly
+    slowMode = true;
+    const jobPromise = new Promise(resolve => {
+      messageListener(
+        { type: 'sync:start', awaitResult: true, jobId: 'cancel-me', kind: 'classes', weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, events }] },
+        { id: 'ext1', url: 'chrome-extension://ext1/collection.html' },
+        resolve
+      );
+    });
+    await new Promise(r => setTimeout(r, 30));
+    const cancelAck = await new Promise(resolve => {
+      messageListener(
+        { type: 'sync:cancel', jobId: 'cancel-me' },
+        { id: 'ext1', url: 'chrome-extension://ext1/collection.html' },
+        resolve
+      );
+    });
+    assert.equal(cancelAck.cancelled, true);
+    const cancelledRes = await jobPromise;
+    assert.equal(cancelledRes.cancelled, true);
+    assert.equal(storageData.syncJob.state, 'cancelled');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('upcoming sync protects past Calendar events using Vietnam midnight cutoff', async () => {
+  const { shared, sync } = await modPromise;
+  const RealDate = Date;
+  const now = new RealDate('2026-12-02T17:00:00Z');
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+    static now() { return now.getTime(); }
+  };
+  try {
+    shared.applyRawSettings({ upcomingOnly: true });
+    assert.equal(shared.vietnamDate(), '2026-12-03');
+    const requests = [];
+    const old = 'tdtu' + 'a'.repeat(40);
+    const upcoming = 'tdtu' + 'b'.repeat(40);
+    const apiCall = async (method, path) => {
+      requests.push([method, path]);
+      if (method === 'GET') {
+        return {
+          items: [
+            { id: old, status: 'confirmed', start: { dateTime: '2026-12-02T23:30:00+07:00' } },
+            { id: upcoming, status: 'confirmed', start: { dateTime: '2026-12-03T06:50:00+07:00' } }
+          ]
+        };
+      }
+      return null;
+    };
+    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-23', to: '2026-11-30' }, cutoff: '2026-12-03', apiCall });
+    assert.equal(requests.length, 0);
+    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-30', to: '2026-12-07' }, cutoff: '2026-12-03', apiCall });
+    assert.deepEqual(requests.map(([m]) => m), ['GET', 'DELETE']);
+    assert(requests[0][1].includes('timeMin=2026-12-03T00%3A00%3A00%2B07%3A00'));
+    assert.equal(requests[1][1], '/' + upcoming);
+  } finally {
+    globalThis.Date = RealDate;
+  }
+});
+
+test('mid-batch 401 retry resumes from failing chunk without double-counting totals or indices', async () => {
+  const { bg } = await modPromise;
+  const storageData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', upcomingOnly: false, language: 'en' }
+  };
+  const sessionData = {
+    cachedAuth: {
+      token: 'stale_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: '12345-test.apps.googleusercontent.com',
+      scopes: ['https://www.googleapis.com/auth/calendar.events']
+    }
+  };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: storageData[key] }),
+    set: async obj => Object.assign(storageData, obj)
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+  let authCalls = 0;
+  mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+    authCalls++;
+    const state = new URL(url).searchParams.get('state');
+    return `https://demo.chromiumapp.org/#access_token=fresh_tok&token_type=Bearer&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events&state=${state}`;
+  };
+
+  let getCount = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'GET') {
+      getCount++;
+      // Chunk 1 succeeds with stale_tok; Chunk 2 fails with 401 -> retry should ONLY run Chunk 2!
+      if (getCount === 2 && opts.headers.Authorization === 'Bearer stale_tok') {
+        return { ok: false, status: 401, headers: new Map(), json: async () => ({ error: { message: 'Expired' } }) };
+      }
+      return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+    }
+    return { ok: true, status: 200, headers: new Map(), json: async () => ({ id: 'gcal_x' }) };
+  };
+
+  const makeEv = date => ({
+    key: `501042|PPLT|Nhóm 1|${date}T06:50:00|${date}T09:20:00`,
+    subjectKey: '501042|PPLT|Nhóm 1',
+    body: { summary: 'PPLT', location: 'F307', colorId: '11', start: { dateTime: `${date}T06:50:00` }, end: { dateTime: `${date}T09:20:00` } }
+  });
+
+  try {
+    // Non-contiguous weeks -> 2 separate chunks (W1 and W3)
+    const res = await bg.runSyncJob('retry-mid-batch', {
+      kind: 'classes',
+      weeks: [
+        { index: 0, range: { from: '2026-11-09', to: '2026-11-16' }, events: [makeEv('2026-11-09')] },
+        { index: 2, range: { from: '2026-11-23', to: '2026-11-30' }, events: [makeEv('2026-11-23')] }
+      ]
+    });
+    assert.equal(authCalls, 1);
+    assert.equal(getCount, 3); // chunk0 GET + chunk1 401 GET + chunk1 retry GET (chunk0 NOT re-run!)
+    assert.deepEqual(res.completedIndices, [0, 2]);
+    assert.equal(res.created, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('UTC Sunday-night timestamp (Monday morning Vietnam) matches same-week reschedule + malformed weeks fail before OAuth', async () => {
+  const { sync, bg, exp, shared } = await modPromise;
+  // 2026-11-08T23:50:00Z is Monday 2026-11-09 06:50 +07:00 (same Vietnam week as Wed 2026-11-11!)
+  const incoming = [{
+    key: '501042|PPLT|Nhóm 5|2026-11-11T09:30:00|2026-11-11T12:00:00',
+    subjectKey: '501042|PPLT|Nhóm 5',
+    body: { summary: 'PPLT', location: 'B204', colorId: '11', start: { dateTime: '2026-11-11T09:30:00' }, end: { dateTime: '2026-11-11T12:00:00' } }
+  }];
+  const existing = [{
+    id: 'gcal_utc_mon',
+    status: 'confirmed',
+    summary: 'PPLT',
+    start: { dateTime: '2026-11-08T23:50:00Z' },
+    end: { dateTime: '2026-11-09T02:20:00Z' },
+    extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuSubject: '501042|PPLT|Nhóm 5' } }
+  }];
+  const matches = sync.matchRescheduledEvents(incoming, existing);
+  assert.equal(matches.get(incoming[0])?.id, 'gcal_utc_mon');
+
+  // Malformed week payload rejected with localized range error before OAuth
+  const bad = await bg.runSyncJob('bad-week', { kind: 'classes', weeks: [{ range: null, events: [] }] });
+  assert.match(bad.error, /Invalid sync date range/);
+
+  // weekRange([]) returns null safely; findOverlaps buckets per day accurately
+  assert.equal(exp.weekRange([]), null);
+  const overlaps = shared.findOverlaps([
+    { exactDate: '2026-11-09', dayOfWeek: 1, periodStart: 1, periodEnd: 3 },
+    { exactDate: '2026-11-09', dayOfWeek: 1, periodStart: 3, periodEnd: 5 },
+    { exactDate: '2026-11-10', dayOfWeek: 2, periodStart: 1, periodEnd: 3 }
+  ]);
+  assert.equal(overlaps.length, 1);
+  assert.equal(overlaps[0].from, 3);
+  assert.equal(overlaps[0].to, 3);
 });

@@ -1,40 +1,76 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TDTU Schedule Exporter</title><link rel="stylesheet" href="theme.css"></head>
-<body class="popup-page"><div class="ambient-notes" aria-hidden="true"><span>♫</span><span>♪</span><span>♫</span><span>♪</span><span>♫</span><span>♪</span></div>
-<header class="app-header"><div class="app-brand"><h1>Miku The Helper <small>ヘルパー</small></h1><span data-i18n="Trợ lý lịch học TDTU">Your TDTU study companion</span></div><span class="version">v1.10.0</span><button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="Mở cài đặt" aria-label="Open settings" data-i18n-title="Cài đặt" title="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3h5l.6 2.4 1.6.9 2.4-.7 2.5 4.3-1.8 1.7v1.8l1.8 1.7-2.5 4.3-2.4-.7-1.6.9-.6 2.4h-5l-.6-2.4-1.6-.9-2.4.7-2.5-4.3 1.8-1.7v-1.8L2.4 9.9l2.5-4.3 2.4.7 1.6-.9Z"/><circle cx="12" cy="12.5" r="3"/></svg></button></header>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TDTU Schedule Exporter</title>
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/popup.css">
+</head>
+<body class="popup-page">
+<div class="ambient-notes" aria-hidden="true"><span>♫</span><span>♪</span><span>♫</span><span>♪</span><span>♫</span><span>♪</span></div>
+<header class="app-header">
+  <div class="app-brand">
+    <h1>Miku The Helper <small>ヘルパー</small></h1>
+    <span data-i18n="app.subtitle">Your TDTU study companion</span>
+  </div>
+  <span class="version">v1.10.0</span>
+  <button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="app.openSettings" aria-label="Open settings" data-i18n-title="app.settings" title="Settings">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3h5l.6 2.4 1.6.9 2.4-.7 2.5 4.3-1.8 1.7v1.8l1.8 1.7-2.5 4.3-2.4-.7-1.6.9-.6 2.4h-5l-.6-2.4-1.6-.9-2.4.7-2.5-4.3 1.8-1.7v-1.8L2.4 9.9l2.5-4.3 2.4.7 1.6-.9Z"/><circle cx="12" cy="12.5" r="3"/></svg>
+  </button>
+</header>
 <main class="content">
-<div class="timetable-panel"><section class="workflow" aria-labelledby="workflowTitle"><span class="visually-hidden" id="workflowStep"></span><h2 id="workflowTitle"></h2><p id="workflowHint"></p><p id="dateCutoff" hidden></p></section><div class="week-strip" id="weekStrip" role="group" aria-label="Choose a day" data-i18n-aria-label="Chọn ngày" hidden></div>
-<div id="dayViewTools" class="day-view-tools" hidden><span data-i18n="Chọn ngày để xem ca học">Select a day to view classes</span><button type="button" id="allDaysBtn" aria-pressed="true" aria-controls="classList" data-i18n="Cả tuần">All week</button></div><p id="dayViewHint" class="day-view-hint" hidden data-i18n="Xuất file và đồng bộ vẫn gồm cả tuần.">Exports and sync still include the whole week.</p><details class="schedule-container" id="scheduleContainer"><summary id="scheduleLabel" class="section-label"><span data-i18n="Lịch học">Schedule</span><span id="countBadge" class="count-badge">0</span></summary><div id="overlapWarn" class="overlap-warning" style="display:none" role="status"></div><div id="classList" tabindex="0" role="region" aria-label="Class list" data-i18n-aria-label="Danh sách lớp"></div><div id="colorHint" style="display:none"></div></details>
-</div>
+  <div class="timetable-panel">
+    <section class="workflow" aria-labelledby="workflowTitle">
+      <span class="visually-hidden" id="workflowStep"></span>
+      <h2 id="workflowTitle"></h2>
+      <p id="workflowHint"></p>
+      <p id="dateCutoff" hidden></p>
+    </section>
+    <div class="week-strip" id="weekStrip" role="group" aria-label="Choose a day" data-i18n-aria-label="popup.chooseDay" hidden></div>
+    <div id="dayViewTools" class="day-view-tools" hidden>
+      <span data-i18n="popup.selectDayHint">Select a day to view classes</span>
+      <button type="button" id="allDaysBtn" aria-pressed="true" aria-controls="classList" data-i18n="popup.allWeek">All week</button>
+    </div>
+    <p id="dayViewHint" class="day-view-hint" hidden data-i18n="popup.dayViewHint">Exports and sync still include the whole week.</p>
+    <details class="schedule-container" id="scheduleContainer">
+      <summary id="scheduleLabel" class="section-label"><span data-i18n="popup.scheduleLabel">Schedule</span><span id="countBadge" class="count-badge">0</span></summary>
+      <div id="overlapWarn" class="overlap-warning" style="display:none" role="status"></div>
+      <div id="classList" tabindex="0" role="region" aria-label="Class list" data-i18n-aria-label="popup.classListLabel"></div>
+      <div id="colorHint" style="display:none"></div>
+    </details>
+  </div>
 
-<div id="notOnPortal" style="display:none"><button type="button" id="openPortalBtn" class="btn btn-primary" data-i18n="🔗 Mở Student Portal">Open Student Portal →</button></div>
-<div class="actions" id="actionButtons"><button type="button" class="btn btn-primary" id="fetchBtn" data-i18n="♫ Lấy lịch học">Get schedule →</button>
-<div id="exportBtns" style="display:none">
-<button type="button" class="btn btn-primary" id="syncGoogle" data-i18n="Đồng bộ lịch học">Sync schedule</button>
-<div id="syncStatus" class="sync-status" style="display:none" role="status" aria-live="polite"></div>
-<p class="destination-description" id="syncCaption"></p>
-<div class="export-divider" id="exportDivider"><span data-i18n="Hoặc tải file">Or download</span></div>
-<button type="button" id="downloadBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span data-i18n="Tải lịch về máy…">Download schedule…</span></button>
-</div></div>
-<div class="talk"><div class="mascot-head"><svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
-        <!-- hai bím tóc -->
+  <div id="notOnPortal" style="display:none">
+    <button type="button" id="openPortalBtn" class="btn btn-primary" data-i18n="popup.openPortalBtn">Open Student Portal →</button>
+  </div>
+  <div class="actions" id="actionButtons">
+    <button type="button" class="btn btn-primary" id="fetchBtn" data-i18n="popup.getScheduleBtn">Get schedule →</button>
+    <div id="exportBtns" style="display:none">
+      <button type="button" class="btn btn-primary" id="syncGoogle" data-i18n="popup.syncBtn">Sync schedule</button>
+      <button type="button" class="btn btn-secondary popup-cancel-sync" id="cancelSyncBtn" hidden data-i18n="collection.cancelSyncBtn">Cancel sync</button>
+      <div id="syncStatus" class="sync-status" style="display:none" role="status" aria-live="polite"></div>
+      <p class="destination-description" id="syncCaption"></p>
+      <div class="export-divider" id="exportDivider"><span data-i18n="popup.downloadDivider">Or download</span></div>
+      <button type="button" id="downloadBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span id="downloadBtnLabel" data-i18n="popup.downloadBtn">Download schedule…</span></button>
+    </div>
+  </div>
+  <div class="talk">
+    <div class="mascot-head">
+      <svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
         <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
         <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
         <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
         <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <!-- dây buộc tóc -->
         <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
         <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
-        <!-- tóc + mặt -->
         <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
         <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
         <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
         <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <!-- headphone -->
         <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
         <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
         <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <!-- mắt -->
         <g class="mascot-eyes">
           <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
           <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
@@ -43,20 +79,33 @@
           <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
           <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
         </g>
-        <!-- má hồng + miệng -->
         <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
         <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
         <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
-        <!-- giọt mồ hôi: chỉ hiện khi có lỗi -->
         <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
-      </svg></div><div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText"></span></div></div></main>
-<dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
-<h2 id="exportDialogTitle" data-i18n="Chọn định dạng tải về">Choose a download format</h2>
-<p id="exportDialogHint" data-i18n="File gồm các lớp hợp lệ của cả tuần, không chỉ ngày đang xem.">Includes all eligible classes for the week, not just the day you are viewing.</p>
-<div class="format-options">
-<button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="Ứng dụng lịch">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
-<button type="button" id="exportExcel" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="Bảng tính">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
+      </svg>
+    </div>
+    <div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText"></span></div>
+  </div>
+</main>
+
+<div id="colorPopover" class="color-popover" role="dialog" aria-modal="false" hidden>
+  <div class="color-popover-head">
+    <span id="colorPopoverTitle" data-i18n="collection.chooseColor">Choose a color</span>
+    <button type="button" id="colorPopoverClose" class="color-popover-close" data-i18n-aria-label="common.cancel" aria-label="Cancel"><span data-icon="close" aria-hidden="true"></span></button>
+  </div>
+  <div id="colorPopoverGrid" class="color-popover-grid" role="group" data-i18n-aria-label="collection.chooseColor" aria-label="Choose a color"></div>
 </div>
-<form method="dialog"><button class="format-cancel" data-i18n="Huỷ">Cancel</button></form>
+
+<dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
+  <h2 id="exportDialogTitle" data-i18n="dialog.title">Choose a download format</h2>
+  <p id="exportDialogHint" data-i18n="dialog.hintWeek">Includes all eligible classes for the week, not just the day you are viewing.</p>
+  <div class="format-options">
+    <button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
+    <button type="button" id="exportExcel" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="dialog.csvTitle">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
+  </div>
+  <form method="dialog"><button class="format-cancel" data-i18n="common.cancel">Cancel</button></form>
 </dialog>
-<script src="config.js"></script><script src="shared.js"></script><script src="i18n.js"></script><script src="exam.js"></script><script src="collection.js"></script><script src="popup.js"></script></body></html>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
