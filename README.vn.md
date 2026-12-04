@@ -19,6 +19,13 @@ Giao diện hiện tại với dữ liệu lịch học mẫu. Ảnh bên dướ
 <img src="docs/images/popup-vi.png" alt="Popup Miku tiếng Việt hiển thị tuần học, nút đồng bộ Google Calendar và tải file" width="320">
 
 <details>
+<summary>Xem trang Lấy lịch tự động</summary>
+
+<img src="docs/images/collection-vi.png" alt="Trang Lấy lịch tự động tiếng Việt với danh sách tuần đã lấy, lịch theo ngày, xem trước thay đổi và đồng bộ Google Calendar" width="960">
+
+</details>
+
+<details>
 <summary>Xem trang Cài đặt</summary>
 
 <img src="docs/images/settings-vi.png" alt="Trang Cài đặt tiếng Việt với ngôn ngữ, hiệu ứng, màu môn học, bộ lọc và thông tin Google Calendar" width="960">

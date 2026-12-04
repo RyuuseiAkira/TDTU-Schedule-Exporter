@@ -130,7 +130,8 @@ Input Payload
 - **Scoped exam stale cleanup:** `fetchExistingExams()` filters by `privateExtendedProperty` for `(tdtuApp, tdtuKind=exam, tdtuTerm, tdtuExamKind)`, deleting dropped exams without affecting other terms or exam tabs (e.g., syncing Finals never touches Midterms).
 - **Contiguous week batching:** `mergeContiguousWeeks()` merges adjacent weeks (e.g., Weeks 1–8 -> 1 ranged `GET` within `MAX_RANGE_DAYS = 62` and `MAX_EVENTS = 300`).
 - **Delete safety guard:** Refuses to delete more than `MAX_DELETE = 60` events in a single batch.
-- **Rate-limit & timeout resilience:** Bounded concurrency pool (`SYNC_CONCURRENCY = 5`), `API_TIMEOUT_MS = 15000`, retries on `429`/`5xx` respecting `Retry-After`, and end-to-end `AbortSignal` cancellation.
+- **Rate-limit & timeout resilience:** Bounded concurrency pool (`SYNC_CONCURRENCY = 5`), `API_TIMEOUT_MS = 15000` (enforced on calendar mutations, reads, and `listWritableCalendars`), retries on `429`/`5xx` respecting `Retry-After`, mid-batch `401` retry resuming cleanly from `nextUnitIndex` (never re-running or double-counting prior chunks), and end-to-end `AbortSignal` cancellation.
+- **Timezone-accurate reschedule bucketing:** `weekMondayOf()` converts timezone-qualified RFC 3339 timestamps (including UTC `Z`) into Vietnam (`Asia/Ho_Chi_Minh`) calendar dates before computing the Monday bucket, preventing Sunday/Monday UTC boundary mismatches.
 
 ---
 
@@ -140,8 +141,8 @@ All extension pages communicate with `background.js` through four sender-restric
 
 | Message Type | Allowed Senders | Behavior |
 |---|---|---|
-| `sync:start` | `popup.html`, `collection.html` | Starts a single active sync job (`kind: 'classes' \| 'classWeek' \| 'exams'`) under an `AbortController`. Writes live progress and `leaseUntil` heartbeat to `storage.local.syncJob` + `syncStatus`. |
-| `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 (`planClassSync` / `planExamSync`) with zero write requests; returns `{ counts: { created, updated, unchanged, deleted } }`. |
+| `sync:start` | `popup.html`, `collection.html` | Starts a single active sync job (`kind: 'classes' \| 'classWeek' \| 'exams'`) under an `AbortController` (mutually exclusive with `sync:preview`). Validates all week ranges/events before OAuth, writes throttled progress + `leaseUntil` heartbeat to `storage.local.syncJob` + `syncStatus`. |
+| `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 (`planClassSync` / `planExamSync`) under `previewInFlight` mutex with zero write requests and clean per-attempt totals; returns `{ counts: { created, updated, unchanged, deleted } }`. |
 | `sync:cancel` | `popup.html`, `collection.html` | Aborts the active `AbortController` immediately and marks `syncJob.state = 'cancelled'`. |
 | `calendar:list` | `options.html` only | Requests opt-in `calendar.calendarlist.readonly` scope on demand and returns writable calendars. |
 
