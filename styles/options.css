@@ -56,7 +56,9 @@
 .settings-page .dot.sel{border-color:#f0fcf4;box-shadow:0 0 0 3px #153035 inset,0 0 0 1px #a8ced7}
 .settings-page .dot:focus-visible{outline-offset:3px}
 
-.settings-page .subject-actions{display:flex;gap:6px;align-items:center;margin-left:auto;flex-shrink:0}
+.settings-page .subject-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto;max-width:100%}
+.settings-page .subject-reminder-wrap{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#a9c5ca;min-width:0;max-width:100%}
+.settings-page select.subject-reminder{min-height:36px;padding:6px 10px;width:auto;max-width:160px;min-width:0;font-size:11.5px;border-radius:7px;background:#143539;border:1px solid #3c656c;color:#e0f6f0}
 .settings-page .subject-action,.settings-page .icon-action{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 10px;color:#b7d7d6;background:transparent;border:1px solid #355b61;border-radius:8px;font:inherit;font-size:11px;line-height:1.4;cursor:pointer}
 .settings-page .icon-action{width:36px;padding:7px;border-color:transparent;color:#93b6b8}
 .settings-page .subject-action .ui-icon,.settings-page .icon-action .ui-icon{width:17px;height:17px}
@@ -151,6 +153,16 @@ code{font-size:11px;background:#21424a;color:#d0e8e8;border-radius:4px;padding:2
 .setup-help summary>span:last-child{font-size:11px;color:#a4c4cb;margin-left:8px}
 .setup-help ol{font-size:12px;color:#adc9cf;line-height:1.9;padding-left:20px;margin:15px 0 0}
 
+.purge-panel{margin-top:22px;padding:16px 18px;border:1px solid #355a63;border-radius:10px;background:#112e34}
+.purge-panel .hint{margin-bottom:12px}
+.purge-controls{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.purge-controls select{max-width:100%;flex:1 1 140px;min-width:0}
+.purge-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.settings-page .btn-danger{background:#472235;border-color:#9b4e76;color:#ffd2e7}
+.settings-page .btn-danger:hover:not(:disabled){background:#5c2b44;border-color:#d478a8;color:#fff}
+.purge-status{margin:10px 0 0;font-size:12px;line-height:1.6;color:#bde3de}
+.purge-status.is-error{color:#f5b7d5}
+
 .backup-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
 .backup-actions .btn{gap:7px}
 .backup-actions .ui-icon{width:16px;height:16px}
@@ -204,6 +216,9 @@ code{font-size:11px;background:#21424a;color:#d0e8e8;border-radius:4px;padding:2
   .filter-or:before,.filter-or:after{content:'';height:1px;flex:1;background:#31545b}
   .filter-form-footer{align-items:stretch;flex-direction:column;gap:11px;margin-top:14px}
   .settings-page #filterForm .btn{width:100%}
+  .copy-row{flex-direction:column}
+  .settings-page .subject-actions{margin-left:0;width:100%}
+  .purge-panel{padding:13px}
 }
 @media(forced-colors:active){
   .settings-page .filter-toggle input{appearance:auto}

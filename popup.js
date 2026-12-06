@@ -16,6 +16,9 @@ import {
   renderScheduleDays, scheduleDayNames, wireExportDialog
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
+import {
+  findExamClassOverlaps, findNextUpcomingSession, loadCachedSchedule, saveCachedSchedule
+} from './lib/analytics.mjs';
 
 hydrateIcons();
 
@@ -26,6 +29,7 @@ let lastOverlapCount = 0;
 let isReadingSchedule = false;
 let selectedDayKey = null;
 let activeJobId = null;
+let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 
 function visibleData() { return scheduleData.filter(c => !isExcluded(c, null, SETTINGS)); }
 
@@ -54,6 +58,56 @@ const openPortalBtn     = document.getElementById('openPortalBtn');
 const syncGoogleBtn     = document.getElementById('syncGoogle');
 const cancelSyncBtn     = document.getElementById('cancelSyncBtn');
 const syncStatusEl      = document.getElementById('syncStatus');
+const modeAutoBtn       = document.getElementById('modeAutoBtn');
+const modeManualBtn     = document.getElementById('modeManualBtn');
+const autoWeeksBadge    = document.getElementById('autoWeeksBadge');
+const upNextCard        = document.getElementById('upNextCard');
+const upNextDot         = document.getElementById('upNextDot');
+const upNextLabel       = document.getElementById('upNextLabel');
+const upNextBadge       = document.getElementById('upNextBadge');
+const upNextName        = document.getElementById('upNextName');
+const upNextTime        = document.getElementById('upNextTime');
+const upNextRoom        = document.getElementById('upNextRoom');
+
+function formatUpNextBadge(next) {
+  if (next.state === 'now') return tr('popup.upNextNow', { min: next.minutesLeft });
+  if (next.isToday) {
+    if (next.minutesUntil < 60) return tr('popup.upNextInMin', { min: next.minutesUntil });
+    const hr = Math.floor(next.minutesUntil / 60);
+    const min = next.minutesUntil % 60;
+    return tr('popup.upNextInHr', { hr, min });
+  }
+  if (next.isTomorrow) return tr('popup.upNextTomorrow', { time: next.startHM });
+  const dow = new Date(next.dateIso + 'T00:00:00Z').getUTCDay();
+  return tr('popup.upNextDay', { day: scheduleDayNames()[dow] || fmtShortIso(next.dateIso), time: next.startHM });
+}
+
+function renderUpNext() {
+  const next = findNextUpcomingSession(cachedSchedule, SETTINGS);
+  if (!next) {
+    upNextCard.hidden = true;
+    ext.action?.setTitle?.({ title: 'TDTU Schedule Exporter' })?.catch?.(() => {});
+    return;
+  }
+  const color = colorForClass({ code: next.code, name: next.name }, SETTINGS).hex;
+  upNextCard.style.setProperty('--up-next-color', color);
+  upNextCard.classList.toggle('is-now', next.state === 'now');
+  upNextCard.classList.toggle('is-exam', next.kind === 'exam');
+  upNextLabel.textContent = tr(next.kind === 'exam' ? 'popup.upNextExamLabel' : 'popup.upNextClassLabel');
+  const badgeText = formatUpNextBadge(next);
+  upNextBadge.textContent = badgeText;
+  upNextName.textContent = next.name;
+  upNextTime.textContent = `${next.startHM}–${next.endHM}`;
+  if (next.room) {
+    upNextRoom.hidden = false;
+    upNextRoom.textContent = next.room;
+  } else {
+    upNextRoom.hidden = true;
+  }
+  upNextCard.hidden = false;
+  const tipParts = [next.name, `${next.startHM}–${next.endHM}`, next.room, badgeText].filter(Boolean);
+  ext.action?.setTitle?.({ title: 'TDTU · ' + tipParts.join(' · ') })?.catch?.(() => {});
+}
 
 const colorPopover = createColorPopover({
   popover: document.getElementById('colorPopover'),
@@ -109,8 +163,9 @@ fetchBtn.addEventListener('click', async () => {
   const url = tab ? tab.url : '';
 
   activePage = schedulePage(url);
-  if (SETTINGS.automaticTimetable && activePage !== 'exam') {
-    await ext.tabs.create({ url: ext.runtime.getURL('collection.html') });
+  if (SETTINGS.automaticTimetable) {
+    const dest = activePage === 'exam' ? 'collection.html?mode=exams' : 'collection.html';
+    await ext.tabs.create({ url: ext.runtime.getURL(dest) });
     return;
   }
   if (activePage === 'outside') {
@@ -155,6 +210,10 @@ fetchBtn.addEventListener('click', async () => {
       }
       scheduleData = [];
       examSchedule = exams;
+      saveCachedSchedule({ exams: exams.exams }).then(async () => {
+        cachedSchedule = await loadCachedSchedule();
+        renderUpNext();
+      });
       renderExamSchedule();
       document.body.classList.add('schedule-ready');
       scheduleContainer.open = true;
@@ -184,6 +243,10 @@ fetchBtn.addEventListener('click', async () => {
     selectedDayKey = null;
     examSchedule = null;
     scheduleData = data;
+    saveCachedSchedule({ classes: data }).then(async () => {
+      cachedSchedule = await loadCachedSchedule();
+      renderUpNext();
+    });
     renderSchedule(data);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
@@ -261,6 +324,11 @@ function renderExamSchedule() {
   }
   const fmt = getDateFormatters().examDate;
   const showDate = datetime => fmt.format(new Date(datetime + 'Z'));
+  const crossOverlaps = findExamClassOverlaps(exams, cachedSchedule.classes || []);
+  const clashByExam = new Map();
+  for (const ov of crossOverlaps) {
+    if (!clashByExam.has(ov.exam)) clashByExam.set(ov.exam, ov);
+  }
   for (const exam of exams) {
     const card = h('div', { class: 'class-card' });
     card.style.setProperty('--subject-color', colorForClass(exam, SETTINGS).hex);
@@ -272,13 +340,20 @@ function renderExamSchedule() {
     ]);
     if (exam.room) meta.appendChild(h('span', { class: 'badge room', text: exam.room }));
     if (exam.group) meta.appendChild(h('span', { class: 'badge', text: exam.group }));
+    const clash = clashByExam.get(exam);
+    if (clash) {
+      meta.appendChild(h('span', {
+        class: 'badge exam-clash',
+        text: tr('popup.examClassConflict', { name: clash.cls.name, from: clash.fromHM, to: clash.toHM })
+      }));
+    }
     card.append(h('div', { class: 'class-name' }, [makeColorDotButton(exam), h('span', { text: exam.name })]), meta);
     list.appendChild(card);
   }
   classList.replaceChildren(list);
 }
 
-function renderClassCard(cls, conflict) {
+function renderClassCard(cls, conflict, examClash = null) {
   const pt = PERIOD_TIMES[cls.periodStart] || { s: '?', e: '?' };
   const pte = PERIOD_TIMES[cls.periodEnd] || pt;
   const card = document.createElement('div');
@@ -295,6 +370,12 @@ function renderClassCard(cls, conflict) {
   if (cls.group) meta.appendChild(badge('', cls.group, 'color:#67e8f9;border-color:rgba(103,232,249,.25)'));
   if (cls.note) meta.appendChild(badge('', '⚠️ ' + cls.note, 'color:#fbbf24;border-color:rgba(251,191,36,.25)'));
   if (conflict) meta.appendChild(badge('', '⛔ ' + tr('popup.conflictBadge'), 'color:#f87171;border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1)'));
+  if (examClash) {
+    meta.appendChild(h('span', {
+      class: 'badge exam-clash',
+      text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
+    }));
+  }
   card.append(h('div', { class: 'class-name' }, [makeColorDotButton(cls), h('span', { text: cls.name })]), meta);
   return card;
 }
@@ -360,6 +441,11 @@ function renderSchedule(all) {
     hint.style.display = 'none';
   }
 
+  const crossOverlaps = findExamClassOverlaps(cachedSchedule.exams || [], shown);
+  const examClashByClass = new Map();
+  for (const ov of crossOverlaps) {
+    if (!examClashByClass.has(ov.cls)) examClashByClass.set(ov.cls, ov);
+  }
   const listFrag = document.createDocumentFragment();
   if (!shown.length && all.length) {
     listFrag.appendChild(h('div', {
@@ -367,7 +453,7 @@ function renderSchedule(all) {
       text: selectedDayKey ? tr('popup.noClassesDay') : tr('popup.allHiddenWeek')
     }));
   }
-  shown.forEach(cls => listFrag.appendChild(renderClassCard(cls, clashing.has(cls))));
+  shown.forEach(cls => listFrag.appendChild(renderClassCard(cls, clashing.has(cls), examClashByClass.get(cls) || null)));
   classList.replaceChildren(listFrag);
 }
 
@@ -409,6 +495,7 @@ function setSyncUI(state, msg) {
   syncGoogleBtn.disabled = running || (examSchedule !== null && !visibleExams().length);
   cancelSyncBtn.hidden = !running;
   fetchBtn.disabled = running;
+  syncModeToggleUI();
   syncGoogleBtn.textContent = '';
   if (running) {
     syncGoogleBtn.appendChild(h('div', { class: 'spinner' }));
@@ -482,13 +569,64 @@ function showSyncStatus(s) {
 ext.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local') return;
   if (ch.syncStatus) showSyncStatus(ch.syncStatus.newValue);
+  if (ch.cachedSchedule) {
+    loadCachedSchedule().then(cache => {
+      cachedSchedule = cache;
+      renderUpNext();
+      if (examSchedule) renderExamSchedule();
+      else if (scheduleData.length) renderSchedule(scheduleData);
+    });
+  }
   if (ch.settings) loadSettings().then(() => {
     applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+    renderUpNext();
+    if (SETTINGS.automaticTimetable && (examSchedule || scheduleData.length)) {
+      clearScheduleView();
+      return;
+    }
     if (examSchedule) renderExamSchedule();
     else if (scheduleData.length) renderSchedule(scheduleData);
     updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
   });
 });
+
+function syncModeToggleUI() {
+  const auto = Boolean(SETTINGS.automaticTimetable);
+  const busy = isReadingSchedule || syncStatusEl.dataset.syncState === 'running';
+  modeAutoBtn.setAttribute('aria-pressed', String(auto));
+  modeManualBtn.setAttribute('aria-pressed', String(!auto));
+  modeAutoBtn.disabled = busy;
+  modeManualBtn.disabled = busy;
+  autoWeeksBadge.hidden = !auto || activePage === 'exam';
+  autoWeeksBadge.textContent = tr('popup.autoWeeksBadge', { count: SETTINGS.weeksToCollect });
+}
+
+async function setPopupAutoMode(enabled) {
+  if (isReadingSchedule || syncStatusEl.dataset.syncState === 'running') return;
+  if (Boolean(SETTINGS.automaticTimetable) === enabled) return;
+  SETTINGS.automaticTimetable = enabled;
+  syncModeToggleUI();
+  await saveSettings(SETTINGS).catch(() => {});
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (tab?.url) activePage = schedulePage(tab.url);
+  hideGuideMessage();
+  if (enabled && (scheduleData.length || examSchedule)) {
+    clearScheduleView();
+    return;
+  }
+  updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+}
+
+modeAutoBtn.addEventListener('click', () => setPopupAutoMode(true));
+modeManualBtn.addEventListener('click', () => setPopupAutoMode(false));
+for (const [btn, other] of [[modeAutoBtn, modeManualBtn], [modeManualBtn, modeAutoBtn]]) {
+  btn.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      other.focus();
+    }
+  });
+}
 
 function updateWorkflow(stage) {
   const ready = stage === 'ready';
@@ -500,14 +638,15 @@ function updateWorkflow(stage) {
   const cutoffIso = dateCutoff(SETTINGS);
   cutoff.hidden = !ready || !cutoffIso;
   cutoff.textContent = tr('common.fromDate', { date: cutoffIso });
+  syncModeToggleUI();
 
-  if (!ready && SETTINGS.automaticTimetable && activePage !== 'exam') {
-    title.textContent = tr('popup.autoTitle');
-    hint.textContent = tr('collection.signInPrompt');
+  if (!ready && SETTINGS.automaticTimetable) {
+    title.textContent = tr(activePage === 'exam' ? 'popup.autoExamTitle' : 'popup.autoTitle');
+    hint.textContent = tr(activePage === 'exam' ? 'popup.autoExamHint' : 'collection.signInPrompt');
     notOnPortal.style.display = 'none';
     fetchBtn.style.display = '';
     fetchBtn.textContent = tr('popup.startAutoBtn');
-    setStatus('idle', tr('popup.statusIdle'));
+    setStatus('idle', tr(activePage === 'exam' ? 'exam.statusIdle' : 'popup.statusIdle'));
     document.body.dataset.stage = stage;
     document.body.dataset.page = activePage;
     return;
@@ -567,6 +706,7 @@ function setReadingState(reading) {
   document.querySelectorAll('.week-day, #allDaysBtn').forEach(button => { button.disabled = reading; });
   document.querySelector('.timetable-panel').setAttribute('aria-busy', String(reading));
   fetchBtn.disabled = reading;
+  syncModeToggleUI();
   const hasExportable = examSchedule !== null ? visibleExams().length > 0 : visibleData().length > 0;
   syncGoogleBtn.disabled = reading || (examSchedule !== null && !visibleExams().length);
   exportICS.disabled = reading || !hasExportable;
@@ -615,12 +755,15 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
 
 (async function init() {
   if (ext.action && ext.action.setBadgeText) ext.action.setBadgeText({ text: '' });
-  const [stored, tabs] = await Promise.all([
+  const [stored, tabs, cache] = await Promise.all([
     ext.storage.local.get(['settings', 'syncStatus', 'scheduleData']),
-    ext.tabs.query({ active: true, currentWindow: true })
+    ext.tabs.query({ active: true, currentWindow: true }),
+    loadCachedSchedule()
   ]);
+  cachedSchedule = cache;
   applyRawSettings(stored?.settings);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+  renderUpNext();
   document.getElementById('settingsBtn').addEventListener('click', () => {
     ext.runtime.openOptionsPage();
   });

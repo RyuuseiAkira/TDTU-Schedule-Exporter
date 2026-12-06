@@ -1,5 +1,7 @@
 // options.js — Settings page entrypoint (v3: Schema v3 subjects registry, reminders, title format, calendar:list, JSON backup).
-import { CLIENT_ID_RE, DEFAULTS, GOOGLE_COLORS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
+import {
+  CLIENT_ID_RE, DEFAULTS, GOOGLE_COLORS, MAX_WEEKS_TO_COLLECT, SETTINGS_SCHEMA_VERSION
+} from './lib/config.mjs';
 import {
   cleanStr, ext, isBlacklisted, loadSettings, lookupColor, markUIFeedback, matchesFilter,
   normalizeSubjectCode, saveSettings, SETTINGS
@@ -182,7 +184,30 @@ function renderSubjects() {
     updateSubjectAction();
 
     const actions = document.createElement('div'); actions.className = 'subject-actions';
-    actions.append(ban, del);
+    const remWrap = document.createElement('label'); remWrap.className = 'subject-reminder-wrap';
+    const remSpan = document.createElement('span'); remSpan.textContent = tr('settings.subjectReminderLabel');
+    const remSel = document.createElement('select');
+    remSel.className = 'subject-reminder';
+    remSel.setAttribute('aria-label', tr('settings.subjectReminderLabel') + (r.code ? ' ' + r.code : ''));
+    const remOpts = [
+      ['', tr('settings.subjectReminderInherit')],
+      ['default', tr('settings.reminderDefault')],
+      ['none', tr('settings.reminderNone')],
+      ['10', tr('settings.reminderMinutes', { min: 10 })],
+      ['15', tr('settings.reminderMinutes', { min: 15 })],
+      ['30', tr('settings.reminderMinutes', { min: 30 })],
+      ['60', tr('settings.reminderMinutes', { min: 60 })]
+    ];
+    for (const [val, labelText] of remOpts) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = labelText;
+      if ((r.reminder || '') === val) opt.selected = true;
+      remSel.appendChild(opt);
+    }
+    remSel.addEventListener('change', () => { r.reminder = remSel.value; save(); });
+    remWrap.append(remSpan, remSel);
+    actions.append(remWrap, ban, del);
     const colorField = document.createElement('div'); colorField.className = 'subject-palette';
     const colorLabel = document.createElement('span'); colorLabel.textContent = tr('settings.eventColor');
     colorField.append(colorLabel, pal);
@@ -246,7 +271,11 @@ function collectCurrentSettings() {
   rows.forEach(r => {
     const code = normalizeSubjectCode(r.code);
     if (!code) return;
-    subjects[code] = { color: r.color, name: cleanStr(r.name, 100) };
+    subjects[code] = {
+      color: r.color,
+      name: cleanStr(r.name, 100),
+      ...(r.reminder ? { reminder: r.reminder } : {})
+    };
   });
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
@@ -263,7 +292,8 @@ function collectCurrentSettings() {
     weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
     upcomingOnly: $('upcomingOnly').checked,
     clientId: $('clientId').value.trim(),
-    calendarId: $('calendarId').value.trim() || 'primary'
+    calendarId: $('calendarId').value.trim() || 'primary',
+    examCalendarId: $('examCalendarId').value.trim()
   };
 }
 
@@ -297,7 +327,10 @@ function loadIntoUI(s) {
   $('classReminder').value = s.classReminder || 'default';
   $('examReminder').value = s.examReminder || 'default';
   rows = Object.keys(s.subjects || {}).map(code => ({
-    code, name: s.subjects[code]?.name || '', color: s.subjects[code]?.color || 'graphite'
+    code,
+    name: s.subjects[code]?.name || '',
+    color: s.subjects[code]?.color || 'graphite',
+    reminder: s.subjects[code]?.reminder || ''
   }));
   defaultColor = s.defaultColor;
   $('ignoreAbsent').checked = !!s.ignoreAbsent;
@@ -308,12 +341,13 @@ function loadIntoUI(s) {
   blacklist = (s.blacklist || []).map(b => ({ match: b.match, name: b.name || '', ...(b.type ? { type: b.type } : {}) }));
   $('clientId').value = s.clientId || '';
   $('calendarId').value = s.calendarId || 'primary';
+  $('examCalendarId').value = s.examCalendarId || '';
   validateClientId();
   render();
 }
 
 $('addRow').addEventListener('click', () => {
-  rows.push({ code: '', name: '', color: 'lavender' });
+  rows.push({ code: '', name: '', color: 'lavender', reminder: '' });
   renderSubjects();
   markDuplicates();
   const inputs = document.querySelectorAll('#subjects .code');
@@ -371,8 +405,8 @@ $('copyRedirect').addEventListener('click', async () => {
   setTimeout(() => { $('copyRedirect').textContent = tr('common.copy'); }, 1200);
 });
 
-$('browseCalendars').addEventListener('click', async () => {
-  const btn = $('browseCalendars');
+async function openCalendarPicker({ btnId, inputId, rowId, pickerId }) {
+  const btn = $(btnId);
   const original = tr('settings.browseCalendars');
   btn.disabled = true;
   btn.textContent = tr('settings.loadingCalendars');
@@ -382,20 +416,21 @@ $('browseCalendars').addEventListener('click', async () => {
     if (!res || res.error || !Array.isArray(res.calendars)) {
       throw new Error(res?.error || tr('settings.calendarsFailed'));
     }
-    const picker = $('calendarPicker');
+    const picker = $(pickerId);
     picker.replaceChildren();
     const placeholder = document.createElement('option');
     placeholder.value = '';
     placeholder.textContent = tr('settings.pickCalendar');
     picker.appendChild(placeholder);
+    const current = $(inputId).value.trim();
     res.calendars.forEach(cal => {
       const opt = document.createElement('option');
       opt.value = cal.id;
       opt.textContent = cal.primary ? cal.summary + ' (primary)' : cal.summary;
-      if (cal.id === $('calendarId').value.trim()) opt.selected = true;
+      if (cal.id === current) opt.selected = true;
       picker.appendChild(opt);
     });
-    $('calendarPickerRow').hidden = false;
+    $(rowId).hidden = false;
     picker.focus();
   } catch (err) {
     showSettingsNotice(err.message || tr('settings.calendarsFailed'), true);
@@ -403,13 +438,98 @@ $('browseCalendars').addEventListener('click', async () => {
     btn.disabled = false;
     btn.textContent = original;
   }
-});
+}
 
+$('browseCalendars').addEventListener('click', () => openCalendarPicker({
+  btnId: 'browseCalendars', inputId: 'calendarId', rowId: 'calendarPickerRow', pickerId: 'calendarPicker'
+}));
 $('calendarPicker').addEventListener('change', () => {
   const chosen = $('calendarPicker').value;
   if (!chosen) return;
   $('calendarId').value = chosen;
   save();
+});
+
+$('browseExamCalendars').addEventListener('click', () => openCalendarPicker({
+  btnId: 'browseExamCalendars', inputId: 'examCalendarId', rowId: 'examCalendarPickerRow', pickerId: 'examCalendarPicker'
+}));
+$('examCalendarPicker').addEventListener('change', () => {
+  const chosen = $('examCalendarPicker').value;
+  if (!chosen) return;
+  $('examCalendarId').value = chosen;
+  save();
+});
+
+let lastPurgeScan = null;
+function resetPurgePreview() {
+  lastPurgeScan = null;
+  $('executePurgeBtn').hidden = true;
+  $('executePurgeBtn').textContent = '';
+}
+function setPurgeStatus(msg, error = false) {
+  const el = $('purgeStatus');
+  el.textContent = msg;
+  el.classList.toggle('is-error', error);
+  el.hidden = !msg;
+}
+$('purgeScope').addEventListener('change', () => { resetPurgePreview(); setPurgeStatus(''); });
+$('purgeKind').addEventListener('change', () => { resetPurgePreview(); setPurgeStatus(''); });
+
+$('scanPurgeBtn').addEventListener('click', async () => {
+  const btn = $('scanPurgeBtn');
+  const execBtn = $('executePurgeBtn');
+  btn.disabled = true;
+  execBtn.hidden = true;
+  setPurgeStatus(tr('settings.purgeScanning'));
+  try {
+    await flushSave();
+    const scope = $('purgeScope').value;
+    const kind = $('purgeKind').value;
+    const res = await ext.runtime.sendMessage({ type: 'sync:purgePreview', scope, kind });
+    if (!res || res.error) throw new Error(res?.error || tr('settings.calendarsFailed'));
+    const total = Number(res.total) || 0;
+    if (!total) {
+      resetPurgePreview();
+      setPurgeStatus(tr('settings.purgeNoneFound'));
+      return;
+    }
+    lastPurgeScan = { scope, kind, total };
+    setPurgeStatus(tr('settings.purgeFoundCount', { count: total }));
+    execBtn.textContent = tr('settings.purgeExecuteBtn', { count: total });
+    execBtn.hidden = false;
+  } catch (err) {
+    resetPurgePreview();
+    setPurgeStatus(err.message || tr('settings.calendarsFailed'), true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('executePurgeBtn').addEventListener('click', async () => {
+  if (!lastPurgeScan || !lastPurgeScan.total) return;
+  if (!confirm(tr('settings.purgeConfirm', { count: lastPurgeScan.total }))) return;
+  const scanBtn = $('scanPurgeBtn');
+  const execBtn = $('executePurgeBtn');
+  scanBtn.disabled = true;
+  execBtn.disabled = true;
+  setPurgeStatus(tr('settings.purgeRunning'));
+  try {
+    const res = await ext.runtime.sendMessage({
+      type: 'sync:purge',
+      scope: lastPurgeScan.scope,
+      kind: lastPurgeScan.kind
+    });
+    if (!res || res.error) throw new Error(res?.error || tr('settings.calendarsFailed'));
+    const deleted = Number(res.deleted) || 0;
+    resetPurgePreview();
+    setPurgeStatus(tr('settings.purgeDone', { count: deleted }));
+    showSettingsNotice(tr('settings.purgeDone', { count: deleted }));
+  } catch (err) {
+    setPurgeStatus(err.message || tr('settings.calendarsFailed'), true);
+  } finally {
+    scanBtn.disabled = false;
+    execBtn.disabled = false;
+  }
 });
 
 $('exportSettingsBtn').addEventListener('click', () => {
@@ -454,14 +574,14 @@ function syncWeeksControl() {
   input.setAttribute('aria-invalid', String(enabled && !valid));
   $('weeksSetting').classList.toggle('is-disabled', !enabled);
   $('weeksDec').disabled = !enabled || (Number.isFinite(val) && val <= 1);
-  $('weeksInc').disabled = !enabled || (Number.isFinite(val) && val >= 8);
+  $('weeksInc').disabled = !enabled || (Number.isFinite(val) && val >= MAX_WEEKS_TO_COLLECT);
 }
 
 function stepWeeks(delta) {
   const input = $('weeksToCollect');
   if (input.disabled) return;
   const current = Number.isFinite(input.valueAsNumber) ? Math.trunc(input.valueAsNumber) : SETTINGS.weeksToCollect;
-  const next = Math.min(8, Math.max(1, current + delta));
+  const next = Math.min(MAX_WEEKS_TO_COLLECT, Math.max(1, current + delta));
   input.value = String(next);
   syncWeeksControl();
   save();
@@ -485,6 +605,7 @@ $('classReminder').addEventListener('change', save);
 $('examReminder').addEventListener('change', save);
 $('clientId').addEventListener('input', () => { validateClientId(); save(); });
 $('calendarId').addEventListener('input', save);
+$('examCalendarId').addEventListener('input', save);
 
 const revealClientId = $('toggleClientId');
 function maskClientId() {

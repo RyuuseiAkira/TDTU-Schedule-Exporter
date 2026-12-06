@@ -101,12 +101,21 @@
         </div>
       </div>
 
+      <div id="weekSummaryStrip" class="week-summary-strip" hidden></div>
+      <div id="examClassClashBanner" class="overlap-warning exam-clash-banner" role="status" hidden></div>
+
       <div id="progressStage" class="review-progress-stage">
         <ol id="stepList" class="review-steps">
           <li class="review-step is-current"><span class="review-step-index">1</span><span class="review-step-label" data-i18n="collection.stepSignIn">Sign in</span></li>
           <li class="review-step"><span class="review-step-index">2</span><span class="review-step-label" data-i18n="collection.stepRead">Read weeks</span></li>
           <li class="review-step"><span class="review-step-index">3</span><span class="review-step-label" data-i18n="collection.stepReview">Review &amp; sync</span></li>
         </ol>
+        <div id="collectProgressWrap" class="collect-progress-wrap" hidden>
+          <div id="collectProgressBar" class="collect-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span id="collectProgressFill" class="collect-progress-fill"></span>
+          </div>
+          <span id="collectProgressLabel" class="collect-progress-label"></span>
+        </div>
         <div id="skeletonList" class="review-skeleton-list" aria-hidden="true">
           <div class="review-skeleton-row"><span class="skel skel-time"></span><div class="skel-main"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div><span class="skel skel-pill"></span></div>
           <div class="review-skeleton-row"><span class="skel skel-time"></span><div class="skel-main"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div><span class="skel skel-pill"></span></div>

@@ -31,11 +31,12 @@ const modPromise = (async () => {
   const scrapers = await import('../lib/scrapers.mjs');
   const exp = await import('../lib/export.mjs');
   const sync = await import('../lib/sync-engine.mjs');
+  const analytics = await import('../lib/analytics.mjs');
   const bg = await import('../background.js');
-  return { config, settings, shared, i18n, scrapers, exp, sync, bg };
+  return { config, settings, shared, i18n, scrapers, exp, sync, analytics, bg };
 })();
 
-test('Schema v3 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
+test('Schema v4 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
   const { settings } = await modPromise;
   for (const key of ['constructor', '__proto__', 'toString']) {
     assert.equal(settings.lookupColor(key), null);
@@ -44,7 +45,7 @@ test('Schema v3 migrates legacy subjectColors/subjectNames cleanly and rejects p
 
   const legacy = JSON.parse('{"subjectColors":{"ttsh01":"peacock","D02031":"tomato","__proto__":"grape"},"subjectNames":{"ttsh01":"Sinh hoạt","ORPHAN":"Should drop"}}');
   const clean = settings.sanitizeSettings(legacy);
-  assert.equal(clean.schemaVersion, 3);
+  assert.equal(clean.schemaVersion, 4);
   assert.deepEqual(clean.subjects.TTSH01, { color: 'peacock', name: 'Sinh hoạt' });
   assert.deepEqual(clean.subjects.D02031, { color: 'tomato', name: '' });
   assert.equal('ORPHAN' in clean.subjects, false);
@@ -53,17 +54,19 @@ test('Schema v3 migrates legacy subjectColors/subjectNames cleanly and rejects p
   assert.equal(settings.colorForClass({ code: 'toString' }, clean).assigned, false);
 });
 
-test('Settings JSON export strips clientId and imports both v2 and v3 backups', async () => {
+test('Settings JSON export strips clientId and imports both v2 and v4 backups', async () => {
   const { settings } = await modPromise;
   const exported = settings.buildExportableSettings({
     clientId: 'secret-123.apps.googleusercontent.com',
     calendarId: 'tdtu@group.calendar.google.com',
+    examCalendarId: 'tdtu-exams@group.calendar.google.com',
     titleFormat: 'code-vi',
     classReminder: '15',
     examReminder: '60',
-    subjects: { '501042': { color: 'banana', name: 'PPLT' } }
+    weeksToCollect: 16,
+    subjects: { '501042': { color: 'banana', name: 'PPLT', reminder: '30' } }
   });
-  assert.equal(exported.version, 3);
+  assert.equal(exported.version, 4);
   assert.equal('clientId' in exported.settings, false);
 
   const restored = settings.parseImportedSettings(JSON.stringify(exported), 'existing-999.apps.googleusercontent.com');
@@ -71,7 +74,10 @@ test('Settings JSON export strips clientId and imports both v2 and v3 backups', 
   assert.equal(restored.titleFormat, 'code-vi');
   assert.equal(restored.classReminder, '15');
   assert.equal(restored.examReminder, '60');
+  assert.equal(restored.weeksToCollect, 16);
+  assert.equal(restored.examCalendarId, 'tdtu-exams@group.calendar.google.com');
   assert.equal(restored.subjects['501042'].color, 'banana');
+  assert.equal(restored.subjects['501042'].reminder, '30');
 
   // Legacy v2 backup JSON auto-migrates cleanly on import
   const legacyBackup = JSON.stringify({
@@ -79,7 +85,7 @@ test('Settings JSON export strips clientId and imports both v2 and v3 backups', 
     settings: { subjectColors: { '502044': 'sage' }, subjectNames: { '502044': 'Computer Org' }, weeksToCollect: 5 }
   });
   const importedV2 = settings.parseImportedSettings(legacyBackup, 'keep-id.apps.googleusercontent.com');
-  assert.equal(importedV2.schemaVersion, 3);
+  assert.equal(importedV2.schemaVersion, 4);
   assert.deepEqual(importedV2.subjects['502044'], { color: 'sage', name: 'Computer Org' });
   assert.equal(importedV2.weeksToCollect, 5);
   assert.equal(importedV2.clientId, 'keep-id.apps.googleusercontent.com');
@@ -545,4 +551,207 @@ test('UTC Sunday-night timestamp (Monday morning Vietnam) matches same-week resc
   assert.equal(overlaps.length, 1);
   assert.equal(overlaps[0].from, 3);
   assert.equal(overlaps[0].to, 3);
+});
+
+test('v4: per-subject reminder overrides global class/exam reminders and preserves reminder on color edit', async () => {
+  const { settings, exp } = await modPromise;
+  const s = settings.sanitizeSettings({
+    classReminder: '15',
+    examReminder: '60',
+    examCalendarId: 'exams@group.calendar.google.com',
+    subjects: {
+      '501042': { color: 'tomato', name: 'PPLT', reminder: '30' },
+      '502044': { color: 'peacock', name: 'Algorithms', reminder: 'none' }
+    }
+  });
+  assert.equal(settings.resolveCalendarId('class', s), 'primary');
+  assert.equal(settings.resolveCalendarId('exam', s), 'exams@group.calendar.google.com');
+  assert.equal(settings.resolveCalendarId('exam', { calendarId: 'main-cal', examCalendarId: '' }), 'main-cal');
+
+  const classes = [
+    { name: 'PPLT', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' },
+    { name: 'Unconfigured', code: '999999', dayOfWeek: 2, periodStart: 1, periodEnd: 3, exactDate: '2026-11-10' }
+  ];
+  const gEvs = exp.buildGoogleEvents(classes, s);
+  assert.deepEqual(gEvs[0].body.reminders, { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }] });
+  assert.deepEqual(gEvs[1].body.reminders, { useDefault: false, overrides: [] });
+  assert.deepEqual(gEvs[2].body.reminders, { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] });
+
+  const ics = exp.generateICS(classes, s);
+  assert.match(ics, /TRIGGER:-PT30M/);
+  assert.match(ics, /TRIGGER:-PT15M/);
+
+  // Updating color via inline popover preserves the per-subject reminder
+  settings.setSubjectEntry(s, '501042', 'banana', 'PPLT');
+  assert.equal(s.subjects['501042'].color, 'banana');
+  assert.equal(s.subjects['501042'].reminder, '30');
+});
+
+test('v4: 20-week mergeContiguousWeeks chunks cleanly within 62-day API range limit', async () => {
+  const { sync, shared } = await modPromise;
+  const weeks = Array.from({ length: 20 }, (_, i) => {
+    const from = shared.offsetCalendarDate('2026-09-07', i * 7);
+    const to = shared.offsetCalendarDate(from, 7);
+    return { index: i, range: { from, to }, events: [{ key: 'k' + i, body: {} }] };
+  });
+  const chunks = sync.mergeContiguousWeeks(weeks);
+  assert.equal(chunks.length, 3); // 8w (56d) + 8w (56d) + 4w (28d)
+  for (const ch of chunks) {
+    const span = (Date.parse(ch.range.to + 'T00:00:00Z') - Date.parse(ch.range.from + 'T00:00:00Z')) / 864e5;
+    assert(span <= 62);
+  }
+  assert.equal(chunks.flatMap(c => c.weekIndices).length, 20);
+});
+
+test('v4: describeEventDiff & computeClassSyncPlan breakdown + itemDiffs classify field-level changes', async () => {
+  const { sync } = await modPromise;
+  const keyA = '501042|PPLT|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00';
+  const keyB = '502044|Algo|Nhóm 2|2026-11-10T09:30:00|2026-11-10T12:00:00';
+  const prep = sync.prepareClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: [
+      { key: keyA, subjectKey: '501042|PPLT|Nhóm 1', body: { summary: 'PPLT', location: 'F307', description: 'Note 2', colorId: '11', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } } },
+      { key: keyB, subjectKey: '502044|Algo|Nhóm 2', body: { summary: 'Algo', location: 'B201', colorId: '7', start: { dateTime: '2026-11-10T09:30:00' }, end: { dateTime: '2026-11-10T12:00:00' } } }
+    ]
+  });
+  const legacyIds = await Promise.all(prep.items.map(it => sync.eventId(it.key, false)));
+  const existingMap = new Map([
+    ['gcal_a', {
+      id: 'gcal_a', status: 'confirmed', summary: 'PPLT', location: 'F301', description: 'Note 1', colorId: '11',
+      start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' },
+      extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: keyA } }
+    }]
+  ]);
+  const plan = sync.computeClassSyncPlan({ items: prep.items, legacyIds, existingMap, allowDelete: true, cutoff: '' });
+  assert.equal(plan.breakdown.room, 1);
+  assert.equal(plan.breakdown.note, 1);
+  assert.equal(plan.itemDiffs[keyA].status, 'updated');
+  assert.deepEqual(plan.itemDiffs[keyA].changes, ['room', 'note']);
+  assert.equal(plan.itemDiffs[keyA].prevLocation, 'F301');
+  assert.equal(plan.itemDiffs[keyB].status, 'new');
+});
+
+test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned events across separate class/exam calendars', async () => {
+  const { bg } = await modPromise;
+  const storageData = {
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      calendarId: 'class-cal@group.calendar.google.com',
+      examCalendarId: 'exam-cal@group.calendar.google.com',
+      language: 'en'
+    }
+  };
+  const sessionData = {
+    cachedAuth: {
+      token: 'purge_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: '12345-test.apps.googleusercontent.com',
+      scopes: ['https://www.googleapis.com/auth/calendar.events']
+    }
+  };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: storageData[key] }),
+    set: async obj => Object.assign(storageData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete storageData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  const deletedCalls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'GET') {
+      if (url.includes(encodeURIComponent('class-cal@group.calendar.google.com'))) {
+        return {
+          ok: true, status: 200, headers: new Map(),
+          json: async () => ({
+            items: [
+              { id: 'personal_event_1', status: 'confirmed', summary: 'Dentist', start: { dateTime: '2026-12-10T09:00:00+07:00' } },
+              { id: 'tdtu' + '1'.repeat(40), status: 'confirmed', summary: 'PPLT', start: { dateTime: '2026-12-10T06:50:00+07:00' } }
+            ]
+          })
+        };
+      }
+      return {
+        ok: true, status: 200, headers: new Map(),
+        json: async () => ({
+          items: [
+            { id: 'personal_exam_note', status: 'confirmed', summary: 'Study with friends', start: { dateTime: '2026-12-20T08:00:00+07:00' } },
+            { id: 'gcal_exam_1', status: 'confirmed', summary: 'Thi: Algo', start: { dateTime: '2026-12-20T08:00:00+07:00' }, extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'exam' } } }
+          ]
+        })
+      };
+    }
+    if (opts.method === 'DELETE') {
+      deletedCalls.push(url);
+      return { ok: true, status: 204, headers: new Map(), json: async () => null };
+    }
+    throw new Error('Unexpected ' + opts.method);
+  };
+
+  try {
+    // Reject non-options sender for purge
+    const denied = messageListener({ type: 'sync:purge', scope: 'all', kind: 'all' }, { id: 'ext1', url: 'chrome-extension://ext1/popup.html' }, () => {});
+    assert.equal(denied, false);
+
+    const preview = await bg.scanSyncedEvents({ scope: 'all', kind: 'all' });
+    assert.equal(preview.total, 2);
+    assert.equal(preview.classes, 1);
+    assert.equal(preview.exams, 1);
+
+    const purged = await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    assert.equal(purged.deleted, 2);
+    assert.equal(deletedCalls.some(u => u.includes('personal_event_1')), false);
+    assert.equal(deletedCalls.some(u => u.includes('personal_exam_note')), false);
+    assert.equal(deletedCalls.some(u => u.includes('tdtu' + '1'.repeat(40))), true);
+    assert.equal(deletedCalls.some(u => u.includes('gcal_exam_1')), true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('v4: analytics Up Next, weekly workload summary, and exam-vs-class overlap detection', async () => {
+  const { analytics } = await modPromise;
+  const cache = {
+    classes: [
+      { name: 'Morning Class', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+      { name: 'Afternoon Class', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' },
+      { name: 'Tue Class', code: '302053', room: 'C305', dayOfWeek: 2, periodStart: 1, periodEnd: 2, exactDate: '2026-11-10' }
+    ],
+    exams: [
+      { name: 'Algorithms Midterm', code: '502044', room: 'A707', start: '2026-11-09T08:00:00', end: '2026-11-09T09:30:00' }
+    ]
+  };
+
+  // Happening now at 07:30 +07:00 -> Morning Class (06:50-09:20)
+  const nowSession = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T07:30:00+07:00'));
+  assert.equal(nowSession.state, 'now');
+  assert.equal(nowSession.name, 'Morning Class');
+  assert.equal(nowSession.minutesLeft, 110);
+
+  // Upcoming at 06:20 +07:00 -> Morning Class in 30m
+  const upSession = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T06:20:00+07:00'));
+  assert.equal(upSession.state, 'upcoming');
+  assert.equal(upSession.minutesUntil, 30);
+  assert.equal(upSession.isToday, true);
+
+  // Weekly load summary: 3 sessions, 8 periods, 2 active days, Mon busiest (6p), 1 long break (09:20 -> 12:45 = 205m)
+  const summary = analytics.computeWeekSummary(cache.classes);
+  assert.equal(summary.sessionCount, 3);
+  assert.equal(summary.totalPeriods, 8);
+  assert.equal(summary.activeDays, 2);
+  assert.equal(summary.busiestDay.dayOfWeek, 1);
+  assert.equal(summary.busiestDay.periods, 6);
+  assert.equal(summary.breakCount, 1);
+
+  // Exam 08:00-09:30 overlaps Morning Class 06:50-09:20 on 2026-11-09 from 08:00 to 09:20
+  const clashes = analytics.findExamClassOverlaps(cache.exams, cache.classes);
+  assert.equal(clashes.length, 1);
+  assert.equal(clashes[0].fromHM, '08:00');
+  assert.equal(clashes[0].toHM, '09:20');
 });

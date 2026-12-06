@@ -36,6 +36,17 @@
     "page": "options.html",
     "open_in_tab": true
   },
+  "commands": {
+    "_execute_action": {
+      "description": "Open TDTU Schedule Exporter popup"
+    },
+    "open-collection": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Open Multi-week & Exam Schedule Collector"
+    }
+  },
   "minimum_chrome_version": "105",
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'"

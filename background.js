@@ -1,13 +1,14 @@
 // background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol).
 import {
-  API_TIMEOUT_MS, CALENDAR_ID_RE, CALENDAR_LIST_SCOPE, CLIENT_ID_RE, SCOPE,
-  STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS, TOKEN_EXPIRY_BUFFER_MS
+  API_TIMEOUT_MS, CALENDAR_ID_RE, CALENDAR_LIST_SCOPE, CLIENT_ID_RE, MAX_WEEKS_TO_COLLECT,
+  SCOPE, STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS, TOKEN_EXPIRY_BUFFER_MS
 } from './lib/config.mjs';
-import { dateCutoff, ext, loadSettings, SETTINGS } from './lib/shared.mjs';
+import { dateCutoff, ext, loadSettings, resolveCalendarId, SETTINGS, vietnamDate } from './lib/shared.mjs';
 import { tr } from './lib/i18n.mjs';
 import {
   applySyncPlan, calendarRequest, formatSyncSummary, mergeContiguousWeeks,
-  planClassSync, planExamSync, prepareClassSync, prepareExamSync, validRange
+  planClassSync, planExamSync, prepareClassSync, prepareExamSync,
+  purgeOwnedEvents, scanOwnedEvents, validRange
 } from './lib/sync-engine.mjs';
 
 let activeJob = null; // { jobId, controller }
@@ -18,6 +19,21 @@ let memoryAuth = null; // fallback if storage.session is unavailable
 
 ext.runtime?.onInstalled?.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
+});
+
+ext.commands?.onCommand?.addListener(async command => {
+  if (command !== 'open-collection') return;
+  try {
+    const baseUrl = ext.runtime.getURL('collection.html');
+    const existing = await ext.tabs.query({ url: baseUrl + '*', currentWindow: true });
+    if (existing && existing.length) {
+      await ext.tabs.update(existing[0].id, { active: true });
+      return;
+    }
+    await ext.tabs.create({ url: baseUrl });
+  } catch (err) {
+    console.error('open-collection command failed:', err);
+  }
 });
 
 function isAllowedSender(sender, pages) {
@@ -32,6 +48,46 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     listWritableCalendars()
       .then(calendars => sendResponse({ calendars }))
       .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
+
+  if (message?.type === 'sync:purgePreview') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    if (activeJob || previewInFlight) {
+      sendResponse({ error: tr('sync.alreadyRunning') });
+      return false;
+    }
+    previewInFlight = true;
+    scanSyncedEvents({ scope: message.scope, kind: message.kind })
+      .then(result => {
+        previewInFlight = false;
+        sendResponse(result);
+      })
+      .catch(error => {
+        previewInFlight = false;
+        sendResponse({ error: error.message });
+      });
+    return true;
+  }
+
+  if (message?.type === 'sync:purge') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    if (activeJob || previewInFlight) {
+      sendResponse({ error: tr('sync.alreadyRunning') });
+      return false;
+    }
+    const jobId = 'purge-' + Date.now();
+    const controller = new AbortController();
+    activeJob = { jobId, controller };
+    executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, signal: controller.signal })
+      .then(result => {
+        if (activeJob?.jobId === jobId) activeJob = null;
+        sendResponse(result);
+      })
+      .catch(error => {
+        if (activeJob?.jobId === jobId) activeJob = null;
+        sendResponse({ error: error.message });
+      });
     return true;
   }
 
@@ -54,9 +110,9 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     }
     previewInFlight = true;
     previewSync(message)
-      .then(counts => {
+      .then(result => {
         previewInFlight = false;
-        sendResponse({ counts });
+        sendResponse(result);
       })
       .catch(error => {
         previewInFlight = false;
@@ -224,6 +280,9 @@ async function withAuthRetry(work, { requiredScopes = [SCOPE], silent = false } 
 function validateCalendarSettings() {
   if (!CLIENT_ID_RE.test(SETTINGS.clientId || '')) throw new Error(tr('sync.errClientId'));
   if (!CALENDAR_ID_RE.test(SETTINGS.calendarId || 'primary')) throw new Error(tr('sync.errCalendarId'));
+  if (SETTINGS.examCalendarId && !CALENDAR_ID_RE.test(SETTINGS.examCalendarId)) {
+    throw new Error(tr('sync.errCalendarId'));
+  }
 }
 
 export async function listWritableCalendars() {
@@ -264,7 +323,7 @@ export async function listWritableCalendars() {
 function preparePayloadUnits(payload, cutoff) {
   if (!payload || typeof payload !== 'object') throw new Error(tr('sync.errData'));
   if (payload.kind === 'classes') {
-    if (!Array.isArray(payload.weeks) || !payload.weeks.length || payload.weeks.length > 8) {
+    if (!Array.isArray(payload.weeks) || !payload.weeks.length || payload.weeks.length > MAX_WEEKS_TO_COLLECT) {
       throw new Error(tr('sync.errData'));
     }
     // Validate each week's range & events array before mergeContiguousWeeks sorts them.
@@ -274,10 +333,12 @@ function preparePayloadUnits(payload, cutoff) {
       }
     }
     const chunks = mergeContiguousWeeks(payload.weeks);
+    const calId = resolveCalendarId('class', SETTINGS);
     return {
       mode: 'classes',
       units: chunks.map(chunk => ({
         kind: 'class',
+        calendarId: calId,
         indices: chunk.weekIndices,
         rawEvents: chunk.events,
         rawRange: chunk.range,
@@ -289,7 +350,14 @@ function preparePayloadUnits(payload, cutoff) {
     const prepared = prepareClassSync({ rawEvents: payload.events, rawRange: payload.range, cutoff });
     return {
       mode: 'classWeek',
-      units: [{ kind: 'class', indices: [0], rawEvents: payload.events, rawRange: payload.range, prepared }]
+      units: [{
+        kind: 'class',
+        calendarId: resolveCalendarId('class', SETTINGS),
+        indices: [0],
+        rawEvents: payload.events,
+        rawRange: payload.range,
+        prepared
+      }]
     };
   }
   if (payload.kind === 'exams') {
@@ -300,10 +368,12 @@ function preparePayloadUnits(payload, cutoff) {
       events: payload.events
     }];
     if (!tabs.length || tabs.length > 6) throw new Error(tr('sync.errData'));
+    const calId = resolveCalendarId('exam', SETTINGS);
     return {
       mode: 'exams',
       units: tabs.map((tab, pos) => ({
         kind: 'exam',
+        calendarId: calId,
         indices: [tab?.index ?? pos],
         termId: tab?.termId,
         examKind: tab?.examKind,
@@ -315,31 +385,110 @@ function preparePayloadUnits(payload, cutoff) {
   throw new Error(tr('sync.errData'));
 }
 
+function emptyDiffBreakdown() {
+  return { time: 0, room: 0, title: 0, note: 0, color: 0, reminder: 0, metadata: 0 };
+}
+
 export async function previewSync(payload) {
   await loadSettings();
   validateCalendarSettings();
   const cutoff = dateCutoff(SETTINGS);
   const { units } = preparePayloadUnits(payload, cutoff);
 
-  const empty = { created: 0, updated: 0, unchanged: 0, deleted: 0 };
+  const empty = {
+    counts: { created: 0, updated: 0, unchanged: 0, deleted: 0 },
+    breakdown: emptyDiffBreakdown(),
+    itemDiffs: {}
+  };
   if (units.every(u => u.prepared.skipAll)) return empty;
 
   return withAuthRetry(async token => {
-    // Fresh accumulator per auth attempt so a mid-batch 401 retry never double-counts prior chunks.
-    const totals = { created: 0, updated: 0, unchanged: 0, deleted: 0 };
-    const apiCall = (method, path, body, signal) =>
-      calendarRequest(fetch, SETTINGS.calendarId, token, method, path, body, signal);
+    // Fresh accumulators per auth attempt so a mid-batch 401 retry never double-counts prior chunks.
+    const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0 };
+    const breakdown = emptyDiffBreakdown();
+    const itemDiffs = {};
     for (const unit of units) {
+      const apiCall = (method, path, body, signal) =>
+        calendarRequest(fetch, unit.calendarId, token, method, path, body, signal);
       const plan = unit.kind === 'exam'
         ? await planExamSync({ rawEvents: unit.rawEvents, cutoff, termId: unit.termId, examKind: unit.examKind, apiCall, prepared: unit.prepared })
         : await planClassSync({ rawEvents: unit.rawEvents, rawRange: unit.rawRange, cutoff, apiCall, prepared: unit.prepared });
-      totals.created += plan.counts.created;
-      totals.updated += plan.counts.updated;
-      totals.unchanged += plan.counts.unchanged;
-      totals.deleted += plan.counts.deleted;
+      counts.created += plan.counts.created;
+      counts.updated += plan.counts.updated;
+      counts.unchanged += plan.counts.unchanged;
+      counts.deleted += plan.counts.deleted;
+      if (plan.breakdown) {
+        for (const k of Object.keys(breakdown)) breakdown[k] += plan.breakdown[k] || 0;
+      }
+      if (plan.itemDiffs) Object.assign(itemDiffs, plan.itemDiffs);
     }
-    return totals;
+    return { counts, breakdown, itemDiffs };
   }, { silent: true });
+}
+
+function resolvePurgeTargets(kindFilter) {
+  const safeKind = kindFilter === 'class' || kindFilter === 'exam' ? kindFilter : 'all';
+  const classCal = resolveCalendarId('class', SETTINGS);
+  const examCal = resolveCalendarId('exam', SETTINGS);
+  if (safeKind === 'class') return [{ calendarId: classCal, kindFilter: 'class' }];
+  if (safeKind === 'exam') return [{ calendarId: examCal, kindFilter: 'exam' }];
+  if (classCal === examCal) return [{ calendarId: classCal, kindFilter: 'all' }];
+  return [
+    { calendarId: classCal, kindFilter: 'class' },
+    { calendarId: examCal, kindFilter: 'exam' }
+  ];
+}
+
+export async function scanSyncedEvents({ scope = 'upcoming', kind = 'all', signal = undefined } = {}) {
+  await loadSettings();
+  validateCalendarSettings();
+  const cutoff = scope === 'all' ? '' : vietnamDate();
+  const targets = resolvePurgeTargets(kind);
+
+  return withAuthRetry(async token => {
+    let classes = 0;
+    let exams = 0;
+    const perCalendar = [];
+    for (const target of targets) {
+      const apiCall = (method, path, body, sig) =>
+        calendarRequest(fetch, target.calendarId, token, method, path, body, sig || signal);
+      const events = await scanOwnedEvents(apiCall, { kindFilter: target.kindFilter, cutoff, signal });
+      for (const ev of events) {
+        if (ev.kind === 'exam') exams++;
+        else classes++;
+      }
+      perCalendar.push({ calendarId: target.calendarId, eventIds: events.map(e => e.id) });
+    }
+    return { total: classes + exams, classes, exams, perCalendar };
+  }, { silent: true });
+}
+
+export async function executePurgeSyncedEvents({ scope = 'upcoming', kind = 'all', signal = undefined } = {}) {
+  await loadSettings();
+  validateCalendarSettings();
+  const cutoff = scope === 'all' ? '' : vietnamDate();
+  const targets = resolvePurgeTargets(kind);
+
+  let deleted = 0;
+  await withAuthRetry(async token => {
+    deleted = 0;
+    for (const target of targets) {
+      const apiCall = (method, path, body, sig) =>
+        calendarRequest(fetch, target.calendarId, token, method, path, body, sig || signal);
+      const events = await scanOwnedEvents(apiCall, { kindFilter: target.kindFilter, cutoff, signal });
+      if (!events.length) continue;
+      const res = await purgeOwnedEvents(apiCall, events.map(e => e.id), { signal });
+      deleted += res.deleted;
+    }
+  }, { silent: true });
+
+  try {
+    await ext.storage?.local?.remove?.(['syncStatus', 'syncJob']);
+  } catch {}
+  if (ext.action && typeof ext.action.setBadgeText === 'function') {
+    ext.action.setBadgeText({ text: '' });
+  }
+  return { deleted };
 }
 
 export async function runSyncJob(jobId, payload, signal = undefined) {
@@ -363,12 +512,11 @@ export async function runSyncJob(jobId, payload, signal = undefined) {
     }
 
     await withAuthRetry(async token => {
-      const apiCall = (method, path, body, sig) =>
-        calendarRequest(fetch, SETTINGS.calendarId, token, method, path, body, sig || signal);
-
       // Resume from nextUnitIndex on 401 retry so already-completed chunks are never re-run or double-counted.
       for (; nextUnitIndex < units.length; nextUnitIndex++) {
         const unit = units[nextUnitIndex];
+        const apiCall = (method, path, body, sig) =>
+          calendarRequest(fetch, unit.calendarId, token, method, path, body, sig || signal);
         if (signal?.aborted) {
           const abortErr = new Error(tr('sync.cancelled'));
           abortErr.name = 'AbortError';

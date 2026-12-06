@@ -97,15 +97,15 @@
     <div class="section-heading"><h2><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.filtersTitle">Schedule filters</span></h2><span id="filterCount" class="settings-count"></span></div>
     <p class="hint"><span data-i18n="settings.filtersHint">Choose which classes appear in the popup, downloads, and Google Calendar.</span></p>
     <label class="filter-toggle" for="ignoreAbsent"><span><strong><span data-i18n="settings.hideAbsent">Hide cancelled classes</span></strong><small><span data-i18n="settings.hideAbsentHint">Skip sessions marked “GV báo vắng” (lecturer absent).</span></small></span><input type="checkbox" id="ignoreAbsent" role="switch"></label>
-    <label class="filter-toggle"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+    <label class="filter-toggle"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
     <div class="filter-setting" id="weeksSetting">
       <div class="filter-setting-copy">
         <label for="weeksToCollect" data-i18n="settings.weeksLabel">Weeks to collect</label>
-        <small id="weeksHint" data-i18n="settings.weeksHint">Choose between 1 and 8 consecutive weeks.</small>
+        <small id="weeksHint" data-i18n="settings.weeksHint">Choose between 1 and 20 consecutive weeks (whole semester supported).</small>
       </div>
       <div class="stepper">
         <button type="button" id="weeksDec" class="stepper-btn" aria-label="Decrease weeks" data-i18n-aria-label="settings.weeksDec" title="Decrease weeks" data-i18n-title="settings.weeksDec"><span data-icon="minus" aria-hidden="true"></span></button>
-        <input type="number" id="weeksToCollect" min="1" max="8" step="1" inputmode="numeric" aria-describedby="weeksHint" required>
+        <input type="number" id="weeksToCollect" min="1" max="20" step="1" inputmode="numeric" aria-describedby="weeksHint" required>
         <button type="button" id="weeksInc" class="stepper-btn" aria-label="Increase weeks" data-i18n-aria-label="settings.weeksInc" title="Increase weeks" data-i18n-title="settings.weeksInc"><span data-icon="plus" aria-hidden="true"></span></button>
       </div>
     </div>
@@ -152,6 +152,14 @@
     <div id="calendarPickerRow" class="calendar-picker-row" hidden>
       <select id="calendarPicker" aria-label="Choose a calendar…" data-i18n-aria-label="settings.pickCalendar"></select>
     </div>
+    <label for="examCalendarId"><span data-i18n="settings.examCalendarLabel">Exam Calendar ID (optional — leave blank to use the same calendar)</span></label>
+    <div class="copy-row">
+      <input type="text" class="full" id="examCalendarId" placeholder="Same as class calendar" data-i18n-placeholder="settings.examCalendarPlaceholder" spellcheck="false">
+      <button type="button" class="btn" id="browseExamCalendars" data-i18n="settings.browseCalendars">Browse calendars</button>
+    </div>
+    <div id="examCalendarPickerRow" class="calendar-picker-row" hidden>
+      <select id="examCalendarPicker" aria-label="Choose a calendar…" data-i18n-aria-label="settings.pickCalendar"></select>
+    </div>
     <label for="redirect"><span data-i18n="settings.redirectLabel">Redirect URI — paste into Google Cloud → Credentials → Authorized redirect URIs</span></label>
     <div class="copy-row">
       <input type="text" class="full" id="redirect" readonly>
@@ -165,6 +173,27 @@
       <li><span data-i18n="settings.setupStep4a">Credentials → Create → OAuth client ID → select</span> <b>Web application</b> <span data-i18n="settings.setupStep4b">→ paste the Redirect URI above.</span></li>
       <li><span data-i18n="settings.setupStep5">Copy your Client ID and paste it into the field above.</span></li>
     </ol></details>
+
+    <div id="purgePanel" class="purge-panel">
+      <h3 data-i18n="settings.purgeTitle">Manage synced events</h3>
+      <p class="hint" data-i18n="settings.purgeHint">Scan and remove only events created by TDTU Schedule Exporter. Personal events and manual ICS imports are never touched.</p>
+      <div class="purge-controls">
+        <select id="purgeScope" aria-label="Manage synced events" data-i18n-aria-label="settings.purgeTitle">
+          <option value="upcoming" data-i18n="settings.purgeScopeUpcoming">Today and later</option>
+          <option value="all" data-i18n="settings.purgeScopeAll">All time</option>
+        </select>
+        <select id="purgeKind" aria-label="Manage synced events" data-i18n-aria-label="settings.purgeTitle">
+          <option value="all" data-i18n="settings.purgeKindAll">Classes &amp; exams</option>
+          <option value="class" data-i18n="settings.purgeKindClass">Classes only</option>
+          <option value="exam" data-i18n="settings.purgeKindExam">Exams only</option>
+        </select>
+      </div>
+      <div class="purge-actions">
+        <button type="button" class="btn" id="scanPurgeBtn" data-i18n="settings.purgeScanBtn">Scan synced events</button>
+        <button type="button" class="btn btn-danger" id="executePurgeBtn" hidden></button>
+      </div>
+      <p id="purgeStatus" class="purge-status" role="status" aria-live="polite" hidden></p>
+    </div>
   </section>
 
   <section id="backup-section">

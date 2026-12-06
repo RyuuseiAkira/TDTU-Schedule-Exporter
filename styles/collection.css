@@ -105,6 +105,17 @@
 .review-step.is-done .review-step-index{background:#18453e;border-color:#459987;color:#a8e9d3}
 .review-step.is-error{color:#f7bad5}
 .review-step.is-error .review-step-index{background:#3e2131;border-color:#8e4c6d;color:#f7bad5}
+.collect-progress-wrap{display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid #22464f;border-radius:10px;background:#0f282f}
+.collect-progress-wrap[hidden]{display:none}
+.collect-progress-track{flex:1;height:8px;border-radius:999px;background:#163942;overflow:hidden}
+.collect-progress-fill{display:block;height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#39c5bb,#7fe9e0);transition:width 180ms var(--ease)}
+.collect-progress-label{flex:none;font-size:12px;font-weight:600;color:#b8ebe5;font-variant-numeric:tabular-nums}
+
+.week-summary-strip{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;border:1px solid #224a53;border-radius:11px;background:#0f2930}
+.week-summary-strip[hidden]{display:none}
+.week-summary-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;background:#14363e;border:1px solid #26545f;color:#d6f7f2;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.week-summary-chip.muted{background:#112d34;border-color:#224851;color:#9fc9c4;font-weight:500}
+.exam-clash-banner:not([hidden]){display:flex}
 .review-skeleton-list{border:1px solid #21454d;border-radius:12px;background:#0f282f;overflow:hidden}
 .review-skeleton-row{display:grid;grid-template-columns:7.5rem minmax(0,1fr) 96px;gap:16px;align-items:center;padding:18px 20px;border-bottom:1px solid #1b3c44}
 .review-skeleton-row:last-child{border-bottom:0}
@@ -171,8 +182,11 @@ button.week-day[aria-pressed=true]{background:#224a53;border-color:#ef9cc8;box-s
 .class-meta .badge.group{padding:3px 9px;border-radius:6px;background:#133138;border:1px solid #244b54;color:#a8d4cf}
 .class-meta .badge.note{padding:3px 9px;border-radius:6px;background:#2c271b;border:1px solid #5e5030;color:#edd090}
 
-.agenda-status-col{display:flex;align-items:center;justify-content:flex-end;flex:none}
+.agenda-status-col{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;flex:none}
 .badge.conflict{padding:4px 10px;border-radius:999px;background:#3a2030;border:1px solid #7d4463;color:#f7bad5;font-size:12px;font-weight:600;white-space:nowrap}
+.badge.diff-new{padding:4px 10px;border-radius:999px;background:#143a34;border:1px solid #358374;color:#a5f3dd;font-size:12px;font-weight:600;white-space:nowrap}
+.badge.diff-updated{padding:4px 10px;border-radius:999px;background:#322a19;border:1px solid #7b6431;color:#f7dc9b;font-size:12px;font-weight:600;white-space:nowrap}
+.badge.exam-clash{padding:4px 10px;border-radius:999px;background:#442034;border:1px solid #9e4b77;color:#ffc7df;font-size:12px;font-weight:600;white-space:nowrap}
 
 .review-empty{display:flex;align-items:center;gap:12px;padding:24px 20px;color:#a8d2cd;background:#102a31;border:1px dashed #2d5861;border-radius:12px;font-size:14px;line-height:1.5}
 .review-empty .ui-icon{width:20px;height:20px;color:#71d9cf;flex:none}

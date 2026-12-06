@@ -8,14 +8,17 @@ import {
 import { applyLanguage, classCount, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, uiIcon } from './lib/icons.mjs';
 import {
-  buildGoogleEvents, buildGoogleExamEvents, downloadFile, generateCSV, generateICS
+  buildGoogleEvents, buildGoogleExamEvents, downloadFile, generateCSV, generateICS, toCalendarItem
 } from './lib/export.mjs';
 import {
   getDateFormatters, groupClassesByDate, renderScheduleConflicts,
-  renderScheduleDays, wireExportDialog
+  renderScheduleDays, scheduleDayNames, wireExportDialog
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
+import {
+  computeWeekSummary, findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
+} from './lib/analytics.mjs';
 
 const $ = id => document.getElementById(id);
 hydrateIcons();
@@ -65,12 +68,59 @@ function formatAge(ts) {
 
 // ─── Agenda & Exam Card Renderers ─────────────────────────────────────────────
 let colorPopover = null;
+let previewDiffMap = Object.create(null);
+let examClassClashByClass = new Map();
+let examClassClashByExam = new Map();
+
+function buildDiffBadges(diff, currentRoom) {
+  if (!diff) return [];
+  if (diff.status === 'new') {
+    return [h('span', { class: 'badge diff-new', text: tr('collection.diffNew') })];
+  }
+  if (diff.status !== 'updated' || !Array.isArray(diff.changes)) return [];
+  const badges = [];
+  for (const ch of diff.changes) {
+    let text = '';
+    if (ch === 'room') {
+      text = diff.prevLocation && currentRoom
+        ? tr('collection.diffRoom', { from: diff.prevLocation, to: currentRoom })
+        : tr('collection.diffRoomSet');
+    } else if (ch === 'time') text = tr('collection.diffTime');
+    else if (ch === 'note') text = tr('collection.diffNote');
+    else if (ch === 'color') text = tr('collection.diffColor');
+    else if (ch === 'title') text = tr('collection.diffTitle');
+    else if (ch === 'reminder') text = tr('collection.diffReminder');
+    if (text) badges.push(h('span', { class: 'badge diff-updated', text }));
+  }
+  return badges;
+}
+
+function formatBreakdownDetails(breakdown) {
+  if (!breakdown || typeof breakdown !== 'object') return '';
+  const map = [
+    ['room', 'collection.diffDetailRoom'],
+    ['time', 'collection.diffDetailTime'],
+    ['note', 'collection.diffDetailNote'],
+    ['color', 'collection.diffDetailColor'],
+    ['title', 'collection.diffDetailTitle'],
+    ['reminder', 'collection.diffDetailReminder']
+  ];
+  const parts = [];
+  for (const [key, trKey] of map) {
+    if (breakdown[key] > 0) parts.push(tr(trKey, { count: breakdown[key] }));
+  }
+  return parts.join(', ');
+}
 
 function renderAgendaClassCard(cls, conflict) {
   const pt = PERIOD_TIMES[cls.periodStart] || { s: '?', e: '?' };
   const pte = PERIOD_TIMES[cls.periodEnd] || pt;
+  const examClash = examClassClashByClass.get(cls) || null;
+  const itemKey = toCalendarItem(cls, 'class', SETTINGS).key;
+  const diff = previewDiffMap[itemKey] || null;
+
   const card = document.createElement('div');
-  card.className = 'class-card agenda-class' + (conflict ? ' is-conflict' : '');
+  card.className = 'class-card agenda-class' + (conflict || examClash ? ' is-conflict' : '');
   card.style.setProperty('--subject-color', colorForClass(cls, SETTINGS).hex);
 
   const timeCol = h('div', { class: 'agenda-time-col' }, [
@@ -105,10 +155,20 @@ function renderAgendaClassCard(cls, conflict) {
 
   const mainCol = h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]);
   card.append(timeCol, mainCol);
+
+  const statusBadges = [];
   if (conflict) {
-    card.append(h('div', { class: 'agenda-status-col' }, [
-      h('span', { class: 'badge conflict' }, [uiIcon('conflict'), document.createTextNode(tr('popup.conflictBadge'))])
-    ]));
+    statusBadges.push(h('span', { class: 'badge conflict' }, [uiIcon('conflict'), document.createTextNode(tr('popup.conflictBadge'))]));
+  }
+  if (examClash) {
+    statusBadges.push(h('span', {
+      class: 'badge exam-clash',
+      text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
+    }));
+  }
+  statusBadges.push(...buildDiffBadges(diff, cls.room));
+  if (statusBadges.length) {
+    card.append(h('div', { class: 'agenda-status-col' }, statusBadges));
   }
   return card;
 }
@@ -213,8 +273,11 @@ function examTabPreview(examData) {
       }
       const fmt = getDateFormatters().examDate;
       const list = h('div', { class: 'agenda-list' }, eligible.map(exam => {
+        const clash = examClassClashByExam.get(exam) || null;
+        const itemKey = toCalendarItem(exam, 'exam', SETTINGS).key;
+        const diff = previewDiffMap[itemKey] || null;
         const card = document.createElement('div');
-        card.className = 'class-card agenda-class';
+        card.className = 'class-card agenda-class' + (clash ? ' is-conflict' : '');
         card.style.setProperty('--subject-color', colorForClass(exam, SETTINGS).hex);
         const startDate = fmt.format(new Date(exam.start + 'Z'));
         const sameDay = exam.start.slice(0, 10) === exam.end.slice(0, 10);
@@ -236,6 +299,17 @@ function examTabPreview(examData) {
         if (exam.room) meta.appendChild(h('span', { class: 'badge room' }, [uiIcon('pin'), document.createTextNode(exam.room)]));
         if (exam.group) meta.appendChild(h('span', { class: 'badge group', text: exam.group }));
         card.append(timeCol, h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]));
+        const statusBadges = [];
+        if (clash) {
+          statusBadges.push(h('span', {
+            class: 'badge exam-clash',
+            text: tr('popup.examClassConflict', { name: clash.cls.name, from: clash.fromHM, to: clash.toHM })
+          }));
+        }
+        statusBadges.push(...buildDiffBadges(diff, exam.room));
+        if (statusBadges.length) {
+          card.append(h('div', { class: 'agenda-status-col' }, statusBadges));
+        }
         return card;
       }));
       cards.replaceChildren(list);
@@ -289,16 +363,95 @@ async function startWorkspace() {
   const exportCSVBtn = $('exportCSV');
   const modeClassesBtn = $('modeClassesBtn');
   const modeExamsBtn = $('modeExamsBtn');
+  const weekSummaryStrip = $('weekSummaryStrip');
+  const examClassClashBanner = $('examClassClashBanner');
+  const collectProgressWrap = $('collectProgressWrap');
+  const collectProgressBar = $('collectProgressBar');
+  const collectProgressFill = $('collectProgressFill');
+  const collectProgressLabel = $('collectProgressLabel');
 
   const reviewTab = await ext.tabs.getCurrent().catch(() => null);
+  let cachedSchedule = await loadCachedSchedule();
   let mode = new URLSearchParams(location.search).get('mode') === 'exams' ? 'exams' : 'classes';
   let weeks = [];
   let previews = [];
   let examTabs = [];
   let examPreviews = [];
   let activeIndex = 0;
+  let collectProgress = { current: 0, total: 0 };
   const syncedClassPayloads = new Map();
   const syncedExamPayloads = new Map();
+
+  function setCollectProgress(current, total) {
+    collectProgress = { current, total };
+    if (!total || total <= 0) {
+      collectProgressWrap.hidden = true;
+      return;
+    }
+    const pct = Math.min(100, Math.max(0, Math.round((current / total) * 100)));
+    collectProgressWrap.hidden = false;
+    collectProgressBar.setAttribute('aria-valuenow', String(pct));
+    collectProgressFill.style.width = pct + '%';
+    collectProgressLabel.textContent = `${current}/${total}`;
+  }
+
+  function recomputeCrossOverlaps() {
+    const classList = weeks.length ? weeks.flatMap(w => w.classes) : (cachedSchedule.classes || []);
+    const examList = examTabs.length ? examTabs.flatMap(t => t.exams) : (cachedSchedule.exams || []);
+    const overlaps = findExamClassOverlaps(examList, classList);
+    examClassClashByClass = new Map();
+    examClassClashByExam = new Map();
+    for (const ov of overlaps) {
+      if (!examClassClashByClass.has(ov.cls)) examClassClashByClass.set(ov.cls, ov);
+      if (!examClassClashByExam.has(ov.exam)) examClassClashByExam.set(ov.exam, ov);
+    }
+    if (!overlaps.length) {
+      examClassClashBanner.hidden = true;
+      examClassClashBanner.replaceChildren();
+      return;
+    }
+    const key = overlaps.length === 1 ? 'collection.examClassClashBanner' : 'collection.examClassClashBannerPlural';
+    examClassClashBanner.replaceChildren(
+      h('strong', { text: tr(key, { count: overlaps.length }) }),
+      h('div', { class: 'conflict-ranges' }, overlaps.slice(0, 4).map(ov =>
+        h('span', { text: `${ov.dateIso} ${ov.fromHM}–${ov.toHM}: ${ov.exam.name} ↔ ${ov.cls.name}` })
+      ))
+    );
+    examClassClashBanner.hidden = false;
+  }
+
+  function renderWeekSummary(currentItem) {
+    if (mode !== 'classes' || !currentItem || collecting) {
+      weekSummaryStrip.hidden = true;
+      return;
+    }
+    const summary = computeWeekSummary(currentItem.eligibleClasses());
+    if (!summary.sessionCount) {
+      weekSummaryStrip.hidden = true;
+      return;
+    }
+    const chips = [
+      h('span', { class: 'week-summary-chip', text: tr('collection.summaryHours', { hours: summary.totalHours, periods: summary.totalPeriods }) }),
+      h('span', { class: 'week-summary-chip', text: tr('collection.summaryDays', { days: summary.activeDays }) })
+    ];
+    if (summary.busiestDay) {
+      const dayName = scheduleDayNames()[summary.busiestDay.dayOfWeek] || summary.busiestDay.dateIso;
+      chips.push(h('span', {
+        class: 'week-summary-chip muted',
+        text: tr('collection.summaryBusiest', { day: dayName, periods: summary.busiestDay.periods })
+      }));
+    }
+    if (summary.breakCount > 0) {
+      chips.push(h('span', {
+        class: 'week-summary-chip muted',
+        text: summary.breakCount === 1
+          ? tr('collection.summaryOneBreak')
+          : tr('collection.summaryBreaks', { count: summary.breakCount })
+      }));
+    }
+    weekSummaryStrip.replaceChildren(...chips);
+    weekSummaryStrip.hidden = false;
+  }
   let collecting = true;
   let syncing = false;
   let previewing = false;
@@ -353,6 +506,7 @@ async function startWorkspace() {
 
   function refreshCurrentPreviews(wasSynced) {
     const cutoff = dateCutoff(SETTINGS);
+    recomputeCrossOverlaps();
     if (mode === 'exams') {
       examPreviews.forEach(p => p.refresh(cutoff));
       const stillSynced = examTabs.length > 0 && examTabs.every((_, i) => isExamTabSynced(i, cutoff));
@@ -479,7 +633,10 @@ async function startWorkspace() {
 
     progressStage.hidden = !collecting && !hasCollectError && activeList.length > 0;
     skeletonList.hidden = !collecting || hasCollectError;
+    if (!collecting || hasCollectError) collectProgressWrap.hidden = true;
     agendaEl.hidden = activeList.length === 0;
+    renderWeekSummary(currentItem);
+    if (collecting || !activeList.length) examClassClashBanner.hidden = true;
     weekInfoEl.hidden = !currentItem;
     cutoffEl.hidden = !cutoff || !activeList.length;
     cutoffEl.textContent = tr('common.fromDate', { date: cutoff });
@@ -577,6 +734,8 @@ async function startWorkspace() {
         } else if (job.state === 'done') {
           activeJobId = null;
           syncing = false;
+          previewDiffMap = Object.create(null);
+          refreshCurrentPreviews(false);
           persistSession();
           const detail = typeof job.summary === 'string' ? job.summary.replace(/^[^✓]*✓\s*/, '') : '';
           const baseMsg = tr(job.kind === 'exams' ? 'exam.synced' : 'collection.allSynced');
@@ -617,6 +776,8 @@ async function startWorkspace() {
     hasCollectError = false;
     currentStep = 0;
     activeIndex = 0;
+    previewDiffMap = Object.create(null);
+    setCollectProgress(0, 0);
     agendaEl.replaceChildren();
     retryBtn.hidden = true;
     if (mode === 'exams') {
@@ -635,6 +796,7 @@ async function startWorkspace() {
         examTabs = await collectAllExamTabs({
           onProgress: (index, total) => {
             currentStep = 1;
+            setCollectProgress(index, total);
             setStatus('loading', tr('collection.readingExams', { index, total }));
             render();
           },
@@ -644,6 +806,9 @@ async function startWorkspace() {
           createdTabIds
         });
         currentStep = 2;
+        await saveCachedSchedule({ exams: examTabs.flatMap(t => t.exams) });
+        cachedSchedule = await loadCachedSchedule();
+        recomputeCrossOverlaps();
         examPreviews = examTabs.map(examTabPreview);
         const counts = examPreviews.map(p => p.refresh(dateCutoff(SETTINGS)));
         activeIndex = Math.max(0, counts.findIndex(c => c > 0));
@@ -656,6 +821,7 @@ async function startWorkspace() {
           count,
           onProgress: index => {
             currentStep = 1;
+            setCollectProgress(index, count);
             setStatus('loading', tr('collection.readingWeek', { index, total: count }));
             render();
           },
@@ -665,6 +831,9 @@ async function startWorkspace() {
           createdTabIds
         });
         currentStep = 2;
+        await saveCachedSchedule({ classes: weeks.flatMap(w => w.classes) });
+        cachedSchedule = await loadCachedSchedule();
+        recomputeCrossOverlaps();
         previews = weeks.map(collectionWeekPreview);
         const counts = previews.map(p => p.refresh(dateCutoff(SETTINGS)));
         activeIndex = Math.max(0, counts.findIndex(c => c > 0));
@@ -784,10 +953,16 @@ async function startWorkspace() {
       const res = await ext.runtime.sendMessage({ type: 'sync:preview', ...messageBase });
       if (res?.error) throw new Error(res.error);
       const c = res?.counts || { created: 0, updated: 0, unchanged: 0, deleted: 0 };
+      previewDiffMap = res?.itemDiffs && typeof res.itemDiffs === 'object' ? res.itemDiffs : Object.create(null);
+      refreshCurrentPreviews(false);
       const totalChanges = c.created + c.updated + c.deleted;
-      setStatus('success', totalChanges
-        ? tr('collection.previewSummary', c)
-        : tr('collection.previewUpToDate', c));
+      if (!totalChanges) {
+        setStatus('success', tr('collection.previewUpToDate', c));
+      } else {
+        const summary = tr('collection.previewSummary', c);
+        const details = formatBreakdownDetails(res?.breakdown);
+        setStatus('success', details ? tr('collection.previewBreakdown', { summary, details }) : summary);
+      }
     } catch (error) {
       setStatus('error', tr('common.errorPrefix', { msg: error.message }));
     } finally {
@@ -848,6 +1023,7 @@ async function startWorkspace() {
     for (const [k, v] of (snap.syncedClassPayloads || [])) syncedClassPayloads.set(k, v);
     for (const [k, v] of (snap.syncedExamPayloads || [])) syncedExamPayloads.set(k, v);
     const cutoff = dateCutoff(SETTINGS);
+    recomputeCrossOverlaps();
     previews = weeks.map(collectionWeekPreview);
     previews.forEach(p => p.refresh(cutoff));
     examPreviews = examTabs.map(examTabPreview);

@@ -20,7 +20,29 @@
   </button>
 </header>
 <main class="content">
+  <section id="upNextCard" class="up-next-card" aria-live="polite" hidden>
+    <div class="up-next-top">
+      <span class="up-next-label-wrap">
+        <span id="upNextDot" class="up-next-dot" aria-hidden="true"></span>
+        <span id="upNextLabel" class="up-next-label"></span>
+      </span>
+      <span id="upNextBadge" class="up-next-badge"></span>
+    </div>
+    <strong id="upNextName" class="up-next-name"></strong>
+    <div class="up-next-meta">
+      <span id="upNextTime" class="up-next-time"></span>
+      <span id="upNextRoom" class="up-next-room" hidden></span>
+    </div>
+  </section>
+
   <div class="timetable-panel">
+    <div class="popup-mode-bar">
+      <div class="popup-mode-switch" id="popupModeSwitch" role="group" aria-label="Collection mode" data-i18n-aria-label="popup.modeGroupLabel">
+        <button type="button" id="modeAutoBtn" class="popup-mode-btn" aria-pressed="true" data-i18n="popup.modeAuto">Auto</button>
+        <button type="button" id="modeManualBtn" class="popup-mode-btn" aria-pressed="false" data-i18n="popup.modeManual">Manual</button>
+      </div>
+      <span id="autoWeeksBadge" class="popup-mode-meta"></span>
+    </div>
     <section class="workflow" aria-labelledby="workflowTitle">
       <span class="visually-hidden" id="workflowStep"></span>
       <h2 id="workflowTitle"></h2>
