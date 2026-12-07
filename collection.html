@@ -78,6 +78,8 @@
         <button type="button" id="recollectBtn" class="btn btn-secondary btn-icon-only" data-i18n-aria-label="collection.recollect" aria-label="Re-collect" data-i18n-title="collection.recollect" title="Re-collect"><span data-icon="refresh" aria-hidden="true"></span></button>
       </div>
 
+      <button type="button" id="autoColorBtn" class="btn btn-secondary" hidden><span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="collection.autoColorBtn">Auto-assign colors</span></button>
+
       <nav id="weeksNav" class="review-weeks-nav" data-i18n-aria-label="collection.collectedWeeks" aria-label="Collected weeks" hidden>
         <div class="review-weeks-header">
           <span id="weeksNavTitle" data-i18n="collection.collectedWeeks">Collected weeks</span>
@@ -87,6 +89,7 @@
       </nav>
 
       <p id="cutoffLabel" class="review-cutoff" hidden></p>
+      <p id="lastSyncedLabel" class="review-last-synced" hidden></p>
     </aside>
 
     <section class="review-stage" aria-labelledby="review-title">
@@ -95,9 +98,15 @@
           <h2 id="review-title" data-i18n="collection.upcomingWeeks">Upcoming weeks</h2>
           <p id="weekInfo" class="review-week-info" hidden></p>
         </div>
-        <div id="navControls" class="review-nav-controls" hidden>
-          <button type="button" id="prevWeekBtn" class="review-arrow previous" data-i18n-aria-label="collection.prevWeek" aria-label="Previous week" aria-controls="review-agenda" hidden><span data-icon="chevronLeft" aria-hidden="true"></span></button>
-          <button type="button" id="nextWeekBtn" class="review-arrow next" data-i18n-aria-label="collection.nextWeek" aria-label="Next week" aria-controls="review-agenda" hidden><span data-icon="chevronRight" aria-hidden="true"></span></button>
+        <div class="review-heading-actions">
+          <div id="viewSwitch" class="view-switch" role="group" data-i18n-aria-label="collection.viewLabel" aria-label="View mode" hidden>
+            <button type="button" id="viewAgendaBtn" class="view-tab" aria-pressed="true"><span data-icon="list" aria-hidden="true"></span><span data-i18n="collection.viewAgenda">Agenda</span></button>
+            <button type="button" id="viewGridBtn" class="view-tab" aria-pressed="false"><span data-icon="grid" aria-hidden="true"></span><span data-i18n="collection.viewGrid">Grid</span></button>
+          </div>
+          <div id="navControls" class="review-nav-controls" hidden>
+            <button type="button" id="prevWeekBtn" class="review-arrow previous" data-i18n-aria-label="collection.prevWeek" aria-label="Previous week" aria-controls="review-agenda" hidden><span data-icon="chevronLeft" aria-hidden="true"></span></button>
+            <button type="button" id="nextWeekBtn" class="review-arrow next" data-i18n-aria-label="collection.nextWeek" aria-label="Next week" aria-controls="review-agenda" hidden><span data-icon="chevronRight" aria-hidden="true"></span></button>
+          </div>
         </div>
       </div>
 
@@ -123,6 +132,7 @@
         </div>
       </div>
 
+      <div id="skippedSessionsBar" class="skipped-sessions-bar" role="status" hidden></div>
       <div id="review-agenda" hidden></div>
     </section>
   </div>
@@ -142,6 +152,7 @@
   <div class="format-options">
     <button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
     <button type="button" id="exportCSV" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="dialog.csvTitle">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
+    <button type="button" id="exportPNG" class="format-option"><span class="format-badge png">PNG</span><span><strong data-i18n="dialog.pngTitle">Timetable image</strong><small>2x PNG</small></span><span aria-hidden="true">↓</span></button>
   </div>
   <form method="dialog"><button class="format-cancel" data-i18n="common.cancel">Cancel</button></form>
 </dialog>

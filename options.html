@@ -88,7 +88,16 @@
     <p class="hint"><span data-i18n="settings.colorsHint">Choose a color for each subject in Google Calendar. Find subject codes on your TDTU timetable.</span></p>
     <div id="subjects"></div><p id="duplicateCodes" class="field-error" role="status" hidden></p>
     <div class="actions">
-      <button class="btn" id="addRow"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="settings.addSubject">Add subject</span></button>
+      <button type="button" class="btn" id="addRow"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="settings.addSubject">Add subject</span></button>
+      <button type="button" class="btn" id="autoAssignColorsBtn"><span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="settings.autoColorBtn">Auto-assign colors</span></button>
+      <div class="preset-controls">
+        <select id="palettePreset" aria-label="Palette preset" data-i18n-aria-label="settings.palettePresetLabel">
+          <option value="distinct" data-i18n="settings.presetDistinct">Distinct</option>
+          <option value="vibrant" data-i18n="settings.presetVibrant">Vibrant</option>
+          <option value="calm" data-i18n="settings.presetCalm">Calm</option>
+        </select>
+        <button type="button" class="btn" id="applyPresetBtn" data-i18n="settings.applyPresetBtn">Apply preset</button>
+      </div>
     </div>
     <div class="default-color"><h3><span data-i18n="settings.defaultColor">Default color</span></h3><p class="hint"><span data-i18n="settings.defaultColorHint">Used for subjects without an assigned color.</span></p><div class="palette" id="defaultPalette"></div></div>
   </section>
@@ -110,6 +119,25 @@
       </div>
     </div>
     <label class="filter-toggle"><span><strong data-i18n="settings.upcomingOnly">Only include today and later</strong><small data-i18n="settings.upcomingOnlyHint">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
+    <label class="filter-toggle" for="showRoomHelper"><span><strong data-i18n="settings.showRoomHelper">Show TDTU building &amp; floor hints</strong><small data-i18n="settings.showRoomHelperHint">Add building and floor info (e.g. Bldg F · Fl 3) to room tags and calendar descriptions.</small></span><input type="checkbox" id="showRoomHelper" role="switch"></label>
+    <div class="filter-setting" id="freshnessSetting">
+      <div class="filter-setting-copy">
+        <label for="freshnessDays" data-i18n="settings.freshnessLabel">Schedule freshness alert</label>
+        <small id="freshnessHint" data-i18n="settings.freshnessHint">Show a subtle badge when your cached timetable gets old.</small>
+      </div>
+      <select id="freshnessDays" class="freshness-select" aria-describedby="freshnessHint">
+        <option value="0" data-i18n="settings.freshnessOff">Off</option>
+        <option value="3">After 3 days</option>
+        <option value="7">After 7 days</option>
+      </select>
+    </div>
+    <div id="skippedSessionsBlock" class="skipped-sessions-block" hidden>
+      <div class="skipped-sessions-copy">
+        <strong data-i18n="settings.skippedTitle">Skipped sessions</strong>
+        <small id="skippedSessionsCount"></small>
+      </div>
+      <button type="button" class="btn" id="restoreAllSkippedBtn" data-i18n="settings.restoreAllSkippedBtn">Restore all skipped sessions</button>
+    </div>
     <div id="excluded" class="filter-rules">
       <h3><span data-i18n="settings.hideTitle">Subjects to hide</span></h3>
       <p class="hint"><span data-i18n="settings.hideHint">Match an exact subject code or a word in the subject name.</span></p>
@@ -178,11 +206,11 @@
       <h3 data-i18n="settings.purgeTitle">Manage synced events</h3>
       <p class="hint" data-i18n="settings.purgeHint">Scan and remove only events created by TDTU Schedule Exporter. Personal events and manual ICS imports are never touched.</p>
       <div class="purge-controls">
-        <select id="purgeScope" aria-label="Manage synced events" data-i18n-aria-label="settings.purgeTitle">
+        <select id="purgeScope" aria-label="Time range to scan" data-i18n-aria-label="settings.purgeScopeLabel">
           <option value="upcoming" data-i18n="settings.purgeScopeUpcoming">Today and later</option>
           <option value="all" data-i18n="settings.purgeScopeAll">All time</option>
         </select>
-        <select id="purgeKind" aria-label="Manage synced events" data-i18n-aria-label="settings.purgeTitle">
+        <select id="purgeKind" aria-label="Event type to scan" data-i18n-aria-label="settings.purgeKindLabel">
           <option value="all" data-i18n="settings.purgeKindAll">Classes &amp; exams</option>
           <option value="class" data-i18n="settings.purgeKindClass">Classes only</option>
           <option value="exam" data-i18n="settings.purgeKindExam">Exams only</option>
@@ -194,6 +222,20 @@
       </div>
       <p id="purgeStatus" class="purge-status" role="status" aria-live="polite" hidden></p>
     </div>
+
+    <details id="syncHistoryPanel" class="sync-history-panel">
+      <summary>
+        <span class="sync-history-summary-title"><span data-icon="history" aria-hidden="true"></span><span data-i18n="settings.historyTitle">Sync history</span></span>
+        <span id="historyCountBadge" class="settings-count">0</span>
+      </summary>
+      <div class="sync-history-body">
+        <p class="hint" data-i18n="settings.historyHint">Last 10 sync and cleanup runs stored locally on this browser.</p>
+        <div id="syncHistoryList" class="sync-history-list" role="list"></div>
+        <div class="sync-history-actions">
+          <button type="button" class="btn" id="clearHistoryBtn" data-i18n="settings.historyClearBtn">Clear history</button>
+        </div>
+      </div>
+    </details>
   </section>
 
   <section id="backup-section">

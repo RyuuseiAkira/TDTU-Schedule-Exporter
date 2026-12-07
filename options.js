@@ -1,10 +1,11 @@
-// options.js — Settings page entrypoint (v3: Schema v3 subjects registry, reminders, title format, calendar:list, JSON backup).
+// options.js — Settings page entrypoint (v5: Schema v5 subject notes, presets, room helper, freshness alerts, skipped sessions, sync history).
 import {
-  CLIENT_ID_RE, DEFAULTS, GOOGLE_COLORS, MAX_WEEKS_TO_COLLECT, SETTINGS_SCHEMA_VERSION
+  CALENDAR_ID_RE, CLIENT_ID_RE, DEFAULTS, FRESHNESS_DAYS_OPTIONS, GOOGLE_COLORS,
+  MAX_WEEKS_TO_COLLECT, SETTINGS_SCHEMA_VERSION
 } from './lib/config.mjs';
 import {
-  cleanStr, ext, isBlacklisted, loadSettings, lookupColor, markUIFeedback, matchesFilter,
-  normalizeSubjectCode, saveSettings, SETTINGS
+  autoAssignSubjectColors, cleanStr, ext, isBlacklisted, loadSettings, lookupColor,
+  markUIFeedback, matchesFilter, normalizeColorName, normalizeSubjectCode, saveSettings, SETTINGS
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
 import { applyLanguage, ruleCount, tr } from './lib/i18n.mjs';
@@ -13,6 +14,8 @@ import { downloadFile } from './lib/export.mjs';
 
 let rows = [];
 let blacklist = [];
+let skippedSessions = [];
+let syncHistory = [];
 let defaultColor = 'graphite';
 
 const $ = id => document.getElementById(id);
@@ -128,6 +131,128 @@ function renderReminderOptions() {
   }
 }
 
+function renderFreshnessOptions() {
+  const sel = $('freshnessDays');
+  if (!sel) return;
+  for (const opt of sel.options) {
+    const days = Number(opt.value);
+    if (days > 0) {
+      opt.textContent = tr('settings.freshnessDays', { days });
+    }
+  }
+}
+
+function renderSkippedSessions() {
+  const block = $('skippedSessionsBlock');
+  if (!block) return;
+  const count = skippedSessions.length;
+  block.hidden = count === 0;
+  $('skippedSessionsCount').textContent = tr('settings.skippedCount', { count });
+}
+
+function formatHistoryTimestamp(ts) {
+  const num = Number(ts);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  try {
+    const locale = SETTINGS.language === 'vi' ? 'vi-VN' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    }).format(new Date(num));
+  } catch {
+    return new Date(num).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function renderSyncHistory() {
+  const list = $('syncHistoryList');
+  const badge = $('historyCountBadge');
+  const clearBtn = $('clearHistoryBtn');
+  if (!list || !badge || !clearBtn) return;
+
+  const entries = Array.isArray(syncHistory) ? syncHistory : [];
+  badge.textContent = String(entries.length);
+  clearBtn.disabled = entries.length === 0;
+
+  const frag = document.createDocumentFragment();
+  if (!entries.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = tr('settings.historyEmpty');
+    frag.appendChild(empty);
+  } else {
+    entries.forEach(entry => {
+      const item = document.createElement('div');
+      item.className = 'history-item';
+      item.setAttribute('role', 'listitem');
+
+      const head = document.createElement('div');
+      head.className = 'history-item-head';
+
+      const isPurge = entry?.action === 'purge';
+      const isExam = !isPurge && (entry?.kind === 'exam' || entry?.kind === 'exams');
+      const kindBadge = document.createElement('span');
+      kindBadge.className = 'history-kind ' + (isPurge ? 'is-purge' : isExam ? 'is-exam' : 'is-class');
+      kindBadge.textContent = tr(isPurge ? 'settings.historyKindPurge' : isExam ? 'settings.historyKindExams' : 'settings.historyKindClasses');
+
+      const state = entry?.state === 'cancelled' ? 'cancelled' : entry?.state === 'error' ? 'error' : 'done';
+      const statusBadge = document.createElement('span');
+      statusBadge.className = 'history-status is-' + state;
+      statusBadge.textContent = tr(
+        state === 'cancelled' ? 'settings.historyStatusCancelled'
+          : state === 'error' ? 'settings.historyStatusError'
+          : 'settings.historyStatusDone'
+      );
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'history-time';
+      timeEl.textContent = formatHistoryTimestamp(entry?.ts);
+
+      head.append(kindBadge, statusBadge, timeEl);
+
+      const meta = document.createElement('div');
+      meta.className = 'history-item-meta';
+      const counts = entry?.counts || {};
+      const countsEl = document.createElement('span');
+      countsEl.className = 'history-counts';
+      countsEl.textContent = isPurge
+        ? tr('settings.historyPurgeCount', { deleted: Number(counts.deleted) || 0 })
+        : tr('settings.historyCounts', {
+          created: Number(counts.created) || 0,
+          updated: Number(counts.updated) || 0,
+          deleted: Number(counts.deleted) || 0
+        });
+      meta.appendChild(countsEl);
+
+      if (entry?.calendarId) {
+        const calEl = document.createElement('span');
+        calEl.className = 'history-cal';
+        calEl.textContent = String(entry.calendarId);
+        meta.appendChild(calEl);
+      }
+
+      item.append(head, meta);
+      if (entry?.error) {
+        const errEl = document.createElement('div');
+        errEl.className = 'history-item-error';
+        errEl.textContent = String(entry.error);
+        item.appendChild(errEl);
+      }
+      frag.appendChild(item);
+    });
+  }
+  list.replaceChildren(frag);
+}
+
+async function loadSyncHistory() {
+  try {
+    const res = await ext.storage.local.get('syncHistory');
+    syncHistory = Array.isArray(res?.syncHistory) ? res.syncHistory : [];
+  } catch {
+    syncHistory = [];
+  }
+  renderSyncHistory();
+}
+
 function renderSubjects() {
   const box = $('subjects');
   const frag = document.createDocumentFragment();
@@ -146,6 +271,13 @@ function renderSubjects() {
     name.setAttribute('aria-label', tr('settings.subjectNameAria'));
     name.value = r.name;
     name.addEventListener('input', () => { r.name = name.value; updateSubjectAction(); save(); });
+
+    const note = document.createElement('input');
+    note.type = 'text'; note.className = 'subject-note'; note.maxLength = 160;
+    note.placeholder = tr('settings.subjectNoteOpt');
+    note.setAttribute('aria-label', tr('settings.subjectNoteAria'));
+    note.value = r.note || '';
+    note.addEventListener('input', () => { r.note = note.value; save(); });
 
     const pal = palette(r.color, k => { r.color = k; save(); });
     pal.setAttribute('aria-label', tr('collection.subjectColor') + ' ' + r.code);
@@ -213,7 +345,9 @@ function renderSubjects() {
     colorField.append(colorLabel, pal);
     const controls = document.createElement('div'); controls.className = 'subject-controls';
     controls.append(colorField, actions);
-    row.append(labelledField(tr('settings.subjectCode'), code), labelledField(tr('settings.subjectNameOpt'), name), controls);
+    const noteField = labelledField(tr('settings.subjectNoteOpt'), note);
+    noteField.classList.add('subject-note-field');
+    row.append(labelledField(tr('settings.subjectCode'), code), labelledField(tr('settings.subjectNameOpt'), name), noteField, controls);
     frag.appendChild(row);
   });
   if (!rows.length) {
@@ -257,9 +391,12 @@ function renderDefaultPalette() {
 
 function render() {
   renderReminderOptions();
+  renderFreshnessOptions();
   renderSubjects();
+  renderSkippedSessions();
   renderBlacklist();
   renderDefaultPalette();
+  renderSyncHistory();
   markDuplicates();
 }
 
@@ -271,12 +408,15 @@ function collectCurrentSettings() {
   rows.forEach(r => {
     const code = normalizeSubjectCode(r.code);
     if (!code) return;
+    const note = cleanStr(r.note, 160);
     subjects[code] = {
       color: r.color,
       name: cleanStr(r.name, 100),
-      ...(r.reminder ? { reminder: r.reminder } : {})
+      ...(r.reminder ? { reminder: r.reminder } : {}),
+      ...(note ? { note } : {})
     };
   });
+  const freshnessVal = Number($('freshnessDays').value);
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     subjects,
@@ -287,10 +427,13 @@ function collectCurrentSettings() {
     classReminder: $('classReminder').value,
     examReminder: $('examReminder').value,
     blacklist: blacklist.filter(b => b.match),
+    skippedSessions: skippedSessions.slice(),
     ignoreAbsent: $('ignoreAbsent').checked,
     automaticTimetable: $('automaticTimetable').checked,
     weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
     upcomingOnly: $('upcomingOnly').checked,
+    showRoomHelper: $('showRoomHelper').checked,
+    freshnessDays: FRESHNESS_DAYS_OPTIONS.includes(freshnessVal) ? freshnessVal : DEFAULTS.freshnessDays,
     clientId: $('clientId').value.trim(),
     calendarId: $('calendarId').value.trim() || 'primary',
     examCalendarId: $('examCalendarId').value.trim()
@@ -308,9 +451,10 @@ async function flushSave() {
     lastSavedSnapshot = JSON.stringify({ ...saved, subjects: Object.assign({}, saved.subjects) });
   } catch {
     showSettingsNotice(tr('settings.saveFailed'), true);
-    return;
+    return false;
   }
   showSettingsNotice(tr('settings.saved'));
+  return true;
 }
 
 function save() {
@@ -330,7 +474,8 @@ function loadIntoUI(s) {
     code,
     name: s.subjects[code]?.name || '',
     color: s.subjects[code]?.color || 'graphite',
-    reminder: s.subjects[code]?.reminder || ''
+    reminder: s.subjects[code]?.reminder || '',
+    note: s.subjects[code]?.note || ''
   }));
   defaultColor = s.defaultColor;
   $('ignoreAbsent').checked = !!s.ignoreAbsent;
@@ -338,20 +483,113 @@ function loadIntoUI(s) {
   $('weeksToCollect').value = s.weeksToCollect;
   syncWeeksControl();
   $('upcomingOnly').checked = s.upcomingOnly;
+  $('showRoomHelper').checked = s.showRoomHelper !== false;
+  const freshnessVal = Number(s.freshnessDays);
+  $('freshnessDays').value = String(FRESHNESS_DAYS_OPTIONS.includes(freshnessVal) ? freshnessVal : DEFAULTS.freshnessDays);
+  skippedSessions = Array.isArray(s.skippedSessions) ? s.skippedSessions.slice() : [];
   blacklist = (s.blacklist || []).map(b => ({ match: b.match, name: b.name || '', ...(b.type ? { type: b.type } : {}) }));
   $('clientId').value = s.clientId || '';
   $('calendarId').value = s.calendarId || 'primary';
   $('examCalendarId').value = s.examCalendarId || '';
   validateClientId();
+  validateCalendarIds();
+  resetPurgePreview();
+  setPurgeStatus('');
   render();
 }
 
 $('addRow').addEventListener('click', () => {
-  rows.push({ code: '', name: '', color: 'lavender', reminder: '' });
+  rows.push({ code: '', name: '', color: 'lavender', reminder: '', note: '' });
   renderSubjects();
   markDuplicates();
   const inputs = document.querySelectorAll('#subjects .code');
   if (inputs.length) inputs[inputs.length - 1].focus();
+});
+
+function applyAutoColors(recolorAll) {
+  const preset = $('palettePreset')?.value || 'distinct';
+  const codedRows = rows.filter(r => normalizeSubjectCode(r.code));
+  if (!codedRows.length) {
+    showSettingsNotice(tr('settings.autoColorNone'));
+    return;
+  }
+
+  const working = { subjects: Object.create(null) };
+  const targetList = [];
+
+  if (recolorAll) {
+    for (const r of codedRows) {
+      const code = normalizeSubjectCode(r.code);
+      if (!working.subjects[code]) {
+        working.subjects[code] = {
+          color: normalizeColorName(r.color) || 'graphite',
+          name: cleanStr(r.name, 100),
+          ...(r.reminder ? { reminder: r.reminder } : {}),
+          ...(cleanStr(r.note, 160) ? { note: cleanStr(r.note, 160) } : {})
+        };
+        targetList.push({ code, name: r.name });
+      }
+    }
+  } else {
+    const usedColors = new Set();
+    const defNorm = normalizeColorName(defaultColor) || 'graphite';
+    for (const r of codedRows) {
+      const code = normalizeSubjectCode(r.code);
+      const col = normalizeColorName(r.color) || 'graphite';
+      const needsColor = col === 'graphite' || col === defNorm || usedColors.has(col);
+      if (needsColor) {
+        targetList.push({ code, name: r.name });
+      } else {
+        usedColors.add(col);
+        working.subjects[code] = {
+          color: col,
+          name: cleanStr(r.name, 100),
+          ...(r.reminder ? { reminder: r.reminder } : {}),
+          ...(cleanStr(r.note, 160) ? { note: cleanStr(r.note, 160) } : {})
+        };
+      }
+    }
+  }
+
+  const assigned = autoAssignSubjectColors(working, targetList, preset, { recolorAll });
+  if (!assigned) {
+    showSettingsNotice(tr('settings.autoColorNone'));
+    return;
+  }
+  for (const r of rows) {
+    const code = normalizeSubjectCode(r.code);
+    if (code && working.subjects[code]?.color) {
+      r.color = working.subjects[code].color;
+    }
+  }
+  renderSubjects();
+  markDuplicates();
+  save();
+  showSettingsNotice(tr('settings.autoColorApplied', { count: assigned }));
+}
+
+$('autoAssignColorsBtn').addEventListener('click', () => applyAutoColors(false));
+$('applyPresetBtn').addEventListener('click', () => applyAutoColors(true));
+
+$('restoreAllSkippedBtn').addEventListener('click', async () => {
+  skippedSessions = [];
+  renderSkippedSessions();
+  const ok = await flushSave();
+  if (ok) showSettingsNotice(tr('settings.skippedRestored'));
+});
+
+$('clearHistoryBtn').addEventListener('click', async () => {
+  try {
+    const res = await ext.runtime?.sendMessage?.({ type: 'history:clear' }).catch(() => null);
+    if (!res || !res.cleared) {
+      await ext.storage.local.remove('syncHistory');
+    }
+  } catch {
+    await ext.storage.local.remove('syncHistory').catch(() => {});
+  }
+  syncHistory = [];
+  renderSyncHistory();
+  showSettingsNotice(tr('settings.historyCleared'));
 });
 
 function selectedFilterMode() { return $('filterType').querySelector('input:checked').value; }
@@ -447,6 +685,9 @@ $('calendarPicker').addEventListener('change', () => {
   const chosen = $('calendarPicker').value;
   if (!chosen) return;
   $('calendarId').value = chosen;
+  validateCalendarIds();
+  resetPurgePreview();
+  setPurgeStatus('');
   save();
 });
 
@@ -457,6 +698,9 @@ $('examCalendarPicker').addEventListener('change', () => {
   const chosen = $('examCalendarPicker').value;
   if (!chosen) return;
   $('examCalendarId').value = chosen;
+  validateCalendarIds();
+  resetPurgePreview();
+  setPurgeStatus('');
   save();
 });
 
@@ -600,12 +844,24 @@ $('weeksToCollect').addEventListener('change', () => {
   if ($('weeksToCollect').reportValidity()) save();
 });
 $('upcomingOnly').addEventListener('change', save);
+$('showRoomHelper').addEventListener('change', save);
+$('freshnessDays').addEventListener('change', save);
 $('titleFormat').addEventListener('change', save);
 $('classReminder').addEventListener('change', save);
 $('examReminder').addEventListener('change', save);
 $('clientId').addEventListener('input', () => { validateClientId(); save(); });
-$('calendarId').addEventListener('input', save);
-$('examCalendarId').addEventListener('input', save);
+$('calendarId').addEventListener('input', () => {
+  validateCalendarIds();
+  resetPurgePreview();
+  setPurgeStatus('');
+  save();
+});
+$('examCalendarId').addEventListener('input', () => {
+  validateCalendarIds();
+  resetPurgePreview();
+  setPurgeStatus('');
+  save();
+});
 
 const revealClientId = $('toggleClientId');
 function maskClientId() {
@@ -646,6 +902,13 @@ function validateClientId() {
   const invalid = !!value && !CLIENT_ID_RE.test(value);
   $('clientIdHint').style.display = invalid ? 'block' : 'none';
   $('clientId').setAttribute('aria-invalid', String(invalid));
+}
+
+function validateCalendarIds() {
+  const cal = $('calendarId').value.trim() || 'primary';
+  $('calendarId').setAttribute('aria-invalid', String(!CALENDAR_ID_RE.test(cal)));
+  const examCal = $('examCalendarId').value.trim();
+  $('examCalendarId').setAttribute('aria-invalid', String(!!examCal && !CALENDAR_ID_RE.test(examCal)));
 }
 
 let noticeTimer;
@@ -696,6 +959,7 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
 (async function init() {
   $('redirect').value = ext.identity.getRedirectURL();
   loadIntoUI(await loadSettings());
+  await loadSyncHistory();
   ext.storage.onChanged.addListener(async (ch, area) => {
     if (area === 'local' && ch.settings) {
       const incoming = await loadSettings();
@@ -704,6 +968,10 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
         lastSavedSnapshot = incomingSnapshot;
         loadIntoUI(incoming);
       }
+    }
+    if (area === 'local' && ch.syncHistory) {
+      syncHistory = Array.isArray(ch.syncHistory.newValue) ? ch.syncHistory.newValue : [];
+      renderSyncHistory();
     }
   });
 })();

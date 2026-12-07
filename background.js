@@ -1,9 +1,12 @@
 // background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol).
 import {
-  API_TIMEOUT_MS, CALENDAR_ID_RE, CALENDAR_LIST_SCOPE, CLIENT_ID_RE, MAX_WEEKS_TO_COLLECT,
-  SCOPE, STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS, TOKEN_EXPIRY_BUFFER_MS
+  API_TIMEOUT_MS, CALENDAR_ID_RE, CALENDAR_LIST_SCOPE, CLIENT_ID_RE, MAX_PURGE,
+  MAX_SYNC_HISTORY, MAX_WEEKS_TO_COLLECT, SCOPE, STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS,
+  TOKEN_EXPIRY_BUFFER_MS
 } from './lib/config.mjs';
-import { dateCutoff, ext, loadSettings, resolveCalendarId, SETTINGS, vietnamDate } from './lib/shared.mjs';
+import {
+  dateCutoff, ext, loadSettings, resolveCalendarId, schedulePage, SETTINGS, vietnamDate
+} from './lib/shared.mjs';
 import { tr } from './lib/i18n.mjs';
 import {
   applySyncPlan, calendarRequest, formatSyncSummary, mergeContiguousWeeks,
@@ -11,14 +14,136 @@ import {
   purgeOwnedEvents, scanOwnedEvents, validRange
 } from './lib/sync-engine.mjs';
 
+const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
+const FRESHNESS_PERIOD_MINUTES = 360;
+const DAY_MS = 86400000;
+
 let activeJob = null; // { jobId, controller }
 let previewInFlight = false;
 let lastRunningSyncWrite = 0;
 let lastJobProgressWrite = 0;
 let memoryAuth = null; // fallback if storage.session is unavailable
+let staleBadgeActive = false;
+
+async function clearStaleBadge() {
+  if (!ext.action || typeof ext.action.setBadgeText !== 'function') return;
+  if (typeof ext.action.getBadgeText === 'function') {
+    try {
+      const current = await ext.action.getBadgeText({});
+      if (current === '•') ext.action.setBadgeText({ text: '' });
+      staleBadgeActive = false;
+      return;
+    } catch {}
+  }
+  if (staleBadgeActive) {
+    ext.action.setBadgeText({ text: '' });
+    staleBadgeActive = false;
+  }
+}
+
+export async function syncFreshnessAlarm() {
+  await loadSettings();
+  const days = Number(SETTINGS.freshnessDays) || 0;
+  if (!ext.alarms) return { scheduled: false };
+  try {
+    if (days > 0) {
+      if (typeof ext.alarms.create === 'function') {
+        await ext.alarms.create(FRESHNESS_ALARM_NAME, { periodInMinutes: FRESHNESS_PERIOD_MINUTES });
+      }
+      return { scheduled: true, periodInMinutes: FRESHNESS_PERIOD_MINUTES };
+    }
+    if (typeof ext.alarms.clear === 'function') {
+      await ext.alarms.clear(FRESHNESS_ALARM_NAME);
+    }
+    return { scheduled: false };
+  } catch {
+    return { scheduled: false };
+  }
+}
+
+export async function checkScheduleFreshness(now = Date.now()) {
+  await loadSettings();
+  const days = Number(SETTINGS.freshnessDays) || 0;
+  let cached = null;
+  try {
+    const stored = await ext.storage?.local?.get?.('cachedSchedule');
+    cached = stored?.cachedSchedule || null;
+  } catch {}
+
+  const updatedAt = Number(cached?.updatedAt) || 0;
+  const ageMs = now - updatedAt;
+  if (days > 0 && updatedAt > 0 && ageMs >= days * DAY_MS) {
+    const daysOld = Math.floor(ageMs / DAY_MS);
+    const alert = { kind: 'stale', daysOld, ts: now };
+    try {
+      await ext.storage?.local?.set?.({ scheduleAlert: alert });
+    } catch {}
+    if (!activeJob && ext.action && typeof ext.action.setBadgeText === 'function') {
+      ext.action.setBadgeText({ text: '•' });
+      staleBadgeActive = true;
+    }
+    return { stale: true, ...alert };
+  }
+
+  try {
+    await ext.storage?.local?.remove?.('scheduleAlert');
+  } catch {}
+  await clearStaleBadge();
+  return { stale: false };
+}
+
+export async function recordSyncHistory(entry) {
+  const ts = Number.isFinite(entry?.ts) ? entry.ts : Date.now();
+  const record = {
+    id: String(entry?.id || `${entry?.action || 'sync'}-${ts}`),
+    ts,
+    kind: String(entry?.kind || 'classes'),
+    action: entry?.action === 'purge' ? 'purge' : 'sync',
+    calendarId: String(entry?.calendarId || ''),
+    counts: {
+      created: Number(entry?.counts?.created) || 0,
+      updated: Number(entry?.counts?.updated) || 0,
+      unchanged: Number(entry?.counts?.unchanged) || 0,
+      deleted: Number(entry?.counts?.deleted) || 0
+    },
+    state: String(entry?.state || 'done'),
+    error: entry?.error ? String(entry.error) : ''
+  };
+  try {
+    const stored = await ext.storage?.local?.get?.('syncHistory');
+    const prev = Array.isArray(stored?.syncHistory) ? stored.syncHistory : [];
+    const next = [record, ...prev].slice(0, MAX_SYNC_HISTORY);
+    await ext.storage?.local?.set?.({ syncHistory: next });
+    return next;
+  } catch {
+    return [record];
+  }
+}
 
 ext.runtime?.onInstalled?.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
+  syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+});
+
+ext.runtime?.onStartup?.addListener(() => {
+  syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+});
+
+ext.alarms?.onAlarm?.addListener(alarm => {
+  if (alarm?.name === FRESHNESS_ALARM_NAME) {
+    checkScheduleFreshness().catch(() => {});
+  }
+});
+
+ext.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName && areaName !== 'local') return;
+  if (changes?.settings) {
+    syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+  }
+  if (changes?.cachedSchedule) {
+    Promise.resolve(ext.storage?.local?.remove?.('scheduleAlert')).catch(() => {});
+    clearStaleBadge().catch(() => {});
+  }
 });
 
 ext.commands?.onCommand?.addListener(async command => {
@@ -30,7 +155,9 @@ ext.commands?.onCommand?.addListener(async command => {
       await ext.tabs.update(existing[0].id, { active: true });
       return;
     }
-    await ext.tabs.create({ url: baseUrl });
+    const [activeTab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    const dest = schedulePage(activeTab?.url || '') === 'exam' ? baseUrl + '?mode=exams' : baseUrl;
+    await ext.tabs.create({ url: dest });
   } catch (err) {
     console.error('open-collection command failed:', err);
   }
@@ -47,6 +174,17 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     if (!isAllowedSender(sender, ['options.html'])) return false;
     listWritableCalendars()
       .then(calendars => sendResponse({ calendars }))
+      .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
+
+  if (message?.type === 'history:clear') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    const clearOp = ext.storage?.local?.remove
+      ? ext.storage.local.remove('syncHistory')
+      : ext.storage?.local?.set?.({ syncHistory: [] });
+    Promise.resolve(clearOp)
+      .then(() => sendResponse({ cleared: true }))
       .catch(error => sendResponse({ error: error.message }));
     return true;
   }
@@ -162,8 +300,13 @@ function setSync(state, msg, badge, force = false) {
   lastRunningSyncWrite = state === 'running' ? now : 0;
   Promise.resolve(ext.storage.local.set({ syncStatus: { state, msg, ts: now } })).catch(() => {});
   if (ext.action && typeof ext.action.setBadgeText === 'function') {
-    if (badge) ext.action.setBadgeText({ text: state === 'done' ? '✓' : state === 'cancelled' ? '' : '!' });
-    else if (state === 'running') ext.action.setBadgeText({ text: '' });
+    if (badge) {
+      ext.action.setBadgeText({ text: state === 'done' ? '✓' : state === 'cancelled' ? '' : '!' });
+      staleBadgeActive = false;
+    } else if (state === 'running') {
+      ext.action.setBadgeText({ text: '' });
+      staleBadgeActive = false;
+    }
   }
 }
 
@@ -472,22 +615,45 @@ export async function executePurgeSyncedEvents({ scope = 'upcoming', kind = 'all
   let deleted = 0;
   await withAuthRetry(async token => {
     deleted = 0;
+    // Scan every target calendar first so the combined MAX_PURGE safety guard runs before any DELETE.
+    const planned = [];
+    let totalFound = 0;
     for (const target of targets) {
       const apiCall = (method, path, body, sig) =>
         calendarRequest(fetch, target.calendarId, token, method, path, body, sig || signal);
       const events = await scanOwnedEvents(apiCall, { kindFilter: target.kindFilter, cutoff, signal });
-      if (!events.length) continue;
-      const res = await purgeOwnedEvents(apiCall, events.map(e => e.id), { signal });
+      totalFound += events.length;
+      if (events.length) planned.push({ apiCall, eventIds: events.map(e => e.id) });
+    }
+    if (totalFound > MAX_PURGE) {
+      throw new Error(tr('sync.errDeleteGuard', { count: totalFound, max: MAX_PURGE }));
+    }
+    for (const item of planned) {
+      const res = await purgeOwnedEvents(item.apiCall, item.eventIds, { signal });
       deleted += res.deleted;
     }
   }, { silent: true });
 
   try {
     await ext.storage?.local?.remove?.(['syncStatus', 'syncJob']);
+    await ext.storage?.local?.set?.({ purgeEpoch: Date.now() });
+    await ext.storage?.session?.remove?.('lastCollection');
   } catch {}
   if (ext.action && typeof ext.action.setBadgeText === 'function') {
     ext.action.setBadgeText({ text: '' });
+    staleBadgeActive = false;
   }
+  const historyKind = kind === 'class' || kind === 'exam' ? kind : 'all';
+  await recordSyncHistory({
+    id: 'purge-' + Date.now(),
+    ts: Date.now(),
+    kind: historyKind,
+    action: 'purge',
+    calendarId: targets.map(t => t.calendarId).join(', '),
+    counts: { created: 0, updated: 0, unchanged: 0, deleted },
+    state: 'done',
+    error: ''
+  });
   return { deleted };
 }
 
@@ -497,10 +663,12 @@ export async function runSyncJob(jobId, payload, signal = undefined) {
   const completedIndices = [];
   const totals = { created: 0, updated: 0, unchanged: 0, deleted: 0 };
   let nextUnitIndex = 0;
+  let targetCalendarId = resolveCalendarId(payload?.kind === 'exams' ? 'exam' : 'class', SETTINGS);
 
   try {
     validateCalendarSettings();
     const { units } = preparePayloadUnits(payload, cutoff);
+    if (units[0]?.calendarId) targetCalendarId = units[0].calendarId;
     writeSyncJob({ jobId, kind: payload.kind, state: 'running', completedIndices: [], msg: tr('sync.checking') });
 
     if (units.every(u => u.prepared.skipAll)) {
@@ -508,6 +676,16 @@ export async function runSyncJob(jobId, payload, signal = undefined) {
       const summary = formatSyncSummary(totals);
       setSync('done', summary, true, true);
       writeSyncJob({ jobId, kind: payload.kind, state: 'done', completedIndices, totals, summary, msg: summary });
+      await recordSyncHistory({
+        id: jobId,
+        ts: Date.now(),
+        kind: payload.kind,
+        action: 'sync',
+        calendarId: targetCalendarId,
+        counts: { ...totals },
+        state: 'done',
+        error: ''
+      });
       return { completed: completedIndices.length, completedIndices, ...totals, summary };
     }
 
@@ -563,11 +741,31 @@ export async function runSyncJob(jobId, payload, signal = undefined) {
       error: cancelled ? '' : error.message,
       msg
     });
+    await recordSyncHistory({
+      id: jobId,
+      ts: Date.now(),
+      kind: payload?.kind || 'classes',
+      action: 'sync',
+      calendarId: targetCalendarId,
+      counts: { ...totals },
+      state,
+      error: cancelled ? '' : error.message
+    });
     return { completed: completedIndices.length, completedIndices, ...totals, cancelled, error: cancelled ? undefined : error.message };
   }
 
   const summary = formatSyncSummary(totals);
   setSync('done', summary, true, true);
   writeSyncJob({ jobId, kind: payload.kind, state: 'done', completedIndices: [...completedIndices], totals: { ...totals }, summary, msg: summary });
+  await recordSyncHistory({
+    id: jobId,
+    ts: Date.now(),
+    kind: payload.kind,
+    action: 'sync',
+    calendarId: targetCalendarId,
+    counts: { ...totals },
+    state: 'done',
+    error: ''
+  });
   return { completed: completedIndices.length, completedIndices, ...totals, summary };
 }

@@ -94,6 +94,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
               window.lastPurgeExecute = msg;
               return { deleted: 4 };
             }
+            if (msg?.type === 'history:clear') {
+              localStorage.removeItem('syncHistory');
+              listeners.forEach(fn => fn({ syncHistory: { newValue: undefined } }, 'local'));
+              return { cleared: true };
+            }
             if (msg?.type === 'sync:cancel') return { cancelled: true };
             return { started: true };
           }
@@ -115,11 +120,14 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       if (!isCollectionEntry) return;
 
       window.collectionSettings = {
-        schemaVersion: 4,
+        schemaVersion: 5,
         language: sessionStorage.getItem('collectionLanguage') || 'en',
         weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
         clientId: '12345-demo.apps.googleusercontent.com',
         upcomingOnly: false,
+        showRoomHelper: true,
+        freshnessDays: 7,
+        skippedSessions: [],
         subjects: {
           '501042': { color: 'tomato', name: 'Distributed systems' },
           '502044': { color: 'peacock', name: 'Algorithms' },
@@ -127,11 +135,24 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         },
         blacklist: [{ type: 'name', match: 'Excluded seminar' }]
       };
+      window.collectionSyncHistory = [
+        {
+          id: 'sync-prev-1',
+          ts: Date.now() - 12 * 60 * 1000,
+          kind: 'classes',
+          action: 'sync',
+          calendarId: 'primary',
+          counts: { created: 3, updated: 1, unchanged: 0, deleted: 0 },
+          state: 'done',
+          error: ''
+        }
+      ];
       chrome.storage.local.get = async keys => {
         const list = [keys].flat();
         const out = {};
         for (const k of list) {
           if (k === 'settings') out.settings = window.collectionSettings;
+          else if (k === 'syncHistory') out.syncHistory = window.collectionSyncHistory;
           else out[k] = null;
         }
         return out;
@@ -141,6 +162,14 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
           window.collectionSettings = obj.settings;
           listeners.forEach(fn => fn({ settings: { newValue: obj.settings } }, 'local'));
         }
+        if (obj.syncHistory) {
+          window.collectionSyncHistory = obj.syncHistory;
+          listeners.forEach(fn => fn({ syncHistory: { newValue: obj.syncHistory } }, 'local'));
+        }
+      };
+      window.triggerSettingsUpdate = next => {
+        window.collectionSettings = next;
+        listeners.forEach(fn => fn({ settings: { newValue: next } }, 'local'));
       };
 
       const review = location.pathname === '/collection.html';
@@ -221,18 +250,21 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
           return [{ result: 'clicked' }];
         }
         if (func.name === 'scrapeExamSchedule') {
+          const todayIso = vietnamDate();
+          const midDate = offsetCalendarDate(todayIso, 3);
+          const finDate = offsetCalendarDate(todayIso, 12);
           if (activeExamTab === '0') {
             return [{
               result: {
                 termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0', '1'],
-                exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: '2026-11-18T08:00:00', duration: 60 }]
+                exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: `${midDate}T08:00:00`, duration: 60 }]
               }
             }];
           }
           return [{
             result: {
               termId: '136', termName: 'HK1/2026-2027', kind: 'final', availableTabs: ['0', '1'],
-              exams: [{ name: 'Database Systems', engName: 'Database Systems', code: '302053', group: 'Nhóm 2', room: 'B305', start: '2026-12-20T13:30:00', duration: 90 }]
+              exams: [{ name: 'Database Systems', engName: 'Database Systems', code: '302053', group: 'Nhóm 2', room: 'B305', start: `${finDate}T13:30:00`, duration: 90 }]
             }
           }];
         }
@@ -317,9 +349,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       await page.goto('http://ui.test/popup.html');
       await page.evaluate(language => {
         localStorage.setItem('settings', JSON.stringify({
-          schemaVersion: 4, language, automaticTimetable: false, upcomingOnly: false
+          schemaVersion: 5, language, automaticTimetable: false, upcomingOnly: false,
+          showRoomHelper: true, freshnessDays: 7
         }));
         localStorage.removeItem('cachedSchedule');
+        localStorage.removeItem('scheduleAlert');
       }, language);
       await page.reload();
       await page.waitForFunction(language => document.documentElement.lang === language && !!document.body.dataset.stage, language);
@@ -407,19 +441,30 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       assert.equal(await page.locator('.class-card').count(), 3);
       checks++;
 
-      for (const [id, extension] of [['exportICS', '.ics'], ['exportExcel', '.csv']]) {
+      for (const [id, extension] of [['exportICS', '.ics'], ['exportExcel', '.csv'], ['exportPNG', '.png']]) {
         await page.locator('#downloadBtn').click();
         assert(await page.locator('#exportDialog').evaluate(el => el.open));
         const pending = page.waitForEvent('download', { timeout: 10000 });
         await page.locator('#' + id).click();
         const download = await pending;
         assert(download.suggestedFilename().endsWith(extension));
-        const body = fs.readFileSync(await download.path(), 'utf8');
-        if (extension === '.ics') {
-          assert.match(body, /BEGIN:VTIMEZONE/);
-          assert.equal((body.match(/BEGIN:VEVENT/g) || []).length, 3);
+        const dlPath = await download.path();
+        if (extension === '.png') {
+          const buf = fs.readFileSync(dlPath);
+          assert.equal(buf[0], 0x89);
+          assert.equal(buf.subarray(1, 4).toString('ascii'), 'PNG');
+          assert(buf.length > 5000, 'exported PNG should be non-trivial image');
+          if (language === 'en') {
+            fs.copyFileSync(dlPath, path.join(artifactDir, 'timetable-popup-en.png'));
+          }
         } else {
-          assert.equal(body.trim().split('\n').length, 4);
+          const body = fs.readFileSync(dlPath, 'utf8');
+          if (extension === '.ics') {
+            assert.match(body, /BEGIN:VTIMEZONE/);
+            assert.equal((body.match(/BEGIN:VEVENT/g) || []).length, 3);
+          } else {
+            assert.equal(body.trim().split('\n').length, 4);
+          }
         }
         checks++;
       }
@@ -446,47 +491,106 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.evaluate(() => { window.popupTabUrl = null; });
     checks++;
 
-    // Popup Up Next card rendered from cachedSchedule + zero overflow
+    // Popup Up Next card + Next Exam line + Room Helper + Stale Cache Notice + zero overflow
     await open('en');
     await page.evaluate(() => {
-      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      const iso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(tomorrow);
+      const fmtIso = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+      const tomorrowIso = fmtIso(Date.now() + 24 * 60 * 60 * 1000);
+      const examIso = fmtIso(Date.now() + 5 * 24 * 60 * 60 * 1000);
       localStorage.setItem('cachedSchedule', JSON.stringify({
-        updatedAt: Date.now(),
-        classes: [{ name: 'Distributed Systems', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: iso }],
-        exams: []
+        updatedAt: Date.now() - 9 * 86400000,
+        classes: [{ name: 'Distributed Systems', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: tomorrowIso }],
+        exams: [{ key: '136|final|502044||1', name: 'Algorithms', code: '502044', room: 'A0702', start: `${examIso}T08:00:00`, end: `${examIso}T09:30:00` }]
       }));
+      localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'stale', daysOld: 9, ts: Date.now() }));
     });
     await page.reload();
     await page.locator('#upNextCard').waitFor({ state: 'visible' });
     assert.match(await page.locator('#upNextName').innerText(), /Distributed Systems/);
     assert.match(await page.locator('#upNextRoom').innerText(), /F307/);
+    assert.match(await page.locator('#upNextRoom').innerText(), /Bldg F · Fl 3/);
+    await page.locator('#nextExamLine').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#nextExamLine').innerText(), /Next exam: Algorithms · D-5/);
+    await page.locator('#staleCacheNotice').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#staleCacheNotice').innerText(), /9d old/);
     await noOverflow();
     await page.screenshot({ path: path.join(artifactDir, 'popup-upnext-en.png'), fullPage: true });
     checks++;
 
-    // ─── 2. Options page checks (Schema v4, reminders, examCalendarId, 20w, purge, backup/restore) ──
+    // ─── 2. Options page checks (Schema v5, notes, presets, room helper, freshness, skipped restore, sync history, purge, backup/restore) ──
+    await page.evaluate(() => {
+      const current = JSON.parse(localStorage.getItem('settings') || '{}');
+      current.skippedSessions = ['2099-12-09|501042|1|3'];
+      localStorage.setItem('settings', JSON.stringify(current));
+      localStorage.setItem('syncHistory', JSON.stringify([
+        { id: 'h-1', ts: Date.now() - 300000, kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 4, updated: 1, unchanged: 2, deleted: 0 }, state: 'done', error: '' },
+        { id: 'h-2', ts: Date.now() - 3600000, kind: 'all', action: 'purge', calendarId: 'primary', counts: { created: 0, updated: 0, unchanged: 0, deleted: 2 }, state: 'done', error: '' }
+      ]));
+    });
     await page.goto('http://ui.test/options.html');
     await page.waitForFunction(() => !!document.querySelector('#redirect').value);
     assert.equal(await page.locator('.settings-nav [aria-current=location]').getAttribute('href'), '#appearance');
 
-    // Title format + class/exam reminders + per-subject reminder + 20-week stepper save cleanly to Schema v4
+    // Title format + reminders + per-subject reminder & note + 20-week stepper + room helper + freshness save cleanly to Schema v5
     await page.locator('#titleFormat').selectOption('code-vi');
     await page.locator('#classReminder').selectOption('15');
     await page.locator('#examReminder').selectOption('60');
     await page.locator('#subjects select.subject-reminder').first().selectOption('30');
+    await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
     await page.locator('#automaticTimetable').check();
     await page.locator('#weeksToCollect').fill('16');
     await page.locator('#weeksToCollect').dispatchEvent('input');
+    await page.locator('#showRoomHelper').uncheck();
+    await page.locator('#freshnessDays').selectOption('3');
     await page.waitForTimeout(450);
-    const savedV4 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
-    assert.equal(savedV4.schemaVersion, 4);
-    assert.equal(savedV4.titleFormat, 'code-vi');
-    assert.equal(savedV4.classReminder, '15');
-    assert.equal(savedV4.examReminder, '60');
-    assert.equal(savedV4.weeksToCollect, 16);
-    const firstCodeKey = Object.keys(savedV4.subjects)[0];
-    assert.equal(savedV4.subjects[firstCodeKey].reminder, '30');
+    const savedV5 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
+    assert.equal(savedV5.schemaVersion, 5);
+    assert.equal(savedV5.titleFormat, 'code-vi');
+    assert.equal(savedV5.classReminder, '15');
+    assert.equal(savedV5.examReminder, '60');
+    assert.equal(savedV5.weeksToCollect, 16);
+    assert.equal(savedV5.showRoomHelper, false);
+    assert.equal(savedV5.freshnessDays, 3);
+    const firstCodeKey = Object.keys(savedV5.subjects)[0];
+    assert.equal(savedV5.subjects[firstCodeKey].reminder, '30');
+    assert.equal(savedV5.subjects[firstCodeKey].note, 'Dr. Minh · Lab seat 12');
+    await page.locator('#showRoomHelper').check();
+    await page.locator('#freshnessDays').selectOption('7');
+    checks++;
+
+    // Auto-assign colors & Palette preset preserve subject notes & reminders
+    await page.locator('#autoAssignColorsBtn').click();
+    await page.locator('#palettePreset').selectOption('calm');
+    await page.locator('#applyPresetBtn').click();
+    await page.waitForTimeout(450);
+    const afterPreset = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
+    assert.equal(afterPreset.subjects[firstCodeKey].color, 'sage');
+    assert.equal(afterPreset.subjects[firstCodeKey].reminder, '30');
+    assert.equal(afterPreset.subjects[firstCodeKey].note, 'Dr. Minh · Lab seat 12');
+    checks++;
+
+    // Skipped sessions restore block
+    await page.locator('#skippedSessionsBlock').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#skippedSessionsCount').innerText(), /1/);
+    await page.locator('#restoreAllSkippedBtn').click();
+    await page.waitForFunction(() => document.querySelector('#skippedSessionsBlock').hidden === true);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions), []);
+    checks++;
+
+    // Sync History panel rendering & Clear History
+    await page.locator('#syncHistoryPanel summary').click();
+    assert.equal(await page.locator('#syncHistoryPanel').evaluate(el => el.open), true);
+    assert.equal(await page.locator('#historyCountBadge').innerText(), '2');
+    assert.equal(await page.locator('#syncHistoryList .history-item').count(), 2);
+    // Capture options screenshots with Sync History panel expanded!
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await noOverflow();
+      await page.screenshot({ path: path.join(artifactDir, `options-v5-en-${width}.png`), fullPage: true });
+    }
+    await page.locator('#clearHistoryBtn').click();
+    await page.waitForFunction(() => document.querySelector('#historyCountBadge').textContent === '0');
+    assert.equal(await page.locator('#syncHistoryList .history-item').count(), 0);
     checks++;
 
     // Case-insensitive duplicate code warning
@@ -522,15 +626,15 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(await page.locator('#executePurgeBtn').isVisible(), false);
     checks++;
 
-    // Settings JSON Export (v4, excludes clientId) & Import
+    // Settings JSON Export (v5, excludes clientId) & Import
     const exportWait = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('#exportSettingsBtn').click();
     const exportDl = await exportWait;
     const exportedJson = JSON.parse(fs.readFileSync(await exportDl.path(), 'utf8'));
-    assert.equal(exportedJson.version, 4);
+    assert.equal(exportedJson.version, 5);
     assert.equal('clientId' in exportedJson.settings, false);
     exportedJson.settings.weeksToCollect = 12;
-    const importPath = path.join(artifactDir, 'test-import-v4.json');
+    const importPath = path.join(artifactDir, 'test-import-v5.json');
     fs.writeFileSync(importPath, JSON.stringify(exportedJson));
     await page.locator('#importSettingsFile').setInputFiles(importPath);
     await page.waitForFunction(() => document.querySelector('#weeksToCollect').value === '12');
@@ -573,10 +677,50 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     const secondWeek = page.locator('.review-week-body').nth(1);
     assert.match(await weekInfo.innerText(), /Week 2 of 2/);
     assert.equal(await secondWeek.locator('.class-card').count(), 3);
-    // Weekly load summary strip visible on non-empty class week
+    // Weekly load summary strip + free-slot chips + room helper + last synced label visible on non-empty class week
     assert(await page.locator('#weekSummaryStrip').isVisible());
     assert.match(await page.locator('#weekSummaryStrip').innerText(), /periods/);
     assert.match(await page.locator('#weekSummaryStrip').innerText(), /active days/);
+    assert(await page.locator('#weekSummaryStrip .week-summary-chip.free-slot').count() >= 1);
+    assert(await secondWeek.locator('.badge.room-hint').first().isVisible());
+    assert.match(await secondWeek.locator('.badge.room-hint').first().innerText(), /Bldg F · Fl 3/);
+    await page.locator('#lastSyncedLabel').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#lastSyncedLabel').innerText(), /Last synced/);
+    checks++;
+
+    // v5 Collection: Per-session skip + #skippedSessionsBar restore
+    await secondWeek.locator('.agenda-skip-btn').first().click();
+    await page.locator('#skippedSessionsBar').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#skippedSessionsBar').innerText(), /1 session skipped this week/);
+    assert.equal(await secondWeek.locator('.class-card').count(), 2);
+    await page.locator('#skippedSessionsBar .btn-restore-skipped').click();
+    await page.waitForFunction(() => document.querySelector('#skippedSessionsBar').hidden === true);
+    assert.equal(await secondWeek.locator('.class-card').count(), 3);
+    checks++;
+
+    // v5 Collection: Agenda <-> Grid toggle + overlap side-by-side layout + zero overflow at 1100px & 320px
+    await page.locator('#viewGridBtn').click();
+    assert.equal(await page.locator('#viewGridBtn').getAttribute('aria-pressed'), 'true');
+    assert(await secondWeek.locator('.timetable-grid').isVisible());
+    assert.equal(await secondWeek.locator('.grid-block').count(), 3);
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await noOverflow();
+      await page.screenshot({ path: path.join(artifactDir, `collection-grid-${width}.png`), fullPage: true });
+    }
+    // Also export weekly PNG from Collection Download dialog
+    await page.locator('#downloadAllBtn').click();
+    const colPngWait = page.waitForEvent('download', { timeout: 10000 });
+    await page.locator('#exportPNG').click();
+    const colPng = await colPngWait;
+    assert.match(colPng.suggestedFilename(), /^tdtu-week-\d{4}-\d{2}-\d{2}\.png$/);
+    const colPngBuf = fs.readFileSync(await colPng.path());
+    assert.equal(colPngBuf[0], 0x89);
+    assert.equal(colPngBuf.subarray(1, 4).toString('ascii'), 'PNG');
+    assert(colPngBuf.length > 5000);
+    fs.copyFileSync(await colPng.path(), path.join(artifactDir, 'timetable-week-collection.png'));
+    await page.locator('#viewAgendaBtn').click();
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
     checks++;
 
     // Reload collection.html -> restores instantly from RAM-only storage.session without re-scraping!
@@ -624,17 +768,32 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.deepEqual(await page.evaluate(() => window.batch.weeks.map(w => w.events.map(e => e.body.colorId))), [['5', '7', '10']]);
     checks++;
 
+    // v5 Collection: #autoColorBtn appears when a subject lacks an assigned color and assigns it live
+    await page.evaluate(() => {
+      const next = JSON.parse(JSON.stringify(window.collectionSettings));
+      delete next.subjects['302053'];
+      window.triggerSettingsUpdate(next);
+    });
+    await page.locator('#autoColorBtn').waitFor({ state: 'visible' });
+    await page.locator('#autoColorBtn').click();
+    await page.waitForFunction(() => document.querySelector('#autoColorBtn').hidden === true);
+    assert(await page.evaluate(() => Boolean(window.collectionSettings.subjects['302053']?.color)));
+    checks++;
+
     for (const width of [320, 1100]) {
       await page.setViewportSize({ width, height: 740 });
       await noOverflow();
-      await page.screenshot({ path: path.join(artifactDir, `collection-${width}.png`), fullPage: true });
+      await page.screenshot({ path: path.join(artifactDir, `collection-agenda-${width}.png`), fullPage: true });
     }
 
-    // Automatic Exam Collection + Exam ICS/CSV download + unified sync:start (kind: 'exams')
+    // Automatic Exam Collection + Exam D-N countdown pills + Exam ICS/CSV download + unified sync:start (kind: 'exams')
     await page.evaluate(() => sessionStorage.setItem('examSession', '1'));
     await page.locator('#modeExamsBtn').click();
     await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
     assert.equal(await page.locator('.review-week-item').count(), 2);
+    assert(await page.locator('.badge.exam-countdown').first().isVisible());
+    assert.match(await page.locator('.badge.exam-countdown').first().innerText(), /^D-3$/);
+    assert(await page.locator('.badge.exam-countdown.is-urgent').first().isVisible());
     // Download exams as ICS!
     await page.locator('#downloadAllBtn').click();
     const colExamIcsWait = page.waitForEvent('download', { timeout: 10000 });
@@ -687,7 +846,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     }
 
     assert.deepEqual(errors, []);
-    console.log(`PASS: ${checks} v4 E2E checks (Up Next, popup inline colors, Schema v4 reminders/examCalendar/20w/purge, weekly summary, preview diff chips, session restore, sync:cancel, unified sync:start, survey flows). Artifacts: ${artifactDir}`);
+    console.log(`PASS: ${checks} v5 E2E checks (Up Next + Next Exam + Stale Banner + PNG export, Schema v5 notes/presets/roomHelper/freshness/skipped/history, Collection Agenda/Grid + skip/restore + free-slots + exam D-N + auto-color + PNG, zero overflow). Artifacts: ${artifactDir}`);
   } finally {
     await browser.close();
   }

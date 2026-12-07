@@ -4,21 +4,35 @@ const assert = require('node:assert/strict');
 const nodeCrypto = require('node:crypto');
 
 let messageListener = null;
+let alarmListener = null;
+let storageChangeListener = null;
+const alarmCalls = { created: [], cleared: [] };
+let currentBadgeText = '';
 const mockChrome = {
   runtime: {
     id: 'ext1',
     getURL: p => 'chrome-extension://ext1/' + p,
     onInstalled: { addListener() {} },
+    onStartup: { addListener() {} },
     onMessage: { addListener(fn) { messageListener = fn; } }
   },
-  action: { setBadgeText() {} },
+  action: {
+    setBadgeText(details) { currentBadgeText = details?.text ?? ''; },
+    getBadgeText: async () => currentBadgeText
+  },
+  alarms: {
+    create: async (name, info) => { alarmCalls.created.push({ name, info }); },
+    clear: async name => { alarmCalls.cleared.push(name); return true; },
+    onAlarm: { addListener(fn) { alarmListener = fn; } }
+  },
   identity: {
     getRedirectURL: () => 'https://demo.chromiumapp.org/',
     launchWebAuthFlow: async () => ''
   },
   storage: {
-    local: { get: async () => ({}), set: async () => {} },
-    session: { get: async () => ({}), set: async () => {}, remove: async () => {} }
+    local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+    session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+    onChanged: { addListener(fn) { storageChangeListener = fn; } }
   }
 };
 globalThis.chrome = mockChrome;
@@ -32,11 +46,12 @@ const modPromise = (async () => {
   const exp = await import('../lib/export.mjs');
   const sync = await import('../lib/sync-engine.mjs');
   const analytics = await import('../lib/analytics.mjs');
+  const png = await import('../lib/timetable-png.mjs');
   const bg = await import('../background.js');
-  return { config, settings, shared, i18n, scrapers, exp, sync, analytics, bg };
+  return { config, settings, shared, i18n, scrapers, exp, sync, analytics, png, bg };
 })();
 
-test('Schema v4 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
+test('Schema v5 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
   const { settings } = await modPromise;
   for (const key of ['constructor', '__proto__', 'toString']) {
     assert.equal(settings.lookupColor(key), null);
@@ -45,7 +60,7 @@ test('Schema v4 migrates legacy subjectColors/subjectNames cleanly and rejects p
 
   const legacy = JSON.parse('{"subjectColors":{"ttsh01":"peacock","D02031":"tomato","__proto__":"grape"},"subjectNames":{"ttsh01":"Sinh hoạt","ORPHAN":"Should drop"}}');
   const clean = settings.sanitizeSettings(legacy);
-  assert.equal(clean.schemaVersion, 4);
+  assert.equal(clean.schemaVersion, 5);
   assert.deepEqual(clean.subjects.TTSH01, { color: 'peacock', name: 'Sinh hoạt' });
   assert.deepEqual(clean.subjects.D02031, { color: 'tomato', name: '' });
   assert.equal('ORPHAN' in clean.subjects, false);
@@ -54,7 +69,7 @@ test('Schema v4 migrates legacy subjectColors/subjectNames cleanly and rejects p
   assert.equal(settings.colorForClass({ code: 'toString' }, clean).assigned, false);
 });
 
-test('Settings JSON export strips clientId and imports both v2 and v4 backups', async () => {
+test('Settings JSON export strips clientId and imports v2, v4, and v5 backups', async () => {
   const { settings } = await modPromise;
   const exported = settings.buildExportableSettings({
     clientId: 'secret-123.apps.googleusercontent.com',
@@ -64,9 +79,9 @@ test('Settings JSON export strips clientId and imports both v2 and v4 backups', 
     classReminder: '15',
     examReminder: '60',
     weeksToCollect: 16,
-    subjects: { '501042': { color: 'banana', name: 'PPLT', reminder: '30' } }
+    subjects: { '501042': { color: 'banana', name: 'PPLT', reminder: '30', note: 'Lab seat 14' } }
   });
-  assert.equal(exported.version, 4);
+  assert.equal(exported.version, 5);
   assert.equal('clientId' in exported.settings, false);
 
   const restored = settings.parseImportedSettings(JSON.stringify(exported), 'existing-999.apps.googleusercontent.com');
@@ -78,6 +93,7 @@ test('Settings JSON export strips clientId and imports both v2 and v4 backups', 
   assert.equal(restored.examCalendarId, 'tdtu-exams@group.calendar.google.com');
   assert.equal(restored.subjects['501042'].color, 'banana');
   assert.equal(restored.subjects['501042'].reminder, '30');
+  assert.equal(restored.subjects['501042'].note, 'Lab seat 14');
 
   // Legacy v2 backup JSON auto-migrates cleanly on import
   const legacyBackup = JSON.stringify({
@@ -85,7 +101,7 @@ test('Settings JSON export strips clientId and imports both v2 and v4 backups', 
     settings: { subjectColors: { '502044': 'sage' }, subjectNames: { '502044': 'Computer Org' }, weeksToCollect: 5 }
   });
   const importedV2 = settings.parseImportedSettings(legacyBackup, 'keep-id.apps.googleusercontent.com');
-  assert.equal(importedV2.schemaVersion, 4);
+  assert.equal(importedV2.schemaVersion, 5);
   assert.deepEqual(importedV2.subjects['502044'], { color: 'sage', name: 'Computer Org' });
   assert.equal(importedV2.weeksToCollect, 5);
   assert.equal(importedV2.clientId, 'keep-id.apps.googleusercontent.com');
@@ -754,4 +770,440 @@ test('v4: analytics Up Next, weekly workload summary, and exam-vs-class overlap 
   assert.equal(clashes.length, 1);
   assert.equal(clashes[0].fromHM, '08:00');
   assert.equal(clashes[0].toHM, '09:20');
+
+  // Active overlapping exam takes precedence over an active regular class at 08:15 +07:00
+  const overlapNow = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T08:15:00+07:00'));
+  assert.equal(overlapNow.kind, 'exam');
+  assert.equal(overlapNow.name, 'Algorithms Midterm');
+  assert.equal(overlapNow.state, 'now');
+
+  // Cancelled (GV báo vắng) or blacklisted classes do not trigger false exam-vs-class clashes
+  const absentCache = [
+    { ...cache.classes[0], absent: true }
+  ];
+  assert.equal(
+    analytics.findExamClassOverlaps(cache.exams, absentCache, { ignoreAbsent: true, blacklist: [] }, '').length,
+    0
+  );
+});
+
+test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range and purge invalidates session snapshot', async () => {
+  const { analytics, bg } = await modPromise;
+  const localData = {};
+  const sessionData = { lastCollection: { ts: Date.now(), weeks: [] } };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  const now = new Date('2026-11-09T06:00:00+07:00');
+  await analytics.saveCachedSchedule({
+    classes: [
+      { name: 'Dropped Class', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+      { name: 'Next Week Class', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }
+    ],
+    exams: [
+      { key: '136|midterm|501042||1', name: 'Old Midterm', code: '501042', start: '2026-11-12T08:00:00', end: '2026-11-12T09:00:00', examKind: 'midterm' },
+      { key: '136|final|502044||1', name: 'Keep Final', code: '502044', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+    ],
+    now
+  });
+
+  // Re-collecting Week 1 (2026-11-09..16) with empty classes drops 'Dropped Class' while preserving Week 2!
+  // Re-collecting midterm exams drops 'Old Midterm' while preserving 'Keep Final'!
+  await analytics.saveCachedSchedule({
+    classes: [],
+    replaceRanges: [{ from: '2026-11-09', to: '2026-11-16' }],
+    exams: [],
+    replaceExamKinds: ['midterm'],
+    now
+  });
+  const after = await analytics.loadCachedSchedule();
+  assert.deepEqual(after.classes.map(c => c.name), ['Next Week Class']);
+  assert.deepEqual(after.exams.map(e => e.name), ['Keep Final']);
+
+  // Purge clears storage.session.lastCollection and sets purgeEpoch in storage.local
+  localData.settings = { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en' };
+  sessionData.cachedAuth = {
+    token: 'p_tok',
+    expiresAt: Date.now() + 600_000,
+    clientId: '12345-test.apps.googleusercontent.com',
+    scopes: ['https://www.googleapis.com/auth/calendar.events']
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts) => {
+    if (opts.method === 'GET') {
+      return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+    }
+    return { ok: true, status: 204, headers: new Map(), json: async () => null };
+  };
+  try {
+    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    assert.equal('lastCollection' in sessionData, false);
+    assert.equal(typeof localData.purgeEpoch, 'number');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ─── v5 Feature Pack Unit Tests ──────────────────────────────────────────────
+
+test('v5: Schema v5 sanitizes subject notes, skippedSessions (+30d auto-prune & cap), freshnessDays, showRoomHelper', async () => {
+  const { settings, config } = await modPromise;
+  assert.equal(config.SETTINGS_SCHEMA_VERSION, 5);
+
+  const refNow = new Date('2026-12-01T08:00:00+07:00');
+  const raw = {
+    schemaVersion: 4,
+    subjects: {
+      '501042': { color: 'tomato', name: 'PPLT', reminder: '15', note: '  Bring laptop · ' + 'x'.repeat(200) }
+    },
+    skippedSessions: [
+      '2026-10-15|501042|1|3', // >30 days before 2026-12-01 -> pruned
+      '2026-11-25|501042|1|3', // within 30d -> kept
+      '2026-11-25|501042|1|3', // duplicate -> deduped
+      '2026-12-05|ttsh01|7|9', // lowercase code -> normalized upper
+      '2026-02-29|501042|1|3', // invalid leap date -> dropped
+      '2026-12-05|501042|5|3', // periodEnd < periodStart -> dropped
+      'malformed-key'
+    ],
+    freshnessDays: 3,
+    showRoomHelper: false
+  };
+  const clean = settings.sanitizeSettings(raw, refNow);
+  assert.equal(clean.schemaVersion, 5);
+  assert.equal(clean.subjects['501042'].note.length, 160);
+  assert.match(clean.subjects['501042'].note, /^Bring laptop/);
+  assert.deepEqual(clean.skippedSessions, [
+    '2026-11-25|501042|1|3',
+    '2026-12-05|TTSH01|7|9'
+  ]);
+  assert.equal(clean.freshnessDays, 3);
+  assert.equal(clean.showRoomHelper, false);
+
+  // Invalid freshnessDays falls back to default (7); 0 disables freshness alerts
+  assert.equal(settings.sanitizeSettings({ freshnessDays: 99 }, refNow).freshnessDays, 7);
+  assert.equal(settings.sanitizeSettings({ freshnessDays: 0 }, refNow).freshnessDays, 0);
+
+  // Cap at MAX_SKIPPED_SESSIONS (200)
+  const many = Array.from({ length: 220 }, (_, i) => `2026-12-${String((i % 20) + 1).padStart(2, '0')}|C${i}|1|2`);
+  assert.equal(settings.sanitizeSettings({ skippedSessions: many }, refNow).skippedSessions.length, config.MAX_SKIPPED_SESSIONS);
+
+  // Export/import round-trips v5 fields while keeping clientId stripped
+  const exported = settings.buildExportableSettings({
+    clientId: 'secret.apps.googleusercontent.com',
+    freshnessDays: 3,
+    showRoomHelper: false,
+    skippedSessions: ['2099-12-05|501042|1|3'],
+    subjects: { '501042': { color: 'peacock', name: 'PPLT', reminder: '30', note: 'Dr. Minh · Room F307' } }
+  });
+  assert.equal(exported.version, 5);
+  const imported = settings.parseImportedSettings(JSON.stringify(exported), 'keep.apps.googleusercontent.com');
+  assert.equal(imported.freshnessDays, 3);
+  assert.equal(imported.showRoomHelper, false);
+  assert.deepEqual(imported.skippedSessions, ['2099-12-05|501042|1|3']);
+  assert.equal(imported.subjects['501042'].note, 'Dr. Minh · Room F307');
+  assert.equal(imported.clientId, 'keep.apps.googleusercontent.com');
+});
+
+test('v5: sessionSkipKey + toggleSkippedSession + isExcluded skip only the exact session', async () => {
+  const { settings, shared, exp } = await modPromise;
+  const s = settings.sanitizeSettings({ upcomingOnly: false });
+  const mon = { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' };
+  const wed = { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 3, periodStart: 1, periodEnd: 3, exactDate: '2026-11-11' };
+  const undated = { name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3 };
+
+  assert.equal(settings.sessionSkipKey(mon), '2026-11-09|502044|1|3');
+  assert.equal(settings.sessionSkipKey(undated), '');
+
+  // Toggle skip ON for Monday only
+  assert.equal(settings.toggleSkippedSession(s, mon), true);
+  assert.equal(settings.isSessionSkipped(mon, s), true);
+  assert.equal(settings.isSessionSkipped(wed, s), false);
+  assert.equal(shared.isExcluded(mon, '', s), true);
+  assert.equal(shared.isExcluded(wed, '', s), false);
+
+  // Eligible export excludes only Monday's session
+  const eligible = [mon, wed].filter(c => !shared.isExcluded(c, '', s));
+  assert.equal(eligible.length, 1);
+  assert.equal(eligible[0].exactDate, '2026-11-11');
+  assert.equal(exp.buildGoogleEvents(eligible, s).length, 1);
+
+  // Toggle skip OFF restores Monday
+  assert.equal(settings.toggleSkippedSession(s, mon), false);
+  assert.equal(shared.isExcluded(mon, '', s), false);
+});
+
+test('v5: parseRoomInfo + buildDescription append personal subject note and room helper', async () => {
+  const { analytics, shared, settings, exp } = await modPromise;
+  assert.deepEqual(analytics.parseRoomInfo('F307'), { building: 'F', floor: '3', online: false, label: 'Bldg F · Fl 3' });
+  assert.deepEqual(analytics.parseRoomInfo('A0702'), { building: 'A', floor: '7', online: false, label: 'Bldg A · Fl 7' });
+  assert.deepEqual(analytics.parseRoomInfo('E0201'), { building: 'E', floor: '2', online: false, label: 'Bldg E · Fl 2' });
+  assert.deepEqual(analytics.parseRoomInfo('Zoom Online'), { building: '', floor: '', online: true, label: 'Online' });
+  assert.equal(analytics.parseRoomInfo('Stadium Field'), null);
+  assert.equal(analytics.parseRoomInfo(''), null);
+
+  const sWithHelper = settings.sanitizeSettings({
+    showRoomHelper: true,
+    subjects: { '501042': { color: 'tomato', name: 'PPLT', note: 'Lecturer: Dr. Lan' } }
+  });
+  const cls = {
+    name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042',
+    group: 'Nhóm 5', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09'
+  };
+  const descOn = shared.buildDescription(cls, sWithHelper);
+  assert(descOn.includes('Lecturer: Dr. Lan'));
+  assert(descOn.includes('Bldg F · Fl 3'));
+
+  const sNoHelper = settings.sanitizeSettings({
+    showRoomHelper: false,
+    subjects: { '501042': { color: 'tomato', name: 'PPLT', note: 'Lecturer: Dr. Lan' } }
+  });
+  const descOff = shared.buildDescription(cls, sNoHelper);
+  assert(descOff.includes('Lecturer: Dr. Lan'));
+  assert.equal(descOff.includes('Bldg F · Fl 3'), false);
+
+  // Propagates into Google Calendar payloads and ICS DESCRIPTION
+  const gEv = exp.buildGoogleEvents([cls], sWithHelper)[0];
+  assert(gEv.body.description.includes('Lecturer: Dr. Lan'));
+  assert(gEv.body.description.includes('Bldg F · Fl 3'));
+  const ics = exp.generateICS([cls], sWithHelper);
+  const unfoldedIcs = ics.replace(/\r\n /g, '');
+  assert(unfoldedIcs.includes('Lecturer: Dr. Lan'));
+  assert(unfoldedIcs.includes('Bldg F · Fl 3'));
+});
+
+test('v5: computeFreeSlots finds free days & >=90m windows; computeExamCountdown calculates Today/Tomorrow/D-N', async () => {
+  const { analytics, settings } = await modPromise;
+  // Week 2026-11-09 (Mon) .. 2026-11-16 (next Mon, half-open)
+  // Mon: P1-P3 (06:50-09:20) and P10-P12 (15:25-17:55) -> gap 09:20-15:25 (365m >= 90m)
+  // Tue: P1-P3 (06:50-09:20) and P4-P5 (09:30-11:10) -> gap 10m (<90m ignored), afternoon 11:10-17:55 (405m >= 90m)
+  // Wed..Sat: completely free (4 free days); Sun ignored
+  const classes = [
+    { name: 'A', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'B', code: '502044', dayOfWeek: 1, periodStart: 10, periodEnd: 12, exactDate: '2026-11-09' },
+    { name: 'C', code: '302053', dayOfWeek: 2, periodStart: 1, periodEnd: 3, exactDate: '2026-11-10' },
+    { name: 'D', code: '302054', dayOfWeek: 2, periodStart: 4, periodEnd: 5, exactDate: '2026-11-10' }
+  ];
+  const free = analytics.computeFreeSlots(classes, { from: '2026-11-09', to: '2026-11-16' });
+  assert.equal(free.freeDays, 4);
+  assert.equal(free.slots.length, 2);
+  assert.deepEqual(free.slots[0], { dateIso: '2026-11-09', dayOfWeek: 1, fromHM: '09:20', toHM: '15:25', minutes: 365 });
+  assert.deepEqual(free.slots[1], { dateIso: '2026-11-10', dayOfWeek: 2, fromHM: '11:10', toHM: '17:55', minutes: 405 });
+  assert.equal(free.longestSlot.minutes, 405);
+
+  // computeExamCountdown at 2026-11-10 07:00 +07:00
+  const now = new Date('2026-11-10T07:00:00+07:00');
+  const s = settings.sanitizeSettings({ blacklist: [{ type: 'code', match: 'SKIP01' }] });
+  const exams = [
+    { key: 'past', name: 'Past Exam', code: '000001', start: '2026-11-09T08:00:00', end: '2026-11-09T09:30:00' },
+    { key: 'hidden', name: 'Blacklisted', code: 'SKIP01', start: '2026-11-10T08:00:00', end: '2026-11-10T09:00:00' },
+    { key: 'today', name: 'Today Exam', code: '501042', start: '2026-11-10T09:00:00', end: '2026-11-10T10:30:00' },
+    { key: 'tomorrow', name: 'Tomorrow Exam', code: '502044', start: '2026-11-11T08:00:00', end: '2026-11-11T09:30:00' },
+    { key: 'later', name: 'Final Exam', code: '302053', start: '2026-11-17T13:30:00', end: '2026-11-17T15:00:00' }
+  ];
+  const cd = analytics.computeExamCountdown(exams, s, now);
+  assert.equal(cd.nextExam.key, 'today');
+  assert.equal(cd.nextExam.daysUntil, 0);
+  assert.equal(cd.byKey.get('today'), 0);
+  assert.equal(cd.byKey.get('tomorrow'), 1);
+  assert.equal(cd.byKey.get('later'), 7);
+  assert.equal(cd.byKey.has('past'), false);
+  assert.equal(cd.byKey.has('hidden'), false);
+});
+
+test('v5: diffCachedSchedules detects room change, newly absent (GV báo vắng), and newly makeup (GV dạy bù)', async () => {
+  const { analytics } = await modPromise;
+  const prev = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Old Only Week', code: '999001', room: 'C101', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-02', absent: false, note: '' }
+  ];
+  const next = [
+    { name: 'PPLT', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09', absent: true, note: 'GV báo vắng' },
+    { name: 'DB Lab', code: '302053', room: 'A707', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09', absent: false, note: 'GV dạy bù' }
+  ];
+  const diff = analytics.diffCachedSchedules(prev, next);
+  assert.equal(diff.roomChanges.length, 1);
+  assert.equal(diff.roomChanges[0].fromRoom, 'F301');
+  assert.equal(diff.roomChanges[0].toRoom, 'F307');
+  assert.equal(diff.newlyAbsent.length, 1);
+  assert.equal(diff.newlyAbsent[0].code, '502044');
+  assert.equal(diff.newlyMakeup.length, 1);
+  assert.equal(diff.newlyMakeup[0].code, '302053');
+  assert.equal(diff.totalChanges, 3);
+});
+
+test('v5: computeGridBlocks splits overlapping blocks side-by-side & autoAssignSubjectColors presets preserve notes/reminders', async () => {
+  const { png, settings, config } = await modPromise;
+  const grid = png.computeGridBlocks([
+    { name: 'A', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'B', code: '502044', dayOfWeek: 1, periodStart: 2, periodEnd: 4, exactDate: '2026-11-09' },
+    { name: 'C', code: '302053', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' }, // reuses subCol 0!
+    { name: 'Evening', code: '404001', dayOfWeek: 3, periodStart: 13, periodEnd: 15, exactDate: '2026-11-11' },
+    { name: 'OutOfRange', code: '999999', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2026-11-16' }
+  ], { from: '2026-11-09', to: '2026-11-16' });
+
+  assert.equal(grid.days.length, 7);
+  assert.equal(grid.days[0], '2026-11-09');
+  assert.equal(grid.maxPeriod, 15);
+  assert.equal(grid.blocks.length, 4); // OutOfRange excluded
+  const byCode = Object.fromEntries(grid.blocks.map(b => [b.cls.code, b]));
+  assert.equal(byCode['501042'].subCols, 2);
+  assert.equal(byCode['502044'].subCols, 2);
+  assert.notEqual(byCode['501042'].subCol, byCode['502044'].subCol);
+  assert.equal(byCode['302053'].subCol, byCode['501042'].subCol); // optimal column reuse
+  assert.equal(byCode['404001'].dayIndex, 2);
+  assert.equal(byCode['404001'].subCols, 1);
+
+  // autoAssignSubjectColors: distinct / vibrant / calm presets preserve reminder & note
+  const s = settings.sanitizeSettings({
+    subjects: {
+      '501042': { color: 'tomato', name: 'PPLT', reminder: '30', note: 'Keep this note' }
+    }
+  });
+  const added = settings.autoAssignSubjectColors(s, [
+    { code: '501042', name: 'PPLT' },
+    { code: '502044', name: 'Algo' },
+    { code: '302053', name: 'DB' }
+  ], 'distinct');
+  assert.equal(added, 2);
+  assert.equal(s.subjects['501042'].color, 'tomato'); // untouched
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.distinct[1]); // peacock (tomato used)
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.distinct[2]); // basil
+
+  // recolorAll with calm & vibrant presets preserves note & reminder on 501042
+  // Note: JS Object.keys orders integer-like keys ascending: 302053 -> [0], 501042 -> [1], 502044 -> [2]
+  const recoloredCalm = settings.autoAssignSubjectColors(s, null, 'calm', { recolorAll: true });
+  assert.equal(recoloredCalm, 3);
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.calm[0]);
+  assert.equal(s.subjects['501042'].color, config.PALETTE_PRESETS.calm[1]);
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.calm[2]);
+  assert.equal(s.subjects['501042'].reminder, '30');
+  assert.equal(s.subjects['501042'].note, 'Keep this note');
+
+  const recoloredVibrant = settings.autoAssignSubjectColors(s, null, 'vibrant', { recolorAll: true });
+  assert.equal(recoloredVibrant, 3);
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.vibrant[0]);
+  assert.equal(s.subjects['501042'].color, config.PALETTE_PRESETS.vibrant[1]);
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.vibrant[2]);
+  assert.equal(s.subjects['501042'].reminder, '30');
+  assert.equal(s.subjects['501042'].note, 'Keep this note');
+});
+
+test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth, and freshness alarm/badge logic', async () => {
+  const { bg, config } = await modPromise;
+  const localData = {
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      calendarId: 'primary',
+      freshnessDays: 7,
+      upcomingOnly: false,
+      language: 'en'
+    }
+  };
+  const sessionData = {
+    cachedAuth: {
+      token: 'v5_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: '12345-test.apps.googleusercontent.com',
+      scopes: ['https://www.googleapis.com/auth/calendar.events']
+    }
+  };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  // Ring buffer cap <= MAX_SYNC_HISTORY (10), newest-first
+  for (let i = 1; i <= 12; i++) {
+    await bg.recordSyncHistory({ id: `run-${i}`, ts: 1000 + i, kind: 'classes', action: 'sync', counts: { created: i } });
+  }
+  assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
+  assert.equal(localData.syncHistory[0].id, 'run-12');
+  assert.equal(localData.syncHistory[9].id, 'run-3');
+
+  // runSyncJob & executePurgeSyncedEvents both append to syncHistory
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts) => {
+    if (opts.method === 'GET') return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+    return { ok: true, status: 200, headers: new Map(), json: async () => ({ id: 'g1' }) };
+  };
+  try {
+    await bg.runSyncJob('v5-sync-job', {
+      kind: 'classes',
+      weeks: [{
+        index: 0,
+        range: { from: '2026-11-09', to: '2026-11-16' },
+        events: [{
+          key: '501042|PPLT|G1|2026-11-09T06:50:00|2026-11-09T09:20:00',
+          subjectKey: '501042|PPLT|G1',
+          body: { summary: 'PPLT', location: 'F307', colorId: '11', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+        }]
+      }]
+    });
+    assert.equal(localData.syncHistory[0].action, 'sync');
+    assert.equal(localData.syncHistory[0].counts.created, 1);
+    assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
+
+    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    assert.equal(localData.syncHistory[0].action, 'purge');
+    assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // history:clear rejects non-options sender, accepts options.html
+  const deniedClear = messageListener({ type: 'history:clear' }, { id: 'ext1', url: 'chrome-extension://ext1/popup.html' }, () => {});
+  assert.equal(deniedClear, false);
+  assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
+
+  const clearedRes = await new Promise(resolve => {
+    messageListener({ type: 'history:clear' }, { id: 'ext1', url: 'chrome-extension://ext1/options.html' }, resolve);
+  });
+  assert.equal(clearedRes.cleared, true);
+  assert.equal('syncHistory' in localData, false);
+
+  // syncFreshnessAlarm schedules when freshnessDays > 0 and clears when 0
+  alarmCalls.created.length = 0;
+  alarmCalls.cleared.length = 0;
+  const scheduled = await bg.syncFreshnessAlarm();
+  assert.equal(scheduled.scheduled, true);
+  assert.equal(alarmCalls.created.length, 1);
+  assert.equal(alarmCalls.created[0].name, 'tdtu-freshness-check');
+
+  // Stale cache sets scheduleAlert + '•' badge
+  const nowMs = Date.parse('2026-12-15T10:00:00Z');
+  localData.cachedSchedule = { updatedAt: nowMs - 9 * 86400000, classes: [], exams: [] };
+  const staleRes = await bg.checkScheduleFreshness(nowMs);
+  assert.equal(staleRes.stale, true);
+  assert.equal(staleRes.daysOld, 9);
+  assert.equal(localData.scheduleAlert.kind, 'stale');
+  assert.equal(currentBadgeText, '•');
+
+  // Fresh cache clears scheduleAlert + '•' badge
+  localData.cachedSchedule = { updatedAt: nowMs - 2 * 86400000, classes: [], exams: [] };
+  const freshRes = await bg.checkScheduleFreshness(nowMs);
+  assert.equal(freshRes.stale, false);
+  assert.equal('scheduleAlert' in localData, false);
+  assert.equal(currentBadgeText, '');
+
+  // Disabling freshnessDays clears alarm and stale alert
+  localData.settings.freshnessDays = 0;
+  const unscheduled = await bg.syncFreshnessAlarm();
+  assert.equal(unscheduled.scheduled, false);
+  assert.equal(alarmCalls.cleared.includes('tdtu-freshness-check'), true);
 });

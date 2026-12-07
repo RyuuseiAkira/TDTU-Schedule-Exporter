@@ -20,7 +20,8 @@
     "activeTab",
     "scripting",
     "storage",
-    "identity"
+    "identity",
+    "alarms"
   ],
   "host_permissions": [
     "https://stdportal.tdtu.edu.vn/*",

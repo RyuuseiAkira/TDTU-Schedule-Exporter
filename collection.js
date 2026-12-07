@@ -1,9 +1,10 @@
 // collection.js — dedicated full-tab Automatic Timetable & Exam Collection workspace (v3).
 import { PERIOD_TIMES } from './lib/config.mjs';
 import {
-  applyRawSettings, classBaseDate, classDateIso, colorForClass, dateCutoff, eligibleDate, ext,
-  findOverlaps, h, isBlacklisted, isExcluded, loadSettings, markUIFeedback,
-  offsetCalendarDate, SETTINGS, vietnamDate
+  applyRawSettings, autoAssignSubjectColors, classBaseDate, classDateIso, colorForClass,
+  dateCutoff, eligibleDate, ext, findOverlaps, h, isBlacklisted, isExcluded, isSessionSkipped,
+  loadSettings, markUIFeedback, offsetCalendarDate, parseRoomInfo, saveSettings, sessionSkipKey,
+  SETTINGS, toggleSkippedSession, vietnamDate
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, uiIcon } from './lib/icons.mjs';
@@ -17,8 +18,10 @@ import {
 import { createColorPopover } from './lib/color-popover.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
 import {
-  computeWeekSummary, findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
+  computeExamCountdown, computeFreeSlots, computeWeekSummary, diffCachedSchedules,
+  findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
 } from './lib/analytics.mjs';
+import { computeGridBlocks, downloadBlob, renderTimetablePngBlob } from './lib/timetable-png.mjs';
 
 const $ = id => document.getElementById(id);
 hydrateIcons();
@@ -63,7 +66,11 @@ function writeSessionSnapshot({ weeks, examTabs, syncedClassPayloads, syncedExam
 function formatAge(ts) {
   const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
   if (mins < 1) return SETTINGS.language === 'vi' ? 'vừa xong' : 'just now';
-  return SETTINGS.language === 'vi' ? mins + ' phút trước' : mins + 'm ago';
+  if (mins < 60) return SETTINGS.language === 'vi' ? mins + ' phút trước' : mins + 'm ago';
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return SETTINGS.language === 'vi' ? hours + ' giờ trước' : hours + 'h ago';
+  const days = Math.round(hours / 24);
+  return SETTINGS.language === 'vi' ? days + ' ngày trước' : days + 'd ago';
 }
 
 // ─── Agenda & Exam Card Renderers ─────────────────────────────────────────────
@@ -112,7 +119,49 @@ function formatBreakdownDetails(breakdown) {
   return parts.join(', ');
 }
 
-function renderAgendaClassCard(cls, conflict) {
+function formatScheduleDiffDetails(diff) {
+  if (!diff || !diff.totalChanges) return '';
+  const parts = [];
+  if (diff.roomChanges.length > 0) {
+    const key = diff.roomChanges.length === 1 ? 'collection.changeRooms' : 'collection.changeRoomsPlural';
+    parts.push(tr(key, { count: diff.roomChanges.length }));
+  }
+  if (diff.newlyAbsent.length > 0) {
+    parts.push(tr('collection.changeAbsent', { count: diff.newlyAbsent.length }));
+  }
+  if (diff.newlyMakeup.length > 0) {
+    parts.push(tr('collection.changeMakeup', { count: diff.newlyMakeup.length }));
+  }
+  return parts.join(', ');
+}
+
+function createSkipButton(cls, onSkipSession) {
+  if (!cls?.exactDate || typeof onSkipSession !== 'function') return null;
+  const btn = h('button', {
+    type: 'button',
+    class: 'agenda-skip-btn',
+    'aria-label': tr('collection.skipSession'),
+    title: tr('collection.skipSession')
+  }, [uiIcon('hide')]);
+  btn.addEventListener('click', event => {
+    event.stopPropagation();
+    onSkipSession(cls);
+  });
+  return btn;
+}
+
+function appendRoomBadges(meta, room) {
+  if (!room) return;
+  const info = SETTINGS.showRoomHelper ? parseRoomInfo(room) : null;
+  const roomAttrs = { class: 'badge room' };
+  if (info?.label) roomAttrs.title = room + ' — ' + info.label;
+  meta.appendChild(h('span', roomAttrs, [uiIcon('pin'), document.createTextNode(room)]));
+  if (info?.label) {
+    meta.appendChild(h('span', { class: 'badge room-hint', text: info.label, title: info.label }));
+  }
+}
+
+function renderAgendaClassCard(cls, conflict, onSkipSession) {
   const pt = PERIOD_TIMES[cls.periodStart] || { s: '?', e: '?' };
   const pte = PERIOD_TIMES[cls.periodEnd] || pt;
   const examClash = examClassClashByClass.get(cls) || null;
@@ -149,31 +198,105 @@ function renderAgendaClassCard(cls, conflict) {
   ]);
 
   const meta = h('div', { class: 'class-meta' });
-  if (cls.room) meta.appendChild(h('span', { class: 'badge room' }, [uiIcon('pin'), document.createTextNode(cls.room)]));
+  appendRoomBadges(meta, cls.room);
   if (cls.group) meta.appendChild(h('span', { class: 'badge group', text: cls.group }));
   if (cls.note) meta.appendChild(h('span', { class: 'badge note' }, [uiIcon('alert'), document.createTextNode(cls.note)]));
 
   const mainCol = h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]);
   card.append(timeCol, mainCol);
 
-  const statusBadges = [];
+  const statusItems = [];
   if (conflict) {
-    statusBadges.push(h('span', { class: 'badge conflict' }, [uiIcon('conflict'), document.createTextNode(tr('popup.conflictBadge'))]));
+    statusItems.push(h('span', { class: 'badge conflict' }, [uiIcon('conflict'), document.createTextNode(tr('popup.conflictBadge'))]));
   }
   if (examClash) {
-    statusBadges.push(h('span', {
+    statusItems.push(h('span', {
       class: 'badge exam-clash',
       text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
     }));
   }
-  statusBadges.push(...buildDiffBadges(diff, cls.room));
-  if (statusBadges.length) {
-    card.append(h('div', { class: 'agenda-status-col' }, statusBadges));
+  statusItems.push(...buildDiffBadges(diff, cls.room));
+  const skipBtn = createSkipButton(cls, onSkipSession);
+  if (skipBtn) statusItems.push(skipBtn);
+  if (statusItems.length) {
+    card.append(h('div', { class: 'agenda-status-col' }, statusItems));
   }
   return card;
 }
 
-function collectionWeekPreview({ range, classes }, index) {
+function renderGridBlock(block, minPeriod, clashing, onSkipSession) {
+  const { cls, dayIndex, periodStart, periodEnd, subCol, subCols } = block;
+  const pt = PERIOD_TIMES[periodStart] || { s: '?', e: '?' };
+  const pte = PERIOD_TIMES[periodEnd] || pt;
+  const conflict = clashing.has(cls);
+  const examClash = examClassClashByClass.get(cls) || null;
+  const itemKey = toCalendarItem(cls, 'class', SETTINGS).key;
+  const diff = previewDiffMap[itemKey] || null;
+  const roomInfo = SETTINGS.showRoomHelper && cls.room ? parseRoomInfo(cls.room) : null;
+  const span = periodEnd - periodStart + 1;
+
+  const el = document.createElement('article');
+  el.className = 'grid-block' + (conflict || examClash ? ' is-conflict' : '') + (span <= 1 ? ' is-compact' : '') + (subCols > 1 ? ' is-split' : '');
+  el.style.setProperty('--col', String(dayIndex + 2));
+  el.style.setProperty('--row-start', String(periodStart - minPeriod + 2));
+  el.style.setProperty('--row-end', String(periodEnd - minPeriod + 3));
+  el.style.setProperty('--sub-col', String(subCol));
+  el.style.setProperty('--sub-cols', String(subCols));
+  el.style.setProperty('--subject-color', colorForClass(cls, SETTINGS).hex);
+  el.setAttribute('title', [cls.name, pt.s + '–' + pte.e, cls.room, roomInfo?.label, cls.note].filter(Boolean).join(' · '));
+
+  const colorBtn = h('button', {
+    type: 'button',
+    class: 'agenda-color-btn',
+    'aria-label': cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor'),
+    title: cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor')
+  }, [h('span', { class: 'agenda-subject-dot', 'aria-hidden': 'true' })]);
+  if (cls.code) {
+    colorBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      colorPopover?.open(cls, colorBtn);
+    });
+  } else {
+    colorBtn.disabled = true;
+  }
+
+  const headChildren = [
+    colorBtn,
+    h('span', { class: 'grid-block-time', text: pt.s + '–' + pte.e })
+  ];
+  const skipBtn = createSkipButton(cls, onSkipSession);
+  if (skipBtn) {
+    skipBtn.classList.add('grid-skip-btn');
+    headChildren.push(skipBtn);
+  }
+  el.appendChild(h('div', { class: 'grid-block-head' }, headChildren));
+  el.appendChild(h('div', { class: 'grid-block-title', text: cls.name }));
+
+  const meta = h('div', { class: 'grid-block-meta' });
+  if (cls.room) {
+    const roomAttrs = { class: 'badge room' };
+    if (roomInfo?.label) roomAttrs.title = cls.room + ' — ' + roomInfo.label;
+    meta.appendChild(h('span', roomAttrs, [document.createTextNode(cls.room)]));
+    if (roomInfo?.label && subCols === 1 && span >= 2) {
+      meta.appendChild(h('span', { class: 'badge room-hint', text: roomInfo.label, title: roomInfo.label }));
+    }
+  }
+  if (conflict) {
+    meta.appendChild(h('span', { class: 'badge conflict', text: tr('popup.conflictBadge') }));
+  }
+  if (examClash) {
+    meta.appendChild(h('span', {
+      class: 'badge exam-clash',
+      text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
+    }));
+  }
+  for (const badge of buildDiffBadges(diff, cls.room)) meta.appendChild(badge);
+  if (meta.childNodes.length) el.appendChild(meta);
+
+  return el;
+}
+
+function collectionWeekPreview({ range, classes }, index, { getViewMode, onSkipSession }) {
   const listId = 'review-classes-' + index;
   const strip = h('div', { class: 'week-strip', role: 'group' });
   const allDays = h('button', { type: 'button', 'aria-controls': listId });
@@ -194,8 +317,72 @@ function collectionWeekPreview({ range, classes }, index) {
     return { dates: fmt.fullRange.formatRange(start, end), shortDates: fmt.shortRange.formatRange(start, end) };
   }
 
+  function renderGrid() {
+    const title = tr('collection.weekShort', { week: index + 1 });
+    cards.setAttribute('aria-label', title + ' · ' + tr('popup.classListLabel'));
+    dayControls.hidden = true;
+    const clashing = renderScheduleConflicts(warn, findOverlaps(eligible), 'collection.conflictHint');
+    const layout = computeGridBlocks(eligible, range);
+    const periodCount = layout.maxPeriod - layout.minPeriod + 1;
+    const fmt = getDateFormatters();
+    const todayIso = vietnamDate();
+
+    const grid = h('div', { class: 'timetable-grid' });
+    grid.style.setProperty('--period-count', String(periodCount));
+
+    const corner = h('div', { class: 'grid-corner', 'aria-hidden': 'true' });
+    grid.appendChild(corner);
+
+    for (let d = 0; d < 7; d++) {
+      const iso = layout.days[d];
+      const dateObj = new Date(iso + 'T00:00:00Z');
+      const isToday = iso === todayIso;
+      const head = h('div', { class: 'grid-day-head' + (isToday ? ' is-today' : '') }, [
+        h('span', { class: 'grid-day-name', text: fmt.weekdayShort.format(dateObj) }),
+        h('span', { class: 'grid-day-date', text: iso.slice(8, 10) + '/' + iso.slice(5, 7) })
+      ]);
+      head.style.setProperty('--col', String(d + 2));
+      grid.appendChild(head);
+
+      const colBg = h('div', { class: 'grid-col-bg' + (isToday ? ' is-today' : ''), 'aria-hidden': 'true' });
+      colBg.style.setProperty('--col', String(d + 2));
+      colBg.style.setProperty('--row-end', String(periodCount + 2));
+      grid.appendChild(colBg);
+    }
+
+    for (let p = layout.minPeriod; p <= layout.maxPeriod; p++) {
+      const rowIdx = p - layout.minPeriod + 2;
+      const pt = PERIOD_TIMES[p] || { s: '', e: '' };
+      const isBreak = p === 7 || p === 13;
+      const axis = h('div', { class: 'grid-period-cell' + (isBreak ? ' is-session-break' : '') }, [
+        h('span', { class: 'grid-period-tag', text: tr('collection.gridPeriodLabel', { period: p }) }),
+        h('span', { class: 'grid-period-time', text: pt.s })
+      ]);
+      axis.style.setProperty('--row', String(rowIdx));
+      grid.appendChild(axis);
+
+      const rowLine = h('div', {
+        class: 'grid-row-bg' + (p % 2 === 0 ? ' is-alt' : '') + (isBreak ? ' is-session-break' : ''),
+        'aria-hidden': 'true'
+      });
+      rowLine.style.setProperty('--row', String(rowIdx));
+      grid.appendChild(rowLine);
+    }
+
+    for (const block of layout.blocks) {
+      grid.appendChild(renderGridBlock(block, layout.minPeriod, clashing, onSkipSession));
+    }
+
+    const wrap = h('div', { class: 'timetable-grid-wrap' }, [grid]);
+    cards.replaceChildren(wrap);
+  }
+
   function renderDay(key, focus = false) {
     selectedDay = key;
+    if (getViewMode() === 'grid' && eligible.length > 0) {
+      renderGrid();
+      return;
+    }
     const title = tr('collection.weekShort', { week: index + 1 });
     strip.setAttribute('aria-label', title + ' · ' + tr('popup.chooseDay'));
     cards.setAttribute('aria-label', title + ' · ' + tr('popup.classListLabel'));
@@ -214,7 +401,7 @@ function collectionWeekPreview({ range, classes }, index) {
           h('h3', { text: getDateFormatters().longDate.format(classBaseDate(classesOnDay[0])) }),
           h('span', { class: 'agenda-day-count', text: classCount(classesOnDay.length) })
         ]),
-        h('div', { class: 'agenda-list' }, classesOnDay.map(cls => renderAgendaClassCard(cls, clashing.has(cls))))
+        h('div', { class: 'agenda-list' }, classesOnDay.map(cls => renderAgendaClassCard(cls, clashing.has(cls), onSkipSession)))
       ])));
     } else {
       const messageKey = !classes.length ? 'collection.noClasses'
@@ -232,6 +419,8 @@ function collectionWeekPreview({ range, classes }, index) {
 
   return {
     body,
+    range,
+    classes,
     dates: () => dateLabels().dates,
     shortDates: () => dateLabels().shortDates,
     refresh(cutoff) {
@@ -240,6 +429,9 @@ function collectionWeekPreview({ range, classes }, index) {
       overlapsCount = findOverlaps(eligible).length;
       renderDay(selectedDay);
       return eligible.length;
+    },
+    renderView() {
+      renderDay(selectedDay);
     },
     eligibleClasses() { return eligible; },
     eligibleCount() { return eligible.length; },
@@ -271,11 +463,14 @@ function examTabPreview(examData) {
         cards.replaceChildren(h('div', { class: 'review-empty' }, [uiIcon('exam'), h('span', { text: tr(key) })]));
         return 0;
       }
+      const { byKey: countdownByKey } = computeExamCountdown(eligible, SETTINGS);
       const fmt = getDateFormatters().examDate;
       const list = h('div', { class: 'agenda-list' }, eligible.map(exam => {
         const clash = examClassClashByExam.get(exam) || null;
         const itemKey = toCalendarItem(exam, 'exam', SETTINGS).key;
         const diff = previewDiffMap[itemKey] || null;
+        const countdownKey = exam.key || [exam.code || '', exam.name || '', exam.group || '', exam.start, exam.end].join('|');
+        const daysUntil = countdownByKey.get(countdownKey);
         const card = document.createElement('div');
         card.className = 'class-card agenda-class' + (clash ? ' is-conflict' : '');
         card.style.setProperty('--subject-color', colorForClass(exam, SETTINGS).hex);
@@ -296,10 +491,21 @@ function examTabPreview(examData) {
         colorBtn.addEventListener('click', ev => { ev.stopPropagation(); colorPopover?.open(exam, colorBtn); });
         const nameRow = h('div', { class: 'class-name' }, [colorBtn, h('span', { class: 'agenda-subject-text', text: exam.name })]);
         const meta = h('div', { class: 'class-meta' });
-        if (exam.room) meta.appendChild(h('span', { class: 'badge room' }, [uiIcon('pin'), document.createTextNode(exam.room)]));
+        appendRoomBadges(meta, exam.room);
         if (exam.group) meta.appendChild(h('span', { class: 'badge group', text: exam.group }));
         card.append(timeCol, h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]));
         const statusBadges = [];
+        if (typeof daysUntil === 'number') {
+          const countdownText = daysUntil === 0
+            ? tr('exam.countdownToday')
+            : daysUntil === 1
+              ? tr('exam.countdownTomorrow')
+              : tr('exam.countdownDays', { days: daysUntil });
+          statusBadges.push(h('span', {
+            class: 'badge exam-countdown' + (daysUntil <= 3 ? ' is-urgent' : ''),
+            text: countdownText
+          }));
+        }
         if (clash) {
           statusBadges.push(h('span', {
             class: 'badge exam-clash',
@@ -322,7 +528,7 @@ function examTabPreview(examData) {
 
 // ─── Main Workspace Controller ────────────────────────────────────────────────
 async function startWorkspace() {
-  const stored = await ext.storage.local.get(['settings', 'syncJob']);
+  const stored = await ext.storage.local.get(['settings', 'syncJob', 'syncHistory']);
   applyRawSettings(stored?.settings);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
 
@@ -332,7 +538,12 @@ async function startWorkspace() {
   const titleEl = $('review-title');
   const weekInfoEl = $('weekInfo');
   const cutoffEl = $('cutoffLabel');
+  const lastSyncedLabel = $('lastSyncedLabel');
   const agendaEl = $('review-agenda');
+  const skippedSessionsBar = $('skippedSessionsBar');
+  const viewSwitch = $('viewSwitch');
+  const viewAgendaBtn = $('viewAgendaBtn');
+  const viewGridBtn = $('viewGridBtn');
   const navControls = $('navControls');
   const prevBtn = $('prevWeekBtn');
   const nextBtn = $('nextWeekBtn');
@@ -353,6 +564,7 @@ async function startWorkspace() {
   const downloadAllBtn = $('downloadAllBtn');
   const downloadAllLabel = $('downloadAllLabel');
   const recollectBtn = $('recollectBtn');
+  const autoColorBtn = $('autoColorBtn');
   const weeksNav = $('weeksNav');
   const weeksNavTitle = $('weeksNavTitle');
   const weeksTotal = $('weeksTotal');
@@ -361,6 +573,7 @@ async function startWorkspace() {
   const exportDialogHint = $('exportDialogHint');
   const exportICSBtn = $('exportICS');
   const exportCSVBtn = $('exportCSV');
+  const exportPNGBtn = $('exportPNG');
   const modeClassesBtn = $('modeClassesBtn');
   const modeExamsBtn = $('modeExamsBtn');
   const weekSummaryStrip = $('weekSummaryStrip');
@@ -373,17 +586,33 @@ async function startWorkspace() {
   const reviewTab = await ext.tabs.getCurrent().catch(() => null);
   let cachedSchedule = await loadCachedSchedule();
   let mode = new URLSearchParams(location.search).get('mode') === 'exams' ? 'exams' : 'classes';
+  let viewMode = 'agenda';
+  let lastSyncTs = Array.isArray(stored?.syncHistory) && typeof stored.syncHistory[0]?.ts === 'number'
+    ? stored.syncHistory[0].ts : 0;
   let weeks = [];
   let previews = [];
   let examTabs = [];
   let examPreviews = [];
   let activeIndex = 0;
-  let collectProgress = { current: 0, total: 0 };
+  let lastCrossOverlaps = [];
   const syncedClassPayloads = new Map();
   const syncedExamPayloads = new Map();
 
+  function renderLastSynced() {
+    if (!lastSyncTs) {
+      lastSyncedLabel.hidden = true;
+      lastSyncedLabel.replaceChildren();
+      return;
+    }
+    lastSyncedLabel.replaceChildren(
+      uiIcon('clock'),
+      h('span', { text: tr('collection.lastSynced', { age: formatAge(lastSyncTs) }) })
+    );
+    lastSyncedLabel.hidden = false;
+  }
+  renderLastSynced();
+
   function setCollectProgress(current, total) {
-    collectProgress = { current, total };
     if (!total || total <= 0) {
       collectProgressWrap.hidden = true;
       return;
@@ -396,9 +625,11 @@ async function startWorkspace() {
   }
 
   function recomputeCrossOverlaps() {
+    const cutoff = dateCutoff(SETTINGS);
     const classList = weeks.length ? weeks.flatMap(w => w.classes) : (cachedSchedule.classes || []);
     const examList = examTabs.length ? examTabs.flatMap(t => t.exams) : (cachedSchedule.exams || []);
-    const overlaps = findExamClassOverlaps(examList, classList);
+    const overlaps = findExamClassOverlaps(examList, classList, SETTINGS, cutoff);
+    lastCrossOverlaps = overlaps;
     examClassClashByClass = new Map();
     examClassClashByExam = new Map();
     for (const ov of overlaps) {
@@ -406,7 +637,6 @@ async function startWorkspace() {
       if (!examClassClashByExam.has(ov.exam)) examClassClashByExam.set(ov.exam, ov);
     }
     if (!overlaps.length) {
-      examClassClashBanner.hidden = true;
       examClassClashBanner.replaceChildren();
       return;
     }
@@ -417,7 +647,6 @@ async function startWorkspace() {
         h('span', { text: `${ov.dateIso} ${ov.fromHM}–${ov.toHM}: ${ov.exam.name} ↔ ${ov.cls.name}` })
       ))
     );
-    examClassClashBanner.hidden = false;
   }
 
   function renderWeekSummary(currentItem) {
@@ -425,17 +654,19 @@ async function startWorkspace() {
       weekSummaryStrip.hidden = true;
       return;
     }
-    const summary = computeWeekSummary(currentItem.eligibleClasses());
+    const eligibleList = currentItem.eligibleClasses();
+    const summary = computeWeekSummary(eligibleList);
     if (!summary.sessionCount) {
       weekSummaryStrip.hidden = true;
       return;
     }
+    const dayNames = scheduleDayNames();
     const chips = [
       h('span', { class: 'week-summary-chip', text: tr('collection.summaryHours', { hours: summary.totalHours, periods: summary.totalPeriods }) }),
       h('span', { class: 'week-summary-chip', text: tr('collection.summaryDays', { days: summary.activeDays }) })
     ];
     if (summary.busiestDay) {
-      const dayName = scheduleDayNames()[summary.busiestDay.dayOfWeek] || summary.busiestDay.dateIso;
+      const dayName = dayNames[summary.busiestDay.dayOfWeek] || summary.busiestDay.dateIso;
       chips.push(h('span', {
         class: 'week-summary-chip muted',
         text: tr('collection.summaryBusiest', { day: dayName, periods: summary.busiestDay.periods })
@@ -449,8 +680,79 @@ async function startWorkspace() {
           : tr('collection.summaryBreaks', { count: summary.breakCount })
       }));
     }
+    const free = computeFreeSlots(eligibleList, currentItem.range);
+    if (free.freeDays > 0 || free.slots.length > 0) {
+      const windowLines = [
+        ...free.freeDates.map(d => (dayNames[d.dayOfWeek] || d.dateIso) + ' 06:50–17:55'),
+        ...free.slots.map(s => (dayNames[s.dayOfWeek] || s.dateIso) + ' ' + s.fromHM + '–' + s.toHM)
+      ];
+      const freeTitle = tr('collection.freeSlotsTitle') + (windowLines.length ? ': ' + windowLines.join(', ') : '');
+      if (free.freeDays > 0) {
+        chips.push(h('span', {
+          class: 'week-summary-chip free-slot',
+          title: freeTitle,
+          text: free.freeDays === 1
+            ? tr('collection.freeOneDayChip')
+            : tr('collection.freeDaysChip', { count: free.freeDays })
+        }));
+      }
+      if (free.slots.length > 0) {
+        chips.push(h('span', {
+          class: 'week-summary-chip muted free-slot',
+          title: freeTitle,
+          text: free.slots.length === 1
+            ? tr('collection.freeOneSlotChip')
+            : tr('collection.freeSlotsChip', { count: free.slots.length })
+        }));
+      }
+    }
     weekSummaryStrip.replaceChildren(...chips);
     weekSummaryStrip.hidden = false;
+  }
+
+  function renderSkippedSessionsBar(cutoff) {
+    if (mode !== 'classes' || collecting || !weeks[activeIndex]) {
+      skippedSessionsBar.hidden = true;
+      skippedSessionsBar.replaceChildren();
+      return;
+    }
+    const weekClasses = weeks[activeIndex].classes || [];
+    const skippedKeys = new Set();
+    let skippedCount = 0;
+    for (const cls of weekClasses) {
+      if (!cls?.exactDate || !isSessionSkipped(cls, SETTINGS)) continue;
+      if (!eligibleDate(classDateIso(cls), cutoff) || isBlacklisted(cls, SETTINGS)) continue;
+      if (SETTINGS.ignoreAbsent && cls.absent) continue;
+      const key = sessionSkipKey(cls);
+      if (key) {
+        skippedKeys.add(key);
+        skippedCount++;
+      }
+    }
+    if (!skippedCount) {
+      skippedSessionsBar.hidden = true;
+      skippedSessionsBar.replaceChildren();
+      return;
+    }
+    const labelText = skippedCount === 1
+      ? tr('collection.skippedBarOne')
+      : tr('collection.skippedBarMany', { count: skippedCount });
+    const restoreBtn = h('button', {
+      type: 'button',
+      class: 'btn-restore-skipped'
+    }, [uiIcon('restore'), document.createTextNode(tr('collection.restoreSkippedBtn'))]);
+    restoreBtn.addEventListener('click', async () => {
+      const wasSynced = shell.dataset.phase === 'synced';
+      SETTINGS.skippedSessions = (SETTINGS.skippedSessions || []).filter(k => !skippedKeys.has(k));
+      await saveSettings(SETTINGS);
+      previewDiffMap = Object.create(null);
+      refreshCurrentPreviews(wasSynced);
+    });
+    skippedSessionsBar.replaceChildren(
+      h('span', { class: 'skipped-sessions-copy' }, [uiIcon('hide'), h('span', { text: labelText })]),
+      restoreBtn
+    );
+    skippedSessionsBar.hidden = false;
   }
   let collecting = true;
   let syncing = false;
@@ -519,6 +821,30 @@ async function startWorkspace() {
     render();
   }
 
+  async function handleSkipSession(cls) {
+    const wasSynced = shell.dataset.phase === 'synced';
+    toggleSkippedSession(SETTINGS, cls);
+    await saveSettings(SETTINGS);
+    previewDiffMap = Object.create(null);
+    refreshCurrentPreviews(wasSynced);
+  }
+
+  function makeWeekPreview(week, index) {
+    return collectionWeekPreview(week, index, {
+      getViewMode: () => viewMode,
+      onSkipSession: handleSkipSession
+    });
+  }
+
+  function setViewMode(nextMode) {
+    if (viewMode === nextMode) return;
+    viewMode = nextMode;
+    previews.forEach(p => p.renderView());
+    render();
+  }
+  viewAgendaBtn.addEventListener('click', () => setViewMode('agenda'));
+  viewGridBtn.addEventListener('click', () => setViewMode('grid'));
+
   colorPopover = createColorPopover({
     popover: $('colorPopover'),
     grid: $('colorPopoverGrid'),
@@ -526,6 +852,7 @@ async function startWorkspace() {
     closeBtn: $('colorPopoverClose'),
     onSaved: () => {
       const wasSynced = shell.dataset.phase === 'synced';
+      previewDiffMap = Object.create(null);
       refreshCurrentPreviews(wasSynced);
     }
   });
@@ -635,11 +962,16 @@ async function startWorkspace() {
     skeletonList.hidden = !collecting || hasCollectError;
     if (!collecting || hasCollectError) collectProgressWrap.hidden = true;
     agendaEl.hidden = activeList.length === 0;
+    viewSwitch.hidden = mode !== 'classes' || collecting || previews.length === 0;
+    viewAgendaBtn.setAttribute('aria-pressed', String(viewMode === 'agenda'));
+    viewGridBtn.setAttribute('aria-pressed', String(viewMode === 'grid'));
     renderWeekSummary(currentItem);
-    if (collecting || !activeList.length) examClassClashBanner.hidden = true;
+    renderSkippedSessionsBar(cutoff);
+    examClassClashBanner.hidden = collecting || !activeList.length || !lastCrossOverlaps.length;
     weekInfoEl.hidden = !currentItem;
     cutoffEl.hidden = !cutoff || !activeList.length;
     cutoffEl.textContent = tr('common.fromDate', { date: cutoff });
+    renderLastSynced();
 
     stepEls.forEach((el, idx) => {
       el.classList.toggle('is-done', !hasCollectError && idx < currentStep);
@@ -693,13 +1025,19 @@ async function startWorkspace() {
     syncHint.hidden = syncBtn.hidden;
     syncBlock.hidden = syncBtn.hidden;
 
-    const exportableCount = mode === 'exams' ? allEligibleExams().length : allEligibleClasses().length;
+    const activeEligible = mode === 'exams' ? allEligibleExams() : allEligibleClasses();
+    const exportableCount = activeEligible.length;
+    const hasUncolored = activeEligible.some(item => item.code && !colorForClass(item, SETTINGS).assigned);
     railTools.hidden = !hasData || collecting;
     downloadAllBtn.hidden = false;
     downloadAllLabel.textContent = tr(mode === 'exams' ? 'collection.downloadExamsBtn' : 'collection.downloadAllBtn');
     exportDialogHint.textContent = tr(mode === 'exams' ? 'dialog.hintExams' : 'dialog.hintAllWeeks');
     downloadAllBtn.disabled = exportableCount === 0;
+    exportPNGBtn.hidden = mode === 'exams';
+    exportPNGBtn.disabled = mode === 'exams' || !weeks[activeIndex];
     recollectBtn.disabled = collecting || syncing || previewing;
+    autoColorBtn.hidden = !hasData || collecting || !hasUncolored;
+    autoColorBtn.disabled = collecting || syncing || previewing;
 
     cancelCollectBtn.hidden = !collecting;
     cancelSyncBtn.hidden = !syncing;
@@ -755,10 +1093,23 @@ async function startWorkspace() {
           render();
         }
       }
+      if (ch.purgeEpoch && !syncing) {
+        syncedClassPayloads.clear();
+        syncedExamPayloads.clear();
+        previewDiffMap = Object.create(null);
+        refreshCurrentPreviews(false);
+      }
+      if (ch.syncHistory) {
+        const nextHist = ch.syncHistory.newValue;
+        lastSyncTs = Array.isArray(nextHist) && typeof nextHist[0]?.ts === 'number' ? nextHist[0].ts : 0;
+        renderLastSynced();
+      }
       if (ch.settings && !syncing) {
         const wasSynced = shell.dataset.phase === 'synced';
+        previewDiffMap = Object.create(null);
         loadSettings().then(() => {
           applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+          renderLastSynced();
           if (!weeks.length && !examTabs.length) { render(); return; }
           refreshCurrentPreviews(wasSynced);
         });
@@ -806,7 +1157,7 @@ async function startWorkspace() {
           createdTabIds
         });
         currentStep = 2;
-        await saveCachedSchedule({ exams: examTabs.flatMap(t => t.exams) });
+        await saveCachedSchedule({ exams: examTabs.flatMap(t => t.exams), replaceAllExams: true });
         cachedSchedule = await loadCachedSchedule();
         recomputeCrossOverlaps();
         examPreviews = examTabs.map(examTabPreview);
@@ -831,15 +1182,24 @@ async function startWorkspace() {
           createdTabIds
         });
         currentStep = 2;
-        await saveCachedSchedule({ classes: weeks.flatMap(w => w.classes) });
+        const prevClasses = Array.isArray(cachedSchedule?.classes) ? cachedSchedule.classes : [];
+        const nextClasses = weeks.flatMap(w => w.classes);
+        const scheduleDiff = diffCachedSchedules(prevClasses, nextClasses);
+        await saveCachedSchedule({
+          classes: nextClasses,
+          replaceRanges: weeks.map(w => w.range)
+        });
         cachedSchedule = await loadCachedSchedule();
         recomputeCrossOverlaps();
-        previews = weeks.map(collectionWeekPreview);
+        previews = weeks.map(makeWeekPreview);
         const counts = previews.map(p => p.refresh(dateCutoff(SETTINGS)));
         activeIndex = Math.max(0, counts.findIndex(c => c > 0));
         agendaEl.replaceChildren(...previews.map(p => p.body));
         persistSession();
-        setStatus('success', tr('collection.readyStatus'));
+        const diffDetails = formatScheduleDiffDetails(scheduleDiff);
+        setStatus('success', diffDetails
+          ? tr('collection.scheduleChanges', { details: diffDetails })
+          : tr('collection.readyStatus'));
       }
     } catch (error) {
       hasCollectError = true;
@@ -863,13 +1223,26 @@ async function startWorkspace() {
   retryBtn.addEventListener('click', collect);
   recollectBtn.addEventListener('click', collect);
 
+  autoColorBtn.addEventListener('click', async () => {
+    const items = (mode === 'exams' ? allEligibleExams() : allEligibleClasses())
+      .filter(item => item.code && !colorForClass(item, SETTINGS).assigned);
+    if (!items.length) return;
+    const count = autoAssignSubjectColors(SETTINGS, items);
+    if (!count) return;
+    previewDiffMap = Object.create(null);
+    refreshCurrentPreviews(false);
+    setStatus('success', tr('collection.autoColorDone', { count }));
+    await saveSettings(SETTINGS);
+  });
+
   modeClassesBtn.addEventListener('click', () => {
     if (mode === 'classes' || syncing || previewing) return;
     mode = 'classes';
+    previewDiffMap = Object.create(null);
     if (previews.length) {
       activeIndex = 0;
       agendaEl.replaceChildren(...previews.map(p => p.body));
-      render();
+      refreshCurrentPreviews(false);
     } else {
       collect();
     }
@@ -878,10 +1251,11 @@ async function startWorkspace() {
   modeExamsBtn.addEventListener('click', () => {
     if (mode === 'exams' || syncing || previewing) return;
     mode = 'exams';
+    previewDiffMap = Object.create(null);
     if (examPreviews.length) {
       activeIndex = 0;
       agendaEl.replaceChildren(...examPreviews.map(p => p.body));
-      render();
+      refreshCurrentPreviews(false);
     } else {
       collect();
     }
@@ -915,6 +1289,30 @@ async function startWorkspace() {
       'text/csv;charset=utf-8'
     );
     setStatus('success', tr('popup.exportedCsv'));
+  });
+  exportPNGBtn.addEventListener('click', async () => {
+    if (mode !== 'classes') return;
+    const currentWeek = weeks[activeIndex];
+    const currentPreview = previews[activeIndex];
+    if (!currentWeek || !currentPreview) return;
+    exportDialog.close();
+    try {
+      const range = currentWeek.range;
+      const dayNames = scheduleDayNames();
+      const dayLabels = [dayNames[1], dayNames[2], dayNames[3], dayNames[4], dayNames[5], dayNames[6], dayNames[0]];
+      const blob = await renderTimetablePngBlob({
+        classes: currentPreview.eligibleClasses(),
+        range,
+        title: currentPreview.dates(),
+        subtitle: currentPreview.countLabel(),
+        dayLabels,
+        settings: SETTINGS
+      });
+      downloadBlob('tdtu-week-' + range.from + '.png', blob);
+      setStatus('success', tr('collection.exportedPng'));
+    } catch (error) {
+      setStatus('error', tr('common.errorPrefix', { msg: error.message }));
+    }
   });
 
   function buildPendingRequest(cutoff) {
@@ -1024,7 +1422,7 @@ async function startWorkspace() {
     for (const [k, v] of (snap.syncedExamPayloads || [])) syncedExamPayloads.set(k, v);
     const cutoff = dateCutoff(SETTINGS);
     recomputeCrossOverlaps();
-    previews = weeks.map(collectionWeekPreview);
+    previews = weeks.map(makeWeekPreview);
     previews.forEach(p => p.refresh(cutoff));
     examPreviews = examTabs.map(examTabPreview);
     examPreviews.forEach(p => p.refresh(cutoff));
