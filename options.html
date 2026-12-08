@@ -9,34 +9,7 @@
 </head>
 <body class="settings-page"><div class="ambient-notes" aria-hidden="true"><span>♫</span><span>♪</span><span>♫</span><span>♪</span><span>♫</span><span>♪</span></div>
 <div class="wrap">
-  <header class="settings-header"><div class="mascot-head"><svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
-        <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
-        <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
-        <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
-        <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
-        <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
-        <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
-        <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
-        <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
-        <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <g class="mascot-eyes">
-          <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-          <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-          <ellipse cx="23.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-          <ellipse cx="40.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-          <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
-          <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
-        </g>
-        <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-        <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-        <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
-        <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
-      </svg>
-  </div><div><div class="eyebrow">Miku / Schedule</div><h1><span data-i18n="settings.title">Settings</span></h1><p class="sub"><span data-i18n="settings.subtitle">Make it yours. Choose your classes and connect your calendar.</span></p></div><span class="autosave"><span class="save-dot" aria-hidden="true"></span><span data-i18n="settings.autosave">Changes saved automatically</span></span></header>
+  <header class="settings-header"><div class="mascot-head" data-mascot></div><div><div class="eyebrow">Miku / Schedule</div><h1><span data-i18n="settings.title">Settings</span></h1><p class="sub"><span data-i18n="settings.subtitle">Make it yours. Choose your classes and connect your calendar.</span></p></div><span class="autosave"><span class="save-dot" aria-hidden="true"></span><span data-i18n="settings.autosave">Changes saved automatically</span></span></header>
   <nav class="settings-nav" aria-label="Settings sections" data-i18n-aria-label="settings.navLabel">
     <a href="#appearance"><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></a>
     <a href="#colors"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></a>
@@ -121,7 +94,7 @@
     <div id="portalLoginPanel" class="portal-login-panel">
       <div class="portal-login-header">
         <h3 data-i18n="settings.portalLoginTitle">Student Portal auto sign-in</h3>
-        <span id="portalVaultStatus" class="settings-count">Not configured</span>
+        <span id="portalVaultStatus" class="settings-count" aria-live="polite">Not configured</span>
       </div>
       <label class="filter-toggle portal-login-toggle" for="autoPortalLogin"><span><strong data-i18n="settings.portalLoginToggle">Auto sign-in to Student Portal</strong><small data-i18n="settings.portalLoginToggleHint">Sign in automatically when collecting schedules if your TDTU session has expired. Off by default.</small></span><input type="checkbox" id="autoPortalLogin" role="switch"></label>
       <p class="hint portal-security-note" data-i18n="settings.portalSecurityNote">Encrypted locally with AES-GCM-256. Never synced to cloud or included in JSON backups. Set a vault PIN on shared computers.</p>
@@ -135,7 +108,7 @@
             <label for="portalPassword" data-i18n="settings.portalPasswordLabel">Portal password</label>
             <div class="secret-field">
               <input type="password" class="full" id="portalPassword" autocomplete="new-password" maxlength="128" placeholder="Enter your Student Portal password" data-i18n-placeholder="settings.portalPasswordPlaceholder" aria-describedby="portalLoginError">
-              <button type="button" id="togglePortalPassword" class="reveal" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m4 4 16 16"/></svg></button>
+              <button type="button" id="togglePortalPassword" class="reveal" aria-label="Show password" data-i18n-aria-label="settings.showPassword" aria-pressed="false" title="Show password" data-i18n-title="settings.showPassword"><span data-icon="eye" aria-hidden="true"></span></button>
             </div>
           </div>
           <div class="portal-field portal-field-full">
@@ -203,8 +176,8 @@
     <h2><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="settings.calendarTitle">Connect Google Calendar</span></h2>
     <p class="hint"><span data-i18n="settings.calendarHint">Connect to sync subject colors. Google ignores colors when importing ICS files.</span></p>
     <label for="clientId">Google OAuth Client ID</label>
-    <div class="secret-field"><input type="password" class="full" id="clientId" placeholder="Enter your Google OAuth Client ID" data-i18n-placeholder="settings.clientIdPlaceholder" spellcheck="false" autocomplete="off" aria-describedby="clientIdHint"><button type="button" id="toggleClientId" class="reveal" aria-label="Show Client ID" data-i18n-aria-label="settings.showClientId" aria-pressed="false" title="Show Client ID" data-i18n-title="settings.showClientId"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m4 4 16 16"/></svg></button></div>
-    <div id="clientIdHint" role="status" class="hint" style="display:none;color:var(--err);margin:4px 0 0"><span data-i18n="settings.clientIdInvalid">Invalid Client ID: it must end with</span> <code>.apps.googleusercontent.com</code></div>
+    <div class="secret-field"><input type="password" class="full" id="clientId" placeholder="Enter your Google OAuth Client ID" data-i18n-placeholder="settings.clientIdPlaceholder" spellcheck="false" autocomplete="off" aria-describedby="clientIdHint"><button type="button" id="toggleClientId" class="reveal" aria-label="Show Client ID" data-i18n-aria-label="settings.showClientId" aria-pressed="false" title="Show Client ID" data-i18n-title="settings.showClientId"><span data-icon="eye" aria-hidden="true"></span></button></div>
+    <div id="clientIdHint" role="status" class="field-error" hidden><span data-i18n="settings.clientIdInvalid">Invalid Client ID: it must end with</span> <code>.apps.googleusercontent.com</code></div>
     <label for="calendarId"><span data-i18n="settings.calendarIdPrefix">Calendar ID (use</span> <code>primary</code> <span data-i18n="settings.calendarIdSuffix">for your main calendar; a dedicated TDTU calendar is recommended)</span></label>
     <div class="copy-row">
       <input type="text" class="full" id="calendarId" placeholder="primary" spellcheck="false">
@@ -224,7 +197,7 @@
     <label for="redirect"><span data-i18n="settings.redirectLabel">Redirect URI — paste into Google Cloud → Credentials → Authorized redirect URIs</span></label>
     <div class="copy-row">
       <input type="text" class="full" id="redirect" readonly>
-      <button class="btn" id="copyRedirect" data-i18n="common.copy">Copy</button>
+      <button type="button" class="btn" id="copyRedirect" data-i18n="common.copy">Copy</button>
     </div>
     <details class="setup-help"><summary><span data-i18n="settings.setupSummary">Get a Google OAuth Client ID</span> <span><span data-i18n="settings.setupOneTime">One-time setup</span></span></summary>
     <ol>
@@ -283,7 +256,7 @@
 
   <section id="reset-section">
     <h2><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetTitle">Reset settings</span></h2>
-    <button class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetBtn">Restore defaults</span></button>
+    <button type="button" class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetBtn">Restore defaults</span></button>
   </section>
 </div>
 <footer class="settings-ambience"><span>Miku Helper</span><a href="https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter" target="_blank" rel="noopener noreferrer">GitHub →</a></footer>

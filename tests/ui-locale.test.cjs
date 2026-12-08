@@ -26,7 +26,7 @@ test('en.mjs and vi.mjs have 100% key symmetry and identical {placeholder} token
     'popup.todayRemainingOne', 'popup.todayRemainingMany',
     'collection.searchPlaceholder', 'collection.searchLabel', 'collection.filterConflicts',
     'collection.jumpToday', 'collection.noFilterMatches', 'collection.inspectClose',
-    'dialog.pngThemeLabel'
+    'dialog.pngThemeLabel', 'settings.showPassword', 'settings.hidePassword'
   ]) {
     assert(Object.prototype.hasOwnProperty.call(i18n.LOCALES.en, requiredKey), `Missing locale key: ${requiredKey}`);
   }
@@ -68,6 +68,7 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
     'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
     'lib/popup-cards.mjs', 'lib/popup-sync.mjs',
     'lib/collection-views.mjs', 'lib/collection-sync.mjs', 'lib/vault-unlock-dialog.mjs',
+    'lib/options-subjects.mjs', 'lib/options-filters.mjs', 'lib/options-portal.mjs', 'lib/options-calendar.mjs',
     'lib/analytics.mjs', 'lib/timetable-png.mjs', 'lib/portal-vault.mjs'
   ];
   for (const file of jsFiles) {
@@ -146,6 +147,7 @@ test('UI pages use only packaged local split stylesheets, ES modules, and mascot
   assert.doesNotMatch(read('assets/miku-avatar.svg'), /<script|<foreignObject|<image/);
   assert.match(read('assets/miku-avatar.svg'), /class="mascot-eyes"/);
   assert.match(read('styles/tokens.css'), /@keyframes mascot-blink/);
+  assert.equal(read('options.html').includes(' style="'), false, 'options.html must not contain inline style= attributes');
 });
 
 test('applyLanguage handles idempotent en startup and en -> vi -> en switching', async () => {

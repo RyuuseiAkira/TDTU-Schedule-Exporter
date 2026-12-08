@@ -743,6 +743,16 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#freshnessDays').selectOption('7');
     checks++;
 
+    // Task 7: Autosave must not drop focus while typing in #subjects
+    const firstNameInput = page.locator('#subjects input.name').first();
+    await firstNameInput.focus();
+    await firstNameInput.fill('');
+    await firstNameInput.type('Updated Note');
+    await page.waitForTimeout(500);
+    assert.equal(await firstNameInput.evaluate(el => el === document.activeElement), true, 'autosave must preserve active input focus');
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeKey].name, 'Updated Note');
+    checks++;
+
     // Auto-assign colors & Palette preset preserve subject notes & reminders
     await page.locator('#autoAssignColorsBtn').click();
     await page.locator('#palettePreset').selectOption('calm');
@@ -778,19 +788,34 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(await page.locator('#syncHistoryList .history-item').count(), 0);
     checks++;
 
-    // Case-insensitive duplicate code warning
+    // Case-insensitive duplicate code warning & no silent overwrite of earlier row
     const inputs = page.locator('#subjects input.code');
     const firstCodeVal = await inputs.first().inputValue();
+    const firstColorBeforeDup = JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color;
     await inputs.nth(1).fill(firstCodeVal.toLowerCase());
     assert(await page.locator('#duplicateCodes').isVisible());
+    assert.equal(await inputs.first().evaluate(el => el.style.borderColor), '');
+    await page.waitForTimeout(500);
+    assert.equal(
+      JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color,
+      firstColorBeforeDup,
+      'duplicate subject code must not overwrite earlier row color'
+    );
     await inputs.nth(1).fill('UNIQUE99');
     assert(!(await page.locator('#duplicateCodes').isVisible()));
+    await page.waitForTimeout(500);
+    const afterUnique = JSON.parse(await page.evaluate(() => localStorage.getItem('settings')));
+    assert.equal(afterUnique.subjects[firstCodeVal].color, firstColorBeforeDup);
+    assert.equal(afterUnique.subjects.UNIQUE99.color, 'peacock');
     checks++;
 
     // Client ID + opt-in Browse calendars picker for main & exam calendars (calendar:list)
     await page.locator('#clientId').fill('invalid');
     assert.equal(await page.locator('#clientId').getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.locator('#clientIdHint').isVisible(), true);
+    assert.equal(await page.locator('#clientIdHint').evaluate(el => el.style.display), '');
     await page.locator('#clientId').fill('12345-demo.apps.googleusercontent.com');
+    assert.equal(await page.locator('#clientIdHint').isVisible(), false);
     await page.locator('#browseCalendars').click();
     await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });
     await page.locator('#calendarPicker').selectOption('tdtu-cal@group.calendar.google.com');
@@ -839,6 +864,26 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     // ─── 2b. Settings #portalLoginPanel E2E (Real Web Crypto PIN/Device vault, lock, delete, restore defaults) ──
     await page.locator('#language').selectOption('en');
     await page.setViewportSize({ width: 1100, height: 850 });
+    assert.equal(fs.readFileSync(path.join(root, 'options.html'), 'utf8').includes(' style="'), false);
+    assert.equal(await page.locator('#portalVaultStatus').getAttribute('aria-live'), 'polite');
+    assert.equal(await page.locator('#copyRedirect').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#reset').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#addRow').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Show password');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Hide password');
+    await page.locator('#language').selectOption('vi');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Ẩn mật khẩu');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Hiện mật khẩu');
+    await page.locator('#language').selectOption('en');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Show password');
+    checks++;
+
     await page.locator('#portalStudentId').fill('52200123');
     await page.locator('#portalPassword').fill('MyTdtuSecret#99');
     await page.locator('#portalPin').fill('4829');
@@ -866,22 +911,35 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#clearPortalLoginBtn').click();
     await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
-    // Save in Device mode (no PIN) -> Auto-unlock, zero plaintext
+    // Save in Device mode (no PIN) -> Auto-unlock, zero plaintext, and cancels pending autosave timer cleanly
+    await page.locator('#calendarId').fill('tdtu-race@group.calendar.google.com');
     await page.locator('#portalStudentId').fill('52200123');
     await page.locator('#portalPassword').fill('MyTdtuSecret#99');
     await page.locator('#portalPin').fill('');
     await page.locator('#savePortalLoginBtn').click();
     await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
+    await page.waitForTimeout(450);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'tdtu-race@group.calendar.google.com');
+    assert.match(await page.locator('#saved').innerText(), /Student Portal login saved securely/);
     const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
     assert(storedDevVaultStr.includes('"mode":"device"'));
     assert.equal(storedDevVaultStr.includes('52200123'), false);
     assert.equal(storedDevVaultStr.includes('MyTdtuSecret#99'), false);
-    // Restore defaults wipes vault & resets autoPortalLogin to false
+    // Reveal #clientId & #portalPassword, then Restore defaults wipes vault, resets autoPortalLogin, and masks secrets
+    await page.locator('#toggleClientId').click();
+    assert.equal(await page.locator('#clientId').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'true');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'text');
     page.once('dialog', d => d.accept());
     await page.locator('#reset').click();
     await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
     assert.equal(await page.locator('#autoPortalLogin').isChecked(), false);
+    assert.equal(await page.locator('#clientId').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'false');
     checks++;
 
     // ─── 3. Standalone Collection Workspace (`collection.html`) ───────────────
