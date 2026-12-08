@@ -2082,3 +2082,383 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
     shared.applyRawSettings({ autoPortalLogin: false });
   }
 });
+
+// ─── Task 2: Sync Hardening, Google Auth Split, Calendar Create & D-1 Exam ───
+
+test('Task 2: buildGoogleReminders("default") returns { useDefault: true } and computeClassSyncPlan patches reminder revert', async () => {
+  const { exp, settings, sync } = await modPromise;
+  assert.deepEqual(exp.buildGoogleReminders('default'), { useDefault: true });
+
+  const s = settings.sanitizeSettings({ classReminder: 'default', upcomingOnly: false });
+  const cls = [{
+    name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 1',
+    room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09'
+  }];
+  const gEvs = exp.buildGoogleEvents(cls, s);
+  assert.deepEqual(gEvs[0].body.reminders, { useDefault: true });
+
+  const prep = sync.prepareClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: gEvs
+  });
+  const legacyIds = await Promise.all(prep.items.map(it => sync.eventId(it.key, false)));
+  const item = prep.items[0];
+  const existingMap = new Map([
+    ['gcal_rem_1', {
+      id: 'gcal_rem_1',
+      status: 'confirmed',
+      summary: item.body.summary,
+      location: item.body.location,
+      description: item.body.description,
+      colorId: item.body.colorId,
+      start: { dateTime: '2026-11-09T06:50:00+07:00' },
+      end: { dateTime: '2026-11-09T09:20:00+07:00' },
+      reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] },
+      extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: item.key, tdtuSubject: item.subjectKey } }
+    }]
+  ]);
+
+  const plan = sync.computeClassSyncPlan({
+    items: prep.items,
+    legacyIds,
+    existingMap,
+    allowDelete: true,
+    cutoff: '',
+    range: prep.range
+  });
+  assert.deepEqual(plan.counts, { created: 0, updated: 1, unchanged: 0, deleted: 0 });
+  assert.equal(plan.patch.length, 1);
+  assert.deepEqual(plan.patch[0].body.reminders, { useDefault: true });
+  assert.equal(plan.breakdown.reminder, 1);
+  assert.deepEqual(plan.itemDiffs[item.key].changes, ['reminder']);
+
+  // Existing event with missing reminders or { useDefault: true } is treated as unchanged
+  for (const existingRem of [undefined, { useDefault: true }]) {
+    const unchangedMap = new Map([
+      ['gcal_rem_ok', {
+        id: 'gcal_rem_ok',
+        status: 'confirmed',
+        summary: item.body.summary,
+        location: item.body.location,
+        description: item.body.description,
+        colorId: item.body.colorId,
+        start: { dateTime: '2026-11-09T06:50:00+07:00' },
+        end: { dateTime: '2026-11-09T09:20:00+07:00' },
+        ...(existingRem ? { reminders: existingRem } : {}),
+        extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: item.key, tdtuSubject: item.subjectKey } }
+      }]
+    ]);
+    const samePlan = sync.computeClassSyncPlan({
+      items: prep.items,
+      legacyIds,
+      existingMap: unchangedMap,
+      allowDelete: true,
+      cutoff: '',
+      range: prep.range
+    });
+    assert.deepEqual(samePlan.counts, { created: 0, updated: 0, unchanged: 1, deleted: 0 });
+  }
+});
+
+test('Task 2: computeClassSyncPlan does NOT delete existing events outside [range.from, range.to)', async () => {
+  const { sync } = await modPromise;
+  const key = '501042|PPLT|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00';
+  const prep = sync.prepareClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: [{
+      key,
+      subjectKey: '501042|PPLT|Nhóm 1',
+      body: {
+        summary: 'PPLT',
+        location: 'F307',
+        colorId: '11',
+        start: { dateTime: '2026-11-09T06:50:00' },
+        end: { dateTime: '2026-11-09T09:20:00' }
+      }
+    }]
+  });
+  const legacyIds = await Promise.all(prep.items.map(it => sync.eventId(it.key, false)));
+  const priorWeekId = 'tdtu' + '1'.repeat(40);
+  const nextWeekId = 'tdtu' + '2'.repeat(40);
+  const inRangeStaleId = 'tdtu' + '3'.repeat(40);
+
+  const existingMap = new Map([
+    [priorWeekId, {
+      id: priorWeekId,
+      status: 'confirmed',
+      summary: 'Sunday Late Class',
+      start: { dateTime: '2026-11-08T23:30:00+07:00' },
+      end: { dateTime: '2026-11-09T01:00:00+07:00' }
+    }],
+    [nextWeekId, {
+      id: nextWeekId,
+      status: 'confirmed',
+      summary: 'Next Monday Class',
+      start: { dateTime: '2026-11-16T00:00:00+07:00' },
+      end: { dateTime: '2026-11-16T02:00:00+07:00' }
+    }],
+    [inRangeStaleId, {
+      id: inRangeStaleId,
+      status: 'confirmed',
+      summary: 'Dropped In-Range Class',
+      start: { dateTime: '2026-11-10T06:50:00+07:00' },
+      end: { dateTime: '2026-11-10T09:20:00+07:00' }
+    }]
+  ]);
+
+  const plan = sync.computeClassSyncPlan({
+    items: prep.items,
+    legacyIds,
+    existingMap,
+    allowDelete: true,
+    cutoff: '',
+    range: prep.range
+  });
+  assert.deepEqual(plan.remove, [inRangeStaleId]);
+  assert.equal(plan.counts.deleted, 1);
+});
+
+test('Task 2: readCachedAuth clears stale memoryAuth and returns null when storage.session.get returns {}', async () => {
+  const { bg, config } = await modPromise;
+  const googleAuth = await import('../lib/google-auth.mjs');
+  assert.equal(bg.readCachedAuth, googleAuth.readCachedAuth);
+
+  const prevSession = mockChrome.storage.session;
+  const sessionData = {};
+  mockChrome.storage.session = {
+    get: async key => ({ ...(sessionData[key] !== undefined ? { [key]: sessionData[key] } : {}) }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  try {
+    await googleAuth.writeCachedAuth({
+      token: 'stale_mem_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: 'cid-1.apps.googleusercontent.com',
+      scopes: [config.SCOPE]
+    });
+    assert.equal(await googleAuth.readCachedAuth('cid-1.apps.googleusercontent.com'), 'stale_mem_tok');
+
+    // Simulate external session wipe without going through clearCachedToken()
+    delete sessionData.cachedAuth;
+    assert.equal(await googleAuth.readCachedAuth('cid-1.apps.googleusercontent.com'), null);
+
+    // Even if storage.session disappears afterward, memoryAuth must already be cleared to null
+    mockChrome.storage.session = undefined;
+    assert.equal(await googleAuth.readCachedAuth('cid-1.apps.googleusercontent.com'), null);
+  } finally {
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('Task 2: executePurgeSyncedEvents records partial deleted count and error in syncHistory on Calendar 2 failure', async () => {
+  const { bg, config } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const realFetch = globalThis.fetch;
+
+  const localData = {
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      calendarId: 'class-cal@group.calendar.google.com',
+      examCalendarId: 'exam-cal@group.calendar.google.com',
+      language: 'en'
+    }
+  };
+  const sessionData = {
+    cachedAuth: {
+      token: 'purge_err_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: '12345-test.apps.googleusercontent.com',
+      scopes: [config.SCOPE]
+    }
+  };
+
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'GET') {
+      if (url.includes(encodeURIComponent('class-cal@group.calendar.google.com'))) {
+        return {
+          ok: true, status: 200, headers: new Map(),
+          json: async () => ({
+            items: [{ id: 'tdtu' + '1'.repeat(40), status: 'confirmed', summary: 'PPLT', start: { dateTime: '2026-12-10T06:50:00+07:00' } }]
+          })
+        };
+      }
+      return {
+        ok: true, status: 200, headers: new Map(),
+        json: async () => ({
+          items: [{ id: 'tdtue' + '2'.repeat(40), status: 'confirmed', summary: 'Thi: Algo', start: { dateTime: '2026-12-20T08:00:00+07:00' } }]
+        })
+      };
+    }
+    if (opts.method === 'DELETE') {
+      if (url.includes(encodeURIComponent('exam-cal@group.calendar.google.com'))) {
+        return { ok: false, status: 403, headers: new Map(), json: async () => ({ error: { message: 'Forbidden' } }) };
+      }
+      return { ok: true, status: 204, headers: new Map(), json: async () => null };
+    }
+    throw new Error('Unexpected ' + opts.method);
+  };
+
+  try {
+    await assert.rejects(() => bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' }), /HTTP 403/);
+    assert.equal(Array.isArray(localData.syncHistory), true);
+    assert.equal(localData.syncHistory.length, 1);
+    assert.equal(localData.syncHistory[0].action, 'purge');
+    assert.equal(localData.syncHistory[0].state, 'error');
+    assert.equal(localData.syncHistory[0].counts.deleted, 1);
+    assert.match(localData.syncHistory[0].error, /403/);
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('Task 2: createDedicatedCalendar POSTs /calendar/v3/calendars and calendar:create rejects non-options senders', async () => {
+  const { bg, config } = await modPromise;
+  const googleAuth = await import('../lib/google-auth.mjs');
+  assert.equal(config.CALENDAR_MANAGE_SCOPE, 'https://www.googleapis.com/auth/calendar.calendars');
+  assert.equal(bg.createDedicatedCalendar, googleAuth.createDedicatedCalendar);
+
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const prevAuth = mockChrome.identity.launchWebAuthFlow;
+  const realFetch = globalThis.fetch;
+
+  const localData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', language: 'en' }
+  };
+  const sessionData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  let requestedScopes = [];
+  mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+    const u = new URL(url);
+    requestedScopes = (u.searchParams.get('scope') || '').split(/\s+/).filter(Boolean);
+    const state = u.searchParams.get('state');
+    const granted = encodeURIComponent(requestedScopes.join(' '));
+    return `https://demo.chromiumapp.org/#access_token=cal_create_tok&token_type=Bearer&expires_in=3600&scope=${granted}&state=${state}`;
+  };
+
+  const fetchCalls = [];
+  globalThis.fetch = async (url, opts) => {
+    fetchCalls.push({ url, method: opts.method, headers: opts.headers, body: opts.body ? JSON.parse(opts.body) : null });
+    return {
+      ok: true, status: 200, headers: new Map(),
+      json: async () => ({ id: 'tdtu-created@group.calendar.google.com', summary: 'TDTU Schedule' })
+    };
+  };
+
+  try {
+    await googleAuth.clearCachedToken();
+
+    // Non-options.html senders must be rejected synchronously
+    assert.equal(messageListener({ type: 'calendar:create', summary: 'TDTU Schedule' }, { id: 'ext1', url: 'chrome-extension://ext1/popup.html' }, () => {}), false);
+    assert.equal(messageListener({ type: 'calendar:create', summary: 'TDTU Schedule' }, { id: 'ext1', url: 'chrome-extension://ext1/collection.html' }, () => {}), false);
+    assert.equal(fetchCalls.length, 0);
+
+    // options.html sender triggers calendar creation
+    const res = await new Promise(resolve => {
+      const asyncFlag = messageListener(
+        { type: 'calendar:create', summary: 'TDTU Schedule' },
+        { id: 'ext1', url: 'chrome-extension://ext1/options.html' },
+        resolve
+      );
+      assert.equal(asyncFlag, true);
+    });
+
+    assert.equal(requestedScopes.includes(config.SCOPE), true);
+    assert.equal(requestedScopes.includes(config.CALENDAR_MANAGE_SCOPE), true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'https://www.googleapis.com/calendar/v3/calendars');
+    assert.equal(fetchCalls[0].method, 'POST');
+    assert.deepEqual(fetchCalls[0].body, { summary: 'TDTU Schedule', timeZone: config.TZ });
+    assert.deepEqual(res, { calendar: { id: 'tdtu-created@group.calendar.google.com', summary: 'TDTU Schedule' } });
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.identity.launchWebAuthFlow = prevAuth;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('Task 2: checkScheduleFreshness sets exam-tomorrow alert and "!" badge on D-1/D-0 exam, and clears durably', async () => {
+  const { bg } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const localData = {
+    settings: { freshnessDays: 7, language: 'en' }
+  };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+
+  try {
+    currentBadgeText = '';
+    const dec15 = Date.parse('2026-12-15T10:00:00+07:00');
+    localData.cachedSchedule = {
+      updatedAt: dec15 - 10 * 86400000, // also stale (>7d), exam-tomorrow must take priority!
+      classes: [],
+      exams: [{
+        key: '136|final|502044||1',
+        name: 'Algorithms',
+        code: '502044',
+        start: '2026-12-16T08:00:00',
+        end: '2026-12-16T09:30:00',
+        examKind: 'final'
+      }]
+    };
+
+    const res = await bg.checkScheduleFreshness(dec15);
+    assert.equal(res.kind, 'exam-tomorrow');
+    assert.equal(currentBadgeText, '!');
+    assert.deepEqual(localData.scheduleAlert, {
+      kind: 'exam-tomorrow',
+      name: 'Algorithms',
+      daysUntil: 1,
+      dateIso: '2026-12-16',
+      ts: dec15
+    });
+
+    // Once exam finishes and cache is fresh, scheduleAlert & '!' badge clear cleanly
+    const afterExam = Date.parse('2026-12-16T12:00:00+07:00');
+    localData.cachedSchedule.updatedAt = afterExam - 3600000;
+    const cleared = await bg.checkScheduleFreshness(afterExam);
+    assert.equal(cleared.stale, false);
+    assert.equal('scheduleAlert' in localData, false);
+    assert.equal(currentBadgeText, '');
+
+    // Sync error '!' badge without an exam-tomorrow scheduleAlert must NOT be cleared
+    currentBadgeText = '!';
+    await bg.checkScheduleFreshness(afterExam);
+    assert.equal(currentBadgeText, '!');
+    currentBadgeText = '';
+  } finally {
+    mockChrome.storage.local = prevLocal;
+  }
+});

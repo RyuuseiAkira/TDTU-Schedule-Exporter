@@ -1,18 +1,27 @@
 // background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol).
 import {
-  API_TIMEOUT_MS, CALENDAR_ID_RE, CALENDAR_LIST_SCOPE, CLIENT_ID_RE, MAX_PURGE,
-  MAX_SYNC_HISTORY, MAX_WEEKS_TO_COLLECT, SCOPE, STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS,
-  TOKEN_EXPIRY_BUFFER_MS
+  CALENDAR_ID_RE, CLIENT_ID_RE, MAX_PURGE, MAX_SYNC_HISTORY,
+  MAX_WEEKS_TO_COLLECT, STATUS_THROTTLE_MS, SYNC_JOB_LEASE_MS
 } from './lib/config.mjs';
 import {
   dateCutoff, ext, loadSettings, resolveCalendarId, schedulePage, SETTINGS, vietnamDate
 } from './lib/shared.mjs';
 import { tr } from './lib/i18n.mjs';
+import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
 import {
-  applySyncPlan, calendarRequest, formatSyncSummary, mergeContiguousWeeks,
+  clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
+  readCachedAuth, withAuthRetry, writeCachedAuth
+} from './lib/google-auth.mjs';
+import {
+  applySyncPlan, calendarRequest, emptyBreakdown, formatSyncSummary, mergeContiguousWeeks,
   planClassSync, planExamSync, prepareClassSync, prepareExamSync,
   purgeOwnedEvents, scanOwnedEvents, validRange
 } from './lib/sync-engine.mjs';
+
+export {
+  readCachedAuth, writeCachedAuth, clearCachedToken, getToken,
+  listWritableCalendars, createDedicatedCalendar
+};
 
 const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
 const FRESHNESS_PERIOD_MINUTES = 360;
@@ -22,22 +31,33 @@ let activeJob = null; // { jobId, controller }
 let previewInFlight = false;
 let lastRunningSyncWrite = 0;
 let lastJobProgressWrite = 0;
-let memoryAuth = null; // fallback if storage.session is unavailable
-let staleBadgeActive = false;
 
-async function clearStaleBadge() {
+function nextId(prefix) {
+  const uid = globalThis.crypto?.randomUUID?.() || (Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+  return `${prefix}-${uid}`;
+}
+
+async function clearScheduleAlert() {
+  let prevAlert = null;
+  try {
+    const stored = await ext.storage?.local?.get?.('scheduleAlert');
+    prevAlert = stored?.scheduleAlert || null;
+  } catch {}
+  try {
+    await ext.storage?.local?.remove?.('scheduleAlert');
+  } catch {}
   if (!ext.action || typeof ext.action.setBadgeText !== 'function') return;
   if (typeof ext.action.getBadgeText === 'function') {
     try {
       const current = await ext.action.getBadgeText({});
-      if (current === '•') ext.action.setBadgeText({ text: '' });
-      staleBadgeActive = false;
+      if (current === '•' || (current === '!' && prevAlert?.kind === 'exam-tomorrow')) {
+        ext.action.setBadgeText({ text: '' });
+      }
       return;
     } catch {}
   }
-  if (staleBadgeActive) {
+  if (prevAlert) {
     ext.action.setBadgeText({ text: '' });
-    staleBadgeActive = false;
   }
 }
 
@@ -64,11 +84,25 @@ export async function syncFreshnessAlarm() {
 export async function checkScheduleFreshness(now = Date.now()) {
   await loadSettings();
   const days = Number(SETTINGS.freshnessDays) || 0;
-  let cached = null;
-  try {
-    const stored = await ext.storage?.local?.get?.('cachedSchedule');
-    cached = stored?.cachedSchedule || null;
-  } catch {}
+  const cached = await loadCachedSchedule();
+
+  const { nextExam } = computeExamCountdown(cached.exams, SETTINGS, new Date(now));
+  if (nextExam && nextExam.daysUntil <= 1) {
+    const alert = {
+      kind: 'exam-tomorrow',
+      name: nextExam.name,
+      daysUntil: nextExam.daysUntil,
+      dateIso: nextExam.dateIso,
+      ts: now
+    };
+    try {
+      await ext.storage?.local?.set?.({ scheduleAlert: alert });
+    } catch {}
+    if (!activeJob && ext.action && typeof ext.action.setBadgeText === 'function') {
+      ext.action.setBadgeText({ text: '!' });
+    }
+    return { stale: false, ...alert };
+  }
 
   const updatedAt = Number(cached?.updatedAt) || 0;
   const ageMs = now - updatedAt;
@@ -80,22 +114,18 @@ export async function checkScheduleFreshness(now = Date.now()) {
     } catch {}
     if (!activeJob && ext.action && typeof ext.action.setBadgeText === 'function') {
       ext.action.setBadgeText({ text: '•' });
-      staleBadgeActive = true;
     }
     return { stale: true, ...alert };
   }
 
-  try {
-    await ext.storage?.local?.remove?.('scheduleAlert');
-  } catch {}
-  await clearStaleBadge();
+  await clearScheduleAlert();
   return { stale: false };
 }
 
 export async function recordSyncHistory(entry) {
   const ts = Number.isFinite(entry?.ts) ? entry.ts : Date.now();
   const record = {
-    id: String(entry?.id || `${entry?.action || 'sync'}-${ts}`),
+    id: String(entry?.id || nextId(entry?.action || 'sync')),
     ts,
     kind: String(entry?.kind || 'classes'),
     action: entry?.action === 'purge' ? 'purge' : 'sync',
@@ -141,8 +171,7 @@ ext.storage?.onChanged?.addListener((changes, areaName) => {
     syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
   }
   if (changes?.cachedSchedule) {
-    Promise.resolve(ext.storage?.local?.remove?.('scheduleAlert')).catch(() => {});
-    clearStaleBadge().catch(() => {});
+    checkScheduleFreshness().catch(() => {});
   }
 });
 
@@ -174,6 +203,14 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     if (!isAllowedSender(sender, ['options.html'])) return false;
     listWritableCalendars()
       .then(calendars => sendResponse({ calendars }))
+      .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
+
+  if (message?.type === 'calendar:create') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    createDedicatedCalendar(message.summary)
+      .then(calendar => sendResponse({ calendar }))
       .catch(error => sendResponse({ error: error.message }));
     return true;
   }
@@ -214,7 +251,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       sendResponse({ error: tr('sync.alreadyRunning') });
       return false;
     }
-    const jobId = 'purge-' + Date.now();
+    const jobId = nextId('purge');
     const controller = new AbortController();
     activeJob = { jobId, controller };
     executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, signal: controller.signal })
@@ -264,7 +301,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       sendResponse({ started: false, reason: 'busy' });
       return false;
     }
-    const jobId = String(message.jobId || ('job-' + Date.now()));
+    const jobId = String(message.jobId || nextId('job'));
     const controller = new AbortController();
     activeJob = { jobId, controller };
 
@@ -302,10 +339,8 @@ function setSync(state, msg, badge, force = false) {
   if (ext.action && typeof ext.action.setBadgeText === 'function') {
     if (badge) {
       ext.action.setBadgeText({ text: state === 'done' ? '✓' : state === 'cancelled' ? '' : '!' });
-      staleBadgeActive = false;
     } else if (state === 'running') {
       ext.action.setBadgeText({ text: '' });
-      staleBadgeActive = false;
     }
   }
 }
@@ -325,141 +360,12 @@ function writeSyncJob(job, throttle = false) {
   })).catch(() => {});
 }
 
-// ── OAuth Token Caching (RAM-only chrome.storage.session surviving MV3 worker sleep) ──
-function randomState() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-}
-
-function hasRequiredScopes(grantedList, requiredScopes) {
-  const set = new Set(grantedList || []);
-  return requiredScopes.every(s => set.has(s));
-}
-
-export async function readCachedAuth(clientId, requiredScopes = [SCOPE]) {
-  let stored = memoryAuth;
-  if (ext.storage?.session?.get) {
-    try {
-      const r = await ext.storage.session.get('cachedAuth');
-      if (r && r.cachedAuth) stored = r.cachedAuth;
-    } catch {}
-  }
-  if (!stored || stored.clientId !== clientId || Date.now() >= stored.expiresAt ||
-      !hasRequiredScopes(stored.scopes, requiredScopes)) {
-    return null;
-  }
-  memoryAuth = stored;
-  return stored.token;
-}
-
-export async function writeCachedAuth(entry) {
-  memoryAuth = entry;
-  if (ext.storage?.session?.set) {
-    try {
-      if (entry) await ext.storage.session.set({ cachedAuth: entry });
-      else await ext.storage.session.remove('cachedAuth');
-    } catch {}
-  }
-}
-
-export async function clearCachedToken() {
-  await writeCachedAuth(null);
-}
-
-export async function getToken(forceInteractive = false, requiredScopes = [SCOPE]) {
-  if (!forceInteractive) {
-    const reusable = await readCachedAuth(SETTINGS.clientId, requiredScopes);
-    if (reusable) return reusable;
-  }
-  const redirect = ext.identity.getRedirectURL();
-  const state = randomState();
-  const scopeStr = requiredScopes.join(' ');
-  const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
-    client_id: SETTINGS.clientId,
-    response_type: 'token',
-    redirect_uri: redirect,
-    scope: scopeStr,
-    state
-  });
-  const res = await ext.identity.launchWebAuthFlow({ url, interactive: true });
-  if (!res || !res.startsWith(redirect)) throw new Error(tr('sync.errInvalidAuth'));
-
-  const params = new URLSearchParams(new URL(res).hash.replace(/^#/, ''));
-  if (params.get('error')) throw new Error(tr('sync.errDenied', { reason: params.get('error') }));
-  if (params.get('state') !== state) throw new Error(tr('sync.errState'));
-  const token = params.get('access_token');
-  if (!token) throw new Error(tr('sync.errNoToken'));
-  if ((params.get('token_type') || 'Bearer').toLowerCase() !== 'bearer') throw new Error(tr('sync.errTokenType'));
-  const granted = (params.get('scope') || '').split(/\s+/).filter(Boolean);
-  if (!hasRequiredScopes(granted, requiredScopes)) throw new Error(tr('sync.errScope'));
-  const parsedExpiry = Number.parseInt(params.get('expires_in') || '', 10);
-  const expiresInSec = Number.isFinite(parsedExpiry) ? Math.min(86400, Math.max(60, parsedExpiry)) : 3600;
-  const ttlMs = expiresInSec * 1000 - TOKEN_EXPIRY_BUFFER_MS;
-  if (ttlMs > 0) {
-    await writeCachedAuth({ token, expiresAt: Date.now() + ttlMs, clientId: SETTINGS.clientId, scopes: granted });
-  } else {
-    await writeCachedAuth(null);
-  }
-  return token;
-}
-
-async function withAuthRetry(work, { requiredScopes = [SCOPE], silent = false } = {}) {
-  let usedCache = Boolean(await readCachedAuth(SETTINGS.clientId, requiredScopes));
-  if (!silent) setSync('running', tr(usedCache ? 'sync.checking' : 'sync.signingIn'), false, true);
-  let token = await getToken(false, requiredScopes);
-  try {
-    return await work(token);
-  } catch (err) {
-    if (err && err.status === 401 && usedCache) {
-      await clearCachedToken();
-      usedCache = false;
-      if (!silent) setSync('running', tr('sync.signingIn'), false, true);
-      token = await getToken(true, requiredScopes);
-      return await work(token);
-    }
-    throw err;
-  }
-}
-
 function validateCalendarSettings() {
   if (!CLIENT_ID_RE.test(SETTINGS.clientId || '')) throw new Error(tr('sync.errClientId'));
   if (!CALENDAR_ID_RE.test(SETTINGS.calendarId || 'primary')) throw new Error(tr('sync.errCalendarId'));
   if (SETTINGS.examCalendarId && !CALENDAR_ID_RE.test(SETTINGS.examCalendarId)) {
     throw new Error(tr('sync.errCalendarId'));
   }
-}
-
-export async function listWritableCalendars() {
-  await loadSettings();
-  if (!CLIENT_ID_RE.test(SETTINGS.clientId || '')) throw new Error(tr('sync.errClientId'));
-  const scopes = [SCOPE, CALENDAR_LIST_SCOPE];
-  const data = await withAuthRetry(async token => {
-    const ac = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ac ? setTimeout(() => ac.abort(), API_TIMEOUT_MS) : null;
-    try {
-      const res = await fetch(
-        'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer&fields=items(id,summary,primary,backgroundColor,accessRole)',
-        { headers: { Authorization: 'Bearer ' + token }, signal: ac?.signal }
-      );
-      if (!res.ok) {
-        const err = new Error('HTTP ' + res.status);
-        err.status = res.status;
-        throw err;
-      }
-      return res.json();
-    } catch (err) {
-      if (ac?.signal.aborted) throw new Error('HTTP timeout');
-      throw err;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }, { requiredScopes: scopes, silent: true });
-
-  return (data.items || []).map(item => ({
-    id: item.primary ? 'primary' : item.id,
-    summary: item.summary || item.id,
-    primary: Boolean(item.primary),
-    backgroundColor: item.backgroundColor || ''
-  }));
 }
 
 // Validate & normalize incoming sync:start / sync:preview payload into prepared chunks BEFORE OAuth.
@@ -528,10 +434,6 @@ function preparePayloadUnits(payload, cutoff) {
   throw new Error(tr('sync.errData'));
 }
 
-function emptyDiffBreakdown() {
-  return { time: 0, room: 0, title: 0, note: 0, color: 0, reminder: 0, metadata: 0 };
-}
-
 export async function previewSync(payload) {
   await loadSettings();
   validateCalendarSettings();
@@ -540,7 +442,7 @@ export async function previewSync(payload) {
 
   const empty = {
     counts: { created: 0, updated: 0, unchanged: 0, deleted: 0 },
-    breakdown: emptyDiffBreakdown(),
+    breakdown: emptyBreakdown(),
     itemDiffs: {}
   };
   if (units.every(u => u.prepared.skipAll)) return empty;
@@ -548,7 +450,7 @@ export async function previewSync(payload) {
   return withAuthRetry(async token => {
     // Fresh accumulators per auth attempt so a mid-batch 401 retry never double-counts prior chunks.
     const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0 };
-    const breakdown = emptyDiffBreakdown();
+    const breakdown = emptyBreakdown();
     const itemDiffs = {};
     for (const unit of units) {
       const apiCall = (method, path, body, signal) =>
@@ -608,31 +510,56 @@ export async function scanSyncedEvents({ scope = 'upcoming', kind = 'all', signa
 
 export async function executePurgeSyncedEvents({ scope = 'upcoming', kind = 'all', signal = undefined } = {}) {
   await loadSettings();
-  validateCalendarSettings();
   const cutoff = scope === 'all' ? '' : vietnamDate();
   const targets = resolvePurgeTargets(kind);
+  const historyKind = kind === 'class' || kind === 'exam' ? kind : 'all';
+  const calendarId = targets.map(t => t.calendarId).join(', ');
 
   let deleted = 0;
-  await withAuthRetry(async token => {
-    deleted = 0;
-    // Scan every target calendar first so the combined MAX_PURGE safety guard runs before any DELETE.
-    const planned = [];
-    let totalFound = 0;
-    for (const target of targets) {
-      const apiCall = (method, path, body, sig) =>
-        calendarRequest(fetch, target.calendarId, token, method, path, body, sig || signal);
-      const events = await scanOwnedEvents(apiCall, { kindFilter: target.kindFilter, cutoff, signal });
-      totalFound += events.length;
-      if (events.length) planned.push({ apiCall, eventIds: events.map(e => e.id) });
+  try {
+    validateCalendarSettings();
+    await withAuthRetry(async token => {
+      deleted = 0;
+      // Scan every target calendar first so the combined MAX_PURGE safety guard runs before any DELETE.
+      const planned = [];
+      let totalFound = 0;
+      for (const target of targets) {
+        const apiCall = (method, path, body, sig) =>
+          calendarRequest(fetch, target.calendarId, token, method, path, body, sig || signal);
+        const events = await scanOwnedEvents(apiCall, { kindFilter: target.kindFilter, cutoff, signal });
+        totalFound += events.length;
+        if (events.length) planned.push({ apiCall, eventIds: events.map(e => e.id) });
+      }
+      if (totalFound > MAX_PURGE) {
+        throw new Error(tr('sync.errDeleteGuard', { count: totalFound, max: MAX_PURGE }));
+      }
+      for (const item of planned) {
+        await purgeOwnedEvents(item.apiCall, item.eventIds, {
+          signal,
+          onDeleted: () => { deleted++; }
+        });
+      }
+    }, { silent: true });
+  } catch (error) {
+    const cancelled = error?.name === 'AbortError' || signal?.aborted;
+    if (deleted > 0) {
+      try {
+        await ext.storage?.local?.set?.({ purgeEpoch: Date.now() });
+        await ext.storage?.session?.remove?.('lastCollection');
+      } catch {}
     }
-    if (totalFound > MAX_PURGE) {
-      throw new Error(tr('sync.errDeleteGuard', { count: totalFound, max: MAX_PURGE }));
-    }
-    for (const item of planned) {
-      const res = await purgeOwnedEvents(item.apiCall, item.eventIds, { signal });
-      deleted += res.deleted;
-    }
-  }, { silent: true });
+    await recordSyncHistory({
+      id: nextId('purge'),
+      ts: Date.now(),
+      kind: historyKind,
+      action: 'purge',
+      calendarId,
+      counts: { created: 0, updated: 0, unchanged: 0, deleted },
+      state: cancelled ? 'cancelled' : 'error',
+      error: cancelled ? '' : (error?.message || String(error))
+    });
+    throw error;
+  }
 
   try {
     await ext.storage?.local?.remove?.(['syncStatus', 'syncJob']);
@@ -641,15 +568,13 @@ export async function executePurgeSyncedEvents({ scope = 'upcoming', kind = 'all
   } catch {}
   if (ext.action && typeof ext.action.setBadgeText === 'function') {
     ext.action.setBadgeText({ text: '' });
-    staleBadgeActive = false;
   }
-  const historyKind = kind === 'class' || kind === 'exam' ? kind : 'all';
   await recordSyncHistory({
-    id: 'purge-' + Date.now(),
+    id: nextId('purge'),
     ts: Date.now(),
     kind: historyKind,
     action: 'purge',
-    calendarId: targets.map(t => t.calendarId).join(', '),
+    calendarId,
     counts: { created: 0, updated: 0, unchanged: 0, deleted },
     state: 'done',
     error: ''
@@ -726,7 +651,7 @@ export async function runSyncJob(jobId, payload, signal = undefined) {
           msg: tr('sync.syncing')
         });
       }
-    });
+    }, { onStatus: key => setSync('running', tr(key), false, true) });
   } catch (error) {
     const cancelled = error?.name === 'AbortError' || signal?.aborted;
     const msg = cancelled ? tr('sync.cancelled') : tr('common.errorPrefix', { msg: error.message });
