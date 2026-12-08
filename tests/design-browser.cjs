@@ -682,6 +682,13 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       return chrome.storage.local.set({ settings: s });
     });
     await fetchClasses([base, { ...base, code: '999111', name: 'Uncolored Course', periodStart: 7, periodEnd: 9 }]);
+    await page.waitForFunction(() => !!localStorage.getItem('cachedSchedule'));
+    await page.evaluate(() => chrome.storage.local.set({
+      cachedSchedule: { updatedAt: Date.now(), classes: [], exams: [] }
+    }));
+    await page.waitForTimeout(50);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('scheduleAlert')))?.kind, 'exam-tomorrow');
+    assert.equal(await page.locator('#staleCacheNotice.is-exam-alert').isVisible(), true);
     await page.locator('#scheduleLabel').click();
     await page.locator('.badge.subject-note').first().waitFor({ state: 'visible' });
     assert.match(await page.locator('.badge.subject-note').first().innerText(), /Lab seat 12/);

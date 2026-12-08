@@ -67,6 +67,7 @@ const renderUpNext = () => renderUpNextCard({ els, cachedSchedule, settings: SET
 const renderStale = () => renderStaleNotice({ els, cachedSchedule, scheduleAlert, settings: SETTINGS });
 
 function clearStaleAlertIfFresh(cache) {
+  if (scheduleAlert?.kind !== 'stale') return;
   const freshnessDays = Number(SETTINGS.freshnessDays) || 0;
   const thresholdMs = freshnessDays * 86400000;
   if (cache?.updatedAt > 0 && (freshnessDays <= 0 || (Date.now() - cache.updatedAt) < thresholdMs)) {
