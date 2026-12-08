@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension for TDTU schedules. Download your weekly timetable as an ICS calendar file or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors.
+A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.0.0**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, smart reminders, and conflict detection.
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
@@ -54,31 +54,49 @@ The Firefox package is unsigned and the temporary installation lasts until Firef
 
 ## Get your schedule
 
-With automatic collection enabled, choose **Start** to open the dedicated **Automatic Collection** workspace tab. If you already have an active TDTU session, the extension reads your schedule in the background right away; otherwise it opens the Student Portal for sign-in and continues automatically afterward (including waiting if a TDTU teaching-quality survey appears).
+Use the **Auto / Manual** mode toggle right inside the popup (or press **`Alt+Shift+S`** anywhere in the browser to open or focus the **Automatic Collection** workspace directly).
+
+### Automatic mode (1–20 weeks & exams)
+
+With **Auto** selected, choose **Start** (or press `Alt+Shift+S`) to open the full-tab **Automatic Collection** workspace. If you already have an active TDTU session, the extension reads your schedule in the background right away; otherwise it opens the Student Portal for sign-in (or uses optional encrypted auto sign-in if configured) and continues automatically afterward, including waiting cleanly if a TDTU teaching-quality survey appears.
 
 From the workspace you can:
-- Switch between **Classes** (1–8 consecutive weeks) and **Exam schedule** (Midterms, Finals, Second finals).
-- Click any subject color dot to recolor a course inline (changes repaint immediately and mark only affected weeks for re-sync).
-- Choose **Preview changes** to check how many events will be created, updated, or deleted before touching Google Calendar.
-- Choose **Sync all weeks** (with **Cancel sync** available mid-run) or **Download all weeks…** / **Download exams…** for `.ics` and `.csv`.
-- Reload the tab safely within the same browser session without re-scraping TDTU, or click the refresh icon to re-collect.
+- Switch between **Classes** (**1–20 consecutive weeks**, covering a full semester) and **Exam schedule** (Midterms, Finals, Second finals).
+- Toggle between **Agenda** and **Grid** timetable views (shortcut `G`, or `[` / `]` to step between weeks).
+- **Click any block in Grid view** to open the **Inspect Popover** with full class times, periods, room & TDTU building/floor hint, group, personal subject note, conflict/diff chips, and inline **Change color** or **Skip this session** actions.
+- Filter instantly with **Quick Search** (by subject name, English name, code, or room), **Conflicts only**, or jump straight to the current week with **Today**.
+- Review the **Weekly Workload Summary** (total hours, periods, active days, busiest day, long breaks), **Free-Slot Finder** (Mon–Sat free days & open daytime blocks >= 90m), and automatic **Exam vs Class clash detection**.
+- Click any subject color dot inline to recolor a course (changes repaint immediately and mark only affected weeks for re-sync) or use **Auto-assign colors** for unassigned courses.
+- Skip individual class sessions (**Skip this session**) and restore them anytime from the week bar or Settings.
+- Choose **Preview changes** to inspect created, updated, deleted, and unchanged counts plus a **field-level diff breakdown** (`time`, `room`, `title`, `note`, `color`, `reminder`) and inline diff chips (`New`, `Room: A → B`, `Time moved`, etc.) before touching Google Calendar. When re-collecting classes, schedule changes (room moves, `GV báo vắng`, `GV dạy bù`) are also detected and summarized automatically.
+- Choose **Sync all weeks** (with **Cancel sync** available mid-run) or **Download all weeks…** / **Download exams…** to export `.ics`, `.csv`, or a **2x HiDPI printable PNG** (`Dark` or `Light` theme, dynamically sized for `P1–P12` or evening `P1–P16` rows).
+- Reload the tab safely within the same browser session (1-hour RAM cache) without re-scraping TDTU, or click **Re-collect** to refresh.
 
-Under **Settings → Filters**, you can choose 1–8 weeks or turn automatic collection off to use the manual single-week workflow below.
+### Popup quick insights
+
+Whenever cached schedule data exists on the browser, the popup shows:
+- **Up Next** card highlighting your live ongoing or next upcoming class/exam within 7 days (Vietnam time), an expandable **Today's remaining classes** list, and your next exam's **`D-N` countdown** (`Today`, `Tomorrow`, `D-3`, etc.).
+- **D-1 Exam Alarm Alert** (`!` toolbar badge and popup banner when an exam is today or tomorrow) and **Schedule Freshness Alert** (`•` toolbar badge and refresh prompt when cached data gets older than 3 or 7 days).
+
+### Manual mode (single week / exam tab)
+
+Switch the popup toggle to **Manual** (or turn automatic collection off under **Settings → Collection & Portal**) to read one page at a time:
 
 **Only include today and later** is enabled by default. It applies to classes and exams using the date in Vietnam. Older Calendar events stay intact. Turn the setting off to include earlier sessions on the pages you read.
 
 1. Sign in to [Student Portal](https://stdportal.tdtu.edu.vn) and open **Timetable / Thời khoá biểu**.
 2. Select the week you want on the TDTU page.
 3. Open the extension and choose **Get schedule**.
-4. Expand **Schedule** to review the classes (you can also click any subject color dot inline to change its color). Choose **Download schedule…** and select a file format, or sync directly to Google Calendar.
+4. Expand **Schedule** to review the classes (you can also click any subject color dot inline to change its color). Choose **Download schedule…** and select **ICS**, **CSV**, or **PNG**, or sync directly to Google Calendar.
 
 | Option | What you get | Google setup needed? |
 |---|---|---|
-| **Calendar file (.ics)** | A file you can import into Google Calendar, Apple Calendar, or Outlook | No |
-| **Spreadsheet (.csv)** | A UTF-8 CSV file for Excel or Google Sheets | No |
-| **Sync to Google Calendar** | Calendar events with your chosen subject colors | Yes, once; follow the guide below |
+| **Calendar file (.ics)** | A file you can import into Google Calendar, Apple Calendar, or Outlook (includes timezone & custom reminders) | No |
+| **Spreadsheet (.csv)** | A UTF-8 CSV file for Excel or Google Sheets (classes and exams) | No |
+| **Timetable image (.png)** | A 2x HiDPI printable weekly timetable (`2880×1920`, Dark/Light, dynamic P1–P12/P16 rows) | No |
+| **Sync to Google Calendar** | Calendar events with your chosen subject colors, custom reminders, notes, and room hints | Yes, once; follow the guide below |
 
-Click a day in the week strip to review only its classes, or choose **All week** to see every class. This view filter does not change exports or sync: both still include the full week after your subject and absence filters.
+Click a day in the week strip to review only its classes, or choose **All week** to see every class. This view filter does not change exports or sync: both still include the full week after your subject, skip, and absence filters.
 
 Only the week displayed on the TDTU page is read. To get another week, change it on the page and choose **Refresh**. Google Calendar ignores subject colors when importing ICS files; use direct sync if you want colors.
 
@@ -90,16 +108,16 @@ You can collect every exam tab automatically from the **Exam schedule** tab in t
 
 1. Open **Exam Schedule / Lịch thi** from the TDTU Student Portal.
 2. Select the semester and exam tab you want to read.
-3. Open the extension, choose **Get exam schedule**, and review the dated exams.
+3. Open the extension, choose **Get exam schedule**, and review the dated exams (including `D-N` countdowns and any clashes with your cached classes).
 4. Choose **Sync to Google Calendar**, or choose **Download exam schedule…** to export `.ics` or `.csv`.
 
-Each exam event uses the portal’s date, start time, duration, and room. Exams need a valid date, start time, and duration to appear in the review. Subject colors, custom event titles, exam reminders, and hidden-subject filters all apply.
+Each exam event uses the portal’s date, start time, duration, and room. Exams need a valid date, start time, and duration to appear in the review. Subject colors, custom event titles, per-subject or global exam reminders, personal notes, TDTU room hints, and hidden-subject filters all apply. You can also route exams to a **dedicated Exam Calendar ID** in Settings.
 
 Syncing the same semester and exam tab again updates changed exams in place and automatically removes exams that disappeared from that tab without touching other exam tabs or semesters.
 
 ## Connect Google Calendar
 
-Allow about 10–15 minutes for the first setup. You only need to do this if you want direct sync; downloading ICS or CSV works without it.
+Allow about 10–15 minutes for the first setup. You only need to do this if you want direct sync; downloading PNG, ICS, or CSV works without it.
 
 ### First: which “key” do you need?
 
@@ -116,7 +134,7 @@ You will copy two things between the extension and Google Cloud:
 | **Redirect URI** | Extension Settings → Google Calendar | Google Cloud → OAuth client → Authorized redirect URIs |
 | **Client ID** | Google Cloud → OAuth client | Extension Settings → Google OAuth Client ID |
 
-The Client ID identifies your app and is not a password. The extension does **not** need a Client secret. Leave **Calendar ID** as `primary` for now; it means your main calendar.
+The Client ID identifies your app and is not a password. The extension does **not** need a Client secret. Leave **Calendar ID** as `primary` for now, or use **Create TDTU calendar** / **Browse calendars** once connected.
 
 ### 1. Copy the extension's Redirect URI
 
@@ -151,9 +169,7 @@ Under **Data Access → Add or remove scopes**, add:
 https://www.googleapis.com/auth/calendar.events
 ```
 
-If Google shows a list of scopes, search for `calendar.events` and select it. If needed, paste the full address under **Manually add scopes**, then choose **Update / Save**.
-
-This lets the extension manage calendar events. It does not request Gmail or Contacts access.
+If you plan to use the optional **Browse calendars** picker or one-click **Create TDTU calendar** button in Settings, those features request `calendar.calendarlist.readonly` / `calendar.calendars` on demand when clicked. None of these scopes request Gmail or Contacts access.
 
 > [!NOTE]
 > Google's menus can vary. Older pages call this **APIs & Services → OAuth consent screen**. Look for the same Audience, Test users, and Scopes settings.
@@ -174,46 +190,45 @@ If Google also shows a **Client secret**, ignore it. Do not paste it into the ex
 Return to extension **Settings → Connect Google Calendar**:
 
 - Paste the copied value into **Google OAuth Client ID**. The eye button shows or hides the field.
-- Leave **Calendar ID** as `primary`, or choose a separate calendar using the instructions below.
-- Wait for **Saved**. There is no Save button.
+- Leave **Calendar ID** as `primary`, click **Create TDTU calendar** to create a dedicated `TDTU Schedule` calendar in one click, or pick an existing calendar via **Browse calendars**.
+- Optionally configure a separate **Exam Calendar ID** if you want exam events isolated from regular classes.
+- Wait for **Saved**. Changes save automatically.
 
 **Using several browsers?** Copy the Redirect URI from each installation and add each one to the same OAuth client's **Authorized redirect URIs**. You can then use that Client ID in each installation. If you move the Chrome/Edge extension folder, re-copy its Redirect URI and update Google Cloud if it changed.
 
 ### 6. Sync for the first time
 
-1. Open the TDTU timetable and choose your week, or open **Exam Schedule** and choose the semester and exam tab.
-2. Open the extension and choose **Get schedule** or **Get exam schedule**, then choose **Sync to Google Calendar**.
+1. Open the TDTU timetable and choose your week (or use **Automatic Collection** via **Start** / `Alt+Shift+S`).
+2. Review your schedule, then choose **Sync all weeks** / **Sync to Google Calendar**.
 3. In the Google window, choose the account you added to **Test users**, review the requested access, and allow it.
 4. If Google shows **“Google hasn't verified this app”**, check that the app name and account match the project you just created. For your own test app, the continuation is usually **Advanced → Go to [your app name] (unsafe)**.
 5. The popup may close during sign-in. Sync continues in the background; reopen the extension to see its status.
 
 If a new Google Cloud setting has not taken effect yet, wait a few minutes and retry.
 
-### Optional: keep school events in a separate calendar
-
-A separate calendar makes it easier to hide or remove a semester without affecting your personal events.
-
-1. Open [Google Calendar](https://calendar.google.com/) on a computer.
-2. Next to **Other calendars**, choose **+ → Create new calendar**. Name it `TDTU Schedule`.
-3. Either copy its **Calendar ID** from **Settings and sharing → Integrate calendar**, or click **Browse calendars** in extension Settings (which requests read-only calendar-list access on demand) and pick it from the dropdown.
-
-Do not paste the calendar's public URL or an ICS subscription link into this field. The calendar must belong to your signed-in account or allow that account to edit events.
-
 ## Settings and sync behavior
 
-Open the gear button in the popup. Changes save automatically.
+Open the gear button in the popup or workspace. Settings uses **Schema v5** and saves automatically across 6 sections:
 
-- **Appearance:** English/Vietnamese interface language, **event title format** (Vietnamese name, English name when available, or `Code · Name`), **class and exam reminders** (Calendar default, none, or 10/15/30/60 minutes before), and animation preferences. System reduced-motion preferences are respected.
-- **Subject colors:** assign a Google Calendar color by subject code (case-insensitive), or choose a default for unassigned subjects. Google supports 11 event colors. You can also click any subject dot directly in the popup or collection workspace to recolor inline.
-- **Filters:** hide classes marked `GV báo vắng` (enabled by default), configure automatic collection (1–8 weeks), toggle **Only include today and later**, or add rules using **Subject code** / **Name contains**. Choose **Hide subject** to apply and **Restore** to include that subject again. The placeholder subject `000000` is hidden by default.
-- **Google Calendar:** your OAuth Client ID, destination Calendar ID (with an opt-in **Browse calendars** picker), and installation-specific Redirect URI.
-- **Backup & restore:** export or import your subject colors, filters, and preferences as `.json` (your OAuth Client ID is automatically excluded on export and preserved on import).
+- **Appearance:** English/Vietnamese interface language, **event title format** (Vietnamese name, English name when available, or `Code · Name`), global **class and exam reminders** (Calendar default, none, or 10/15/30/60 minutes before), **default collection view** (`Agenda` or `Grid`), **PNG export theme** (`Dark` or `Light`), **TDTU building & floor hints** (`Bldg F · Fl 3`, `Online`), and mascot animations (respecting system reduced-motion).
+- **Subject colors:** Assign a Google Calendar color (11 colors) by subject code (case-insensitive), add **personal subject notes** (max 160 chars, synced to calendar descriptions) and **per-subject custom reminders** overriding the global default, search/filter subjects (when > 4), **Import from schedule** to pull subjects from your cached schedule, and recolor quickly with **Auto-assign colors** and **Palette presets** (`Distinct`, `Vibrant`, `Calm`). You can also click any color dot inline in the popup or collection workspace.
+- **Collection & Portal:** Enable/disable automatic collection (`Alt+Shift+S`), set **Weeks to collect** (`1–20`), configure **Optional Encrypted Student Portal Auto Sign-In** (off by default — see security details below), and set the **Schedule freshness alert** (`Off`, `After 3 days`, or `After 7 days`).
+- **Filters:** Hide classes marked `GV báo vắng` (on by default), toggle **Only include today and later** (Vietnam date), review or restore individual **Skipped sessions**, and manage **Subjects to hide** rules (`Code or keyword`, `Subject code`, `Name contains`; `000000` is hidden by default).
+- **Google Calendar:** Manage OAuth Client ID, main **Calendar ID** (`Browse calendars` & one-click **Create TDTU calendar**), optional **Exam Calendar ID**, installation-specific Redirect URI, **Manage synced events** (scan & safely remove only events created by this extension without touching personal events or ICS imports), and **Sync history** (last 10 sync and purge runs).
+- **Backup & reset:** Export or import your settings as `.json` (automatically strips `clientId` and forces `autoPortalLogin: false` on both export and import) or restore defaults (also wipes saved portal vault credentials).
 
-You can also choose **Hide subject** beside a subject color. Hiding keeps its assigned color; restoring brings it back with that color.
+Sync uses non-destructive `PATCH` updates so any manual notes or reminders you added on Google Calendar stay intact when reminders are set to Calendar default. When a class moves to another slot in the same week, sync updates the existing event in place instead of deleting and recreating it. Overlapping classes produce a warning and remain eligible for export and sync.
 
-Sync uses non-destructive `PATCH` updates so any custom reminders or notes you added in Google Calendar stay intact (unless you configure an explicit reminder in Settings). When a class moves to another slot in the same week, sync updates the existing event in place instead of deleting and recreating it. Weekly timetable sync cleans up stale class events within the fetched range, and exam sync cleans up stale exam events scoped to the synced semester and exam tab. Manually created events and ICS imports stay untouched. Overlapping classes produce a warning and remain eligible for export and sync.
+## Optional encrypted Student Portal auto sign-in
 
-If you already imported an ICS file into the same calendar, those imported events are separate from synced events. Remove the old imported copies or use a separate calendar to avoid seeing both.
+Student Portal auto sign-in is **opt-in and off by default**. When enabled in **Settings → Collection & Portal**, it only runs when Automatic Collection detects a TDTU login page (`https://stdportal.tdtu.edu.vn/login*`) and no active session exists:
+
+- **Local AES-GCM-256 encryption (`lib/portal-vault.mjs`):** Your Student ID and password are encrypted locally with Web Crypto AES-GCM-256 using a random 96-bit IV per write. Ciphertext is stored in `chrome.storage.local.portalVault` and is **never** included in JSON backups or synced to any cloud.
+- **Two key modes:**
+  - **Vault PIN (recommended on shared computers):** Derives the 256-bit key with **PBKDF2-SHA256 (310,000 iterations)** and a random 16-byte salt. Once unlocked, the raw session key lives solely in RAM (`chrome.storage.session`) until the browser closes or you click **Lock now**. Re-running collection while locked prompts for your PIN in an accessible dialog with a **Sign in manually** fallback.
+  - **Auto-unlock (no PIN):** Generates a **non-extractable** (`extractable: false`) AES-GCM-256 `CryptoKey` stored in extension IndexedDB (`tdtu-portal-vault`).
+- **Origin pinning, CAPTCHA bail-out & anti-lockout fuse:** Auto-fill injects only into top-level `https://stdportal.tdtu.edu.vn/login*` pages whose `<form>` action resolves strictly to `https://stdportal.tdtu.edu.vn`. If any visible CAPTCHA (reCAPTCHA, hCaptcha, Turnstile, image CAPTCHA) or OTP/MFA input appears, auto-fill aborts immediately and brings the tab forward for manual completion. If a single submission fails or times out (`10s`), an anti-lockout fuse pauses auto sign-in automatically until you click **Resume auto sign-in** in Settings or sign in manually.
+- **Local-profile threat model:** Local encryption protects stored credentials against casual inspection of `storage.local` or exported settings files, and PIN mode protects credentials at rest while locked. However, once unlocked (or in device auto-unlock mode), any software with full access to your unlocked OS user session or browser profile could access session memory or the browser context. Always set a Vault PIN on shared machines and delete saved credentials when no longer needed.
 
 ## Troubleshooting
 
@@ -223,27 +238,33 @@ If you already imported an ICS file into the same calendar, those imported event
 | `access_denied` or app not verified | Use the exact account listed under **Audience → Test users**. Check that the client and consent screen belong to the same project. |
 | Calendar API not enabled / HTTP 403 | Enable **Google Calendar API** in the project that owns your Client ID. Wait a few minutes, then retry. |
 | Missing or invalid Client ID | Use the value ending in `.apps.googleusercontent.com`, not an API key, Client secret, project ID, or Calendar ID. |
-| HTTP 404 | Check the destination Calendar ID and the account's edit access. Try `primary` to check your main calendar. |
+| HTTP 404 | Check the destination Calendar ID (or Exam Calendar ID) and edit access. Try `primary` to check your main calendar. |
 | HTTP 401 | Start sync again and complete Google sign-in. |
-| HTTP 400 / Invalid resource ID during exam sync | Update and reload the extension, then sync the exam tab again. |
-| Subject or class missing | Check Hidden subjects and the absent-lecturer filter. Remove `000000` from Hidden subjects if you want the English-class placeholder. |
+| Auto sign-in paused / failed | Check your Student ID and password in **Settings → Collection & Portal**, click **Resume auto sign-in**, or sign in manually in the portal tab. |
+| Subject or class missing | Check **Subjects to hide**, **Skipped sessions**, and the absent-lecturer filter. Remove `000000` from Hidden subjects if you want the English-class placeholder. |
 | Colors missing after ICS import | Use direct Calendar sync; Google does not keep per-event colors from ICS. |
 | No classes found | Wait for the TDTU timetable to finish loading, then retry on its weekly schedule page. |
 | No exams found | Confirm the selected semester and exam tab show exams with a date, start time, and duration, then choose **Refresh**. |
 
-## Data and limitations
+## Permissions, data, and limitations
 
-The extension stores preferences locally in your browser (`chrome.storage.local`) and has no application server. OAuth access tokens and temporary collection snapshots are kept only in RAM (`chrome.storage.session`, cleared when the browser closes) and never written to disk. You can revoke access anytime from [your Google account's connections](https://myaccount.google.com/permissions).
+The extension stores preferences, cached schedule snapshots, sync history (last 10 runs), and optional encrypted portal vault ciphertext locally in your browser (`chrome.storage.local`) and has no application server. OAuth access tokens, unlocked PIN session keys, and temporary multi-week collection snapshots are kept only in RAM (`chrome.storage.session`, cleared when the browser closes) and never written to disk. You can revoke Google Calendar access anytime from [your Google account's connections](https://myaccount.google.com/permissions).
 
-If TDTU changes its page structure, schedule reading may need an update. By default, synced events inherit the destination calendar's default reminders unless you configure custom class/exam reminder times in Settings.
+Manifest permissions used:
+- `activeTab` & `scripting`: read timetable/exam DOM or submit portal login strictly on user-initiated actions on TDTU pages.
+- `storage`: persist preferences, schedule cache, and sync history locally (`storage.local` + RAM-only `storage.session`).
+- `identity`: run Google OAuth2 via `launchWebAuthFlow`.
+- `alarms` (silent MV3 permission): runs a periodic local check every 6 hours (`tdtu-freshness-check`) to update the toolbar badge when your cached timetable is stale (`•`) or an exam is due today/tomorrow (`!`). Makes zero network requests.
+
+If TDTU changes its page structure, schedule reading may need an update. By default, synced events inherit the destination calendar's default reminders unless you configure global or per-subject reminder overrides in Settings.
 
 ## Build and release
 
-Run `node build.js` from a source checkout to build and statically verify `dist/chrome` and `dist/firefox`. To customize the Firefox add-on ID before configuring Google Calendar (since it determines the Redirect URI), set the `TDTU_GECKO_ID` environment variable or edit `GECKO_ID` in `build.js`.
+Run `node build.js` from a source checkout to build and statically verify `dist/chrome` and `dist/firefox` (including HTML/CSS/ESM asset integrity, strict MV3 CSP inline-script/inline-handler checks, and version badge verification). To customize the Firefox add-on ID before configuring Google Calendar (since it determines the Redirect URI), set the `TDTU_GECKO_ID` environment variable or edit `GECKO_ID` in `build.js`.
 
-For internal architecture, Schema v3 storage, sync engine mechanics, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+For internal architecture, Schema v5 storage, sync engine mechanics, vault security design, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the popup badge, then push a matching annotated tag such as `v1.10.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), then push a matching annotated tag such as `v2.0.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 

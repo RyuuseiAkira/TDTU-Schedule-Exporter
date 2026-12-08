@@ -69,7 +69,8 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
 
   const jsFiles = [
     'background.js', 'popup.js', 'collection.js', 'options.js',
-    'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/collector.mjs',
+    'lib/dates.mjs', 'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/google-auth.mjs',
+    'lib/collector.mjs', 'lib/schedule-cache.mjs',
     'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
     'lib/popup-cards.mjs', 'lib/popup-sync.mjs',
     'lib/collection-views.mjs', 'lib/collection-sync.mjs', 'lib/vault-unlock-dialog.mjs',
@@ -140,7 +141,7 @@ test('UI pages use only packaged local split stylesheets, ES modules, and mascot
     assert.match(source, /href="styles\/tokens\.css"/);
     assert.match(source, new RegExp(`href="${css.replace('/', '\\/')}"`));
     assert.match(source, /type="module"/);
-    assert.match(source, /(?:class="mascot-avatar"|data-mascot)/);
+    assert.match(source, /\bdata-mascot\b/);
     assert.doesNotMatch(source, /toggleAmbience|miku-friend|ambience\.js|https?:\/\/fonts\./);
   }
   const iconsSrc = read('lib/icons.mjs');

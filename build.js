@@ -78,6 +78,19 @@ function verify(out, manifest) {
 
     if (file.endsWith('.html')) {
       const html = fs.readFileSync(file, 'utf8');
+      if (/<script\b(?![^>]*\bsrc=)/i.test(html)) {
+        errors.push(`CSP violation in ${rel}: inline <script> block without src=`);
+      }
+      if (/\son[a-z]+\s*=/i.test(html)) {
+        errors.push(`CSP violation in ${rel}: inline event handler attribute`);
+      }
+      const expectedVersion = 'v' + manifest.version;
+      for (const m of html.matchAll(/<span\b[^>]*\bclass="[^"]*\bversion\b[^"]*"[^>]*>([^<]*)<\/span>/gi)) {
+        const badge = m[1].trim();
+        if (badge !== expectedVersion) {
+          errors.push(`version badge mismatch in ${rel}: found "${badge}", expected "${expectedVersion}"`);
+        }
+      }
       for (const m of html.matchAll(/<(?:script|img)\b[^>]*\bsrc="([^"]+)"/gi)) {
         const ref = m[1];
         if (/^https?:\/\//i.test(ref)) {
