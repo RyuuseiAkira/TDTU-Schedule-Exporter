@@ -23,7 +23,10 @@ test('en.mjs and vi.mjs have 100% key symmetry and identical {placeholder} token
   for (const requiredKey of [
     'common.ageJustNow', 'common.ageMinutes', 'common.ageHours', 'common.ageDays',
     'collection.modeGroupLabel', 'dialog.pngThemeDark', 'dialog.pngThemeLight',
-    'popup.todayRemainingOne', 'popup.todayRemainingMany'
+    'popup.todayRemainingOne', 'popup.todayRemainingMany',
+    'collection.searchPlaceholder', 'collection.searchLabel', 'collection.filterConflicts',
+    'collection.jumpToday', 'collection.noFilterMatches', 'collection.inspectClose',
+    'dialog.pngThemeLabel'
   ]) {
     assert(Object.prototype.hasOwnProperty.call(i18n.LOCALES.en, requiredKey), `Missing locale key: ${requiredKey}`);
   }
@@ -64,6 +67,7 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
     'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/collector.mjs',
     'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
     'lib/popup-cards.mjs', 'lib/popup-sync.mjs',
+    'lib/collection-views.mjs', 'lib/collection-sync.mjs', 'lib/vault-unlock-dialog.mjs',
     'lib/analytics.mjs', 'lib/timetable-png.mjs', 'lib/portal-vault.mjs'
   ];
   for (const file of jsFiles) {

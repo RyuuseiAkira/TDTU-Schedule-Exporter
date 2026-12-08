@@ -1,31 +1,30 @@
-// collection.js — dedicated full-tab Automatic Timetable & Exam Collection workspace (v3).
-import { PERIOD_TIMES } from './lib/config.mjs';
+// collection.js — dedicated full-tab Automatic Timetable & Exam Collection workspace coordinator.
 import {
-  applyRawSettings, autoAssignSubjectColors, classBaseDate, classDateIso, colorForClass,
-  dateCutoff, eligibleDate, ext, findOverlaps, h, isBlacklisted, isExcluded, isSessionSkipped,
-  loadSettings, markUIFeedback, offsetCalendarDate, parseRoomInfo, saveSettings, sessionSkipKey,
-  SETTINGS, toggleSkippedSession, vietnamDate
+  applyRawSettings, autoAssignSubjectColors, colorForClass, dateCutoff, ext, h,
+  loadSettings, markUIFeedback, offsetCalendarDate, saveSettings, SETTINGS,
+  toggleSkippedSession, vietnamDate
 } from './lib/shared.mjs';
-import { applyLanguage, classCount, examCount, tr } from './lib/i18n.mjs';
-import { hydrateIcons, uiIcon } from './lib/icons.mjs';
+import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
+import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
 import {
-  buildGoogleEvents, buildGoogleExamEvents, downloadFile, generateCSV, generateICS, toCalendarItem
-} from './lib/export.mjs';
-import {
-  getDateFormatters, groupClassesByDate, renderScheduleConflicts,
-  renderScheduleDays, scheduleDayNames, wireExportDialog
+  bindExportActions, formatAge, hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
-import { unlockPortalVault } from './lib/portal-vault.mjs';
 import {
-  computeExamCountdown, computeFreeSlots, computeWeekSummary, diffCachedSchedules,
-  findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
+  diffCachedSchedules, findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
 } from './lib/analytics.mjs';
-import { computeGridBlocks, downloadBlob, renderTimetablePngBlob } from './lib/timetable-png.mjs';
+import {
+  createExamPreview, createGridInspectPopover, createWeekPreview, formatScheduleDiffDetails,
+  renderCrossOverlapsBanner, renderRailIndex, renderSkippedSessionsBar, renderWeekSummary
+} from './lib/collection-views.mjs';
+import { createCollectionSync, recoverExpiredSyncJob } from './lib/collection-sync.mjs';
+import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
 
 const $ = id => document.getElementById(id);
 hydrateIcons();
+hydrateMascot();
+hydrateVersionBadges();
 
 function setStatus(type, msg) {
   const banner = $('statusBanner');
@@ -36,502 +35,11 @@ function setStatus(type, msg) {
   if (changed && (type === 'success' || type === 'error')) markUIFeedback(banner);
 }
 
-// ─── Session Snapshot Cache (RAM-only storage.session so F5 restores immediately) ──
-const SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour
-
-async function readSessionSnapshot() {
-  if (!ext.storage?.session?.get) return null;
-  try {
-    const r = await ext.storage.session.get('lastCollection');
-    const snap = r?.lastCollection;
-    if (!snap || typeof snap.ts !== 'number' || Date.now() - snap.ts > SESSION_TTL_MS) return null;
-    return snap;
-  } catch {
-    return null;
-  }
-}
-
-function writeSessionSnapshot({ weeks, examTabs, syncedClassPayloads, syncedExamPayloads }) {
-  if (!ext.storage?.session?.set) return;
-  ext.storage.session.set({
-    lastCollection: {
-      ts: Date.now(),
-      weeks,
-      examTabs,
-      syncedClassPayloads: [...syncedClassPayloads.entries()],
-      syncedExamPayloads: [...syncedExamPayloads.entries()]
-    }
-  }).catch?.(() => {});
-}
-
-function formatAge(ts) {
-  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (mins < 1) return SETTINGS.language === 'vi' ? 'vừa xong' : 'just now';
-  if (mins < 60) return SETTINGS.language === 'vi' ? mins + ' phút trước' : mins + 'm ago';
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return SETTINGS.language === 'vi' ? hours + ' giờ trước' : hours + 'h ago';
-  const days = Math.round(hours / 24);
-  return SETTINGS.language === 'vi' ? days + ' ngày trước' : days + 'd ago';
-}
-
-// ─── Agenda & Exam Card Renderers ─────────────────────────────────────────────
-let colorPopover = null;
-let previewDiffMap = Object.create(null);
-let examClassClashByClass = new Map();
-let examClassClashByExam = new Map();
-
-function buildDiffBadges(diff, currentRoom) {
-  if (!diff) return [];
-  if (diff.status === 'new') {
-    return [h('span', { class: 'badge diff-new', text: tr('collection.diffNew') })];
-  }
-  if (diff.status !== 'updated' || !Array.isArray(diff.changes)) return [];
-  const badges = [];
-  for (const ch of diff.changes) {
-    let text = '';
-    if (ch === 'room') {
-      text = diff.prevLocation && currentRoom
-        ? tr('collection.diffRoom', { from: diff.prevLocation, to: currentRoom })
-        : tr('collection.diffRoomSet');
-    } else if (ch === 'time') text = tr('collection.diffTime');
-    else if (ch === 'note') text = tr('collection.diffNote');
-    else if (ch === 'color') text = tr('collection.diffColor');
-    else if (ch === 'title') text = tr('collection.diffTitle');
-    else if (ch === 'reminder') text = tr('collection.diffReminder');
-    if (text) badges.push(h('span', { class: 'badge diff-updated', text }));
-  }
-  return badges;
-}
-
-function formatBreakdownDetails(breakdown) {
-  if (!breakdown || typeof breakdown !== 'object') return '';
-  const map = [
-    ['room', 'collection.diffDetailRoom'],
-    ['time', 'collection.diffDetailTime'],
-    ['note', 'collection.diffDetailNote'],
-    ['color', 'collection.diffDetailColor'],
-    ['title', 'collection.diffDetailTitle'],
-    ['reminder', 'collection.diffDetailReminder']
-  ];
-  const parts = [];
-  for (const [key, trKey] of map) {
-    if (breakdown[key] > 0) parts.push(tr(trKey, { count: breakdown[key] }));
-  }
-  return parts.join(', ');
-}
-
-function formatScheduleDiffDetails(diff) {
-  if (!diff || !diff.totalChanges) return '';
-  const parts = [];
-  if (diff.roomChanges.length > 0) {
-    const key = diff.roomChanges.length === 1 ? 'collection.changeRooms' : 'collection.changeRoomsPlural';
-    parts.push(tr(key, { count: diff.roomChanges.length }));
-  }
-  if (diff.newlyAbsent.length > 0) {
-    parts.push(tr('collection.changeAbsent', { count: diff.newlyAbsent.length }));
-  }
-  if (diff.newlyMakeup.length > 0) {
-    parts.push(tr('collection.changeMakeup', { count: diff.newlyMakeup.length }));
-  }
-  return parts.join(', ');
-}
-
-function createSkipButton(cls, onSkipSession) {
-  if (!cls?.exactDate || typeof onSkipSession !== 'function') return null;
-  const btn = h('button', {
-    type: 'button',
-    class: 'agenda-skip-btn',
-    'aria-label': tr('collection.skipSession'),
-    title: tr('collection.skipSession')
-  }, [uiIcon('hide')]);
-  btn.addEventListener('click', event => {
-    event.stopPropagation();
-    onSkipSession(cls);
-  });
-  return btn;
-}
-
-function appendRoomBadges(meta, room) {
-  if (!room) return;
-  const info = SETTINGS.showRoomHelper ? parseRoomInfo(room) : null;
-  const roomAttrs = { class: 'badge room' };
-  if (info?.label) roomAttrs.title = room + ' — ' + info.label;
-  meta.appendChild(h('span', roomAttrs, [uiIcon('pin'), document.createTextNode(room)]));
-  if (info?.label) {
-    meta.appendChild(h('span', { class: 'badge room-hint', text: info.label, title: info.label }));
-  }
-}
-
-function renderAgendaClassCard(cls, conflict, onSkipSession) {
-  const pt = PERIOD_TIMES[cls.periodStart] || { s: '?', e: '?' };
-  const pte = PERIOD_TIMES[cls.periodEnd] || pt;
-  const examClash = examClassClashByClass.get(cls) || null;
-  const itemKey = toCalendarItem(cls, 'class', SETTINGS).key;
-  const diff = previewDiffMap[itemKey] || null;
-
-  const card = document.createElement('div');
-  card.className = 'class-card agenda-class' + (conflict || examClash ? ' is-conflict' : '');
-  card.style.setProperty('--subject-color', colorForClass(cls, SETTINGS).hex);
-
-  const timeCol = h('div', { class: 'agenda-time-col' }, [
-    h('span', { class: 'agenda-time', text: pt.s + '–' + pte.e }),
-    h('span', { class: 'badge time', text: tr('common.periodShort', { from: cls.periodStart, to: cls.periodEnd }) })
-  ]);
-
-  const colorBtn = h('button', {
-    type: 'button',
-    class: 'agenda-color-btn',
-    'aria-label': cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor'),
-    title: cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor')
-  }, [h('span', { class: 'agenda-subject-dot', 'aria-hidden': 'true' })]);
-  if (cls.code) {
-    colorBtn.addEventListener('click', event => {
-      event.stopPropagation();
-      colorPopover?.open(cls, colorBtn);
-    });
-  } else {
-    colorBtn.disabled = true;
-  }
-
-  const nameRow = h('div', { class: 'class-name' }, [
-    colorBtn,
-    h('span', { class: 'agenda-subject-text', text: cls.name })
-  ]);
-
-  const meta = h('div', { class: 'class-meta' });
-  appendRoomBadges(meta, cls.room);
-  if (cls.group) meta.appendChild(h('span', { class: 'badge group', text: cls.group }));
-  if (cls.note) meta.appendChild(h('span', { class: 'badge note' }, [uiIcon('alert'), document.createTextNode(cls.note)]));
-
-  const mainCol = h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]);
-  card.append(timeCol, mainCol);
-
-  const statusItems = [];
-  if (conflict) {
-    statusItems.push(h('span', { class: 'badge conflict' }, [uiIcon('conflict'), document.createTextNode(tr('popup.conflictBadge'))]));
-  }
-  if (examClash) {
-    statusItems.push(h('span', {
-      class: 'badge exam-clash',
-      text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
-    }));
-  }
-  statusItems.push(...buildDiffBadges(diff, cls.room));
-  const skipBtn = createSkipButton(cls, onSkipSession);
-  if (skipBtn) statusItems.push(skipBtn);
-  if (statusItems.length) {
-    card.append(h('div', { class: 'agenda-status-col' }, statusItems));
-  }
-  return card;
-}
-
-function renderGridBlock(block, minPeriod, clashing, onSkipSession) {
-  const { cls, dayIndex, periodStart, periodEnd, subCol, subCols } = block;
-  const pt = PERIOD_TIMES[periodStart] || { s: '?', e: '?' };
-  const pte = PERIOD_TIMES[periodEnd] || pt;
-  const conflict = clashing.has(cls);
-  const examClash = examClassClashByClass.get(cls) || null;
-  const itemKey = toCalendarItem(cls, 'class', SETTINGS).key;
-  const diff = previewDiffMap[itemKey] || null;
-  const roomInfo = SETTINGS.showRoomHelper && cls.room ? parseRoomInfo(cls.room) : null;
-  const span = periodEnd - periodStart + 1;
-
-  const el = document.createElement('article');
-  el.className = 'grid-block' + (conflict || examClash ? ' is-conflict' : '') + (span <= 1 ? ' is-compact' : '') + (subCols > 1 ? ' is-split' : '');
-  el.style.setProperty('--col', String(dayIndex + 2));
-  el.style.setProperty('--row-start', String(periodStart - minPeriod + 2));
-  el.style.setProperty('--row-end', String(periodEnd - minPeriod + 3));
-  el.style.setProperty('--sub-col', String(subCol));
-  el.style.setProperty('--sub-cols', String(subCols));
-  el.style.setProperty('--subject-color', colorForClass(cls, SETTINGS).hex);
-  el.setAttribute('title', [cls.name, pt.s + '–' + pte.e, cls.room, roomInfo?.label, cls.note].filter(Boolean).join(' · '));
-
-  const colorBtn = h('button', {
-    type: 'button',
-    class: 'agenda-color-btn',
-    'aria-label': cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor'),
-    title: cls.code ? tr('collection.changeColorTitle', { code: cls.code }) : tr('collection.subjectColor')
-  }, [h('span', { class: 'agenda-subject-dot', 'aria-hidden': 'true' })]);
-  if (cls.code) {
-    colorBtn.addEventListener('click', event => {
-      event.stopPropagation();
-      colorPopover?.open(cls, colorBtn);
-    });
-  } else {
-    colorBtn.disabled = true;
-  }
-
-  const headChildren = [
-    colorBtn,
-    h('span', { class: 'grid-block-time', text: pt.s + '–' + pte.e })
-  ];
-  const skipBtn = createSkipButton(cls, onSkipSession);
-  if (skipBtn) {
-    skipBtn.classList.add('grid-skip-btn');
-    headChildren.push(skipBtn);
-  }
-  el.appendChild(h('div', { class: 'grid-block-head' }, headChildren));
-  el.appendChild(h('div', { class: 'grid-block-title', text: cls.name }));
-
-  const meta = h('div', { class: 'grid-block-meta' });
-  if (cls.room) {
-    const roomAttrs = { class: 'badge room' };
-    if (roomInfo?.label) roomAttrs.title = cls.room + ' — ' + roomInfo.label;
-    meta.appendChild(h('span', roomAttrs, [document.createTextNode(cls.room)]));
-    if (roomInfo?.label && subCols === 1 && span >= 2) {
-      meta.appendChild(h('span', { class: 'badge room-hint', text: roomInfo.label, title: roomInfo.label }));
-    }
-  }
-  if (conflict) {
-    meta.appendChild(h('span', { class: 'badge conflict', text: tr('popup.conflictBadge') }));
-  }
-  if (examClash) {
-    meta.appendChild(h('span', {
-      class: 'badge exam-clash',
-      text: tr('popup.classExamConflict', { name: examClash.exam.name, from: examClash.fromHM, to: examClash.toHM })
-    }));
-  }
-  for (const badge of buildDiffBadges(diff, cls.room)) meta.appendChild(badge);
-  if (meta.childNodes.length) el.appendChild(meta);
-
-  return el;
-}
-
-function collectionWeekPreview({ range, classes }, index, { getViewMode, onSkipSession }) {
-  const listId = 'review-classes-' + index;
-  const strip = h('div', { class: 'week-strip', role: 'group' });
-  const allDays = h('button', { type: 'button', 'aria-controls': listId });
-  const dayTools = h('div', { class: 'day-view-tools' }, [allDays]);
-  const dayControls = h('div', { class: 'review-day-controls' }, [strip, dayTools]);
-  const warn = h('div', { class: 'overlap-warning', role: 'status' });
-  const cards = h('div', { id: listId, class: 'review-cards-region', role: 'region' });
-  const body = h('div', { class: 'review-week-body', hidden: '' }, [dayControls, warn, cards]);
-
-  let selectedDay = null;
-  let eligible = [];
-  let overlapsCount = 0;
-
-  function dateLabels() {
-    const fmt = getDateFormatters();
-    const start = new Date(range.from + 'T00:00:00Z');
-    const end = new Date(offsetCalendarDate(range.to, -1) + 'T00:00:00Z');
-    return { dates: fmt.fullRange.formatRange(start, end), shortDates: fmt.shortRange.formatRange(start, end) };
-  }
-
-  function renderGrid() {
-    const title = tr('collection.weekShort', { week: index + 1 });
-    cards.setAttribute('aria-label', title + ' · ' + tr('popup.classListLabel'));
-    dayControls.hidden = true;
-    const clashing = renderScheduleConflicts(warn, findOverlaps(eligible), 'collection.conflictHint');
-    const layout = computeGridBlocks(eligible, range);
-    const periodCount = layout.maxPeriod - layout.minPeriod + 1;
-    const fmt = getDateFormatters();
-    const todayIso = vietnamDate();
-
-    const grid = h('div', { class: 'timetable-grid' });
-    grid.style.setProperty('--period-count', String(periodCount));
-
-    const corner = h('div', { class: 'grid-corner', 'aria-hidden': 'true' });
-    grid.appendChild(corner);
-
-    for (let d = 0; d < 7; d++) {
-      const iso = layout.days[d];
-      const dateObj = new Date(iso + 'T00:00:00Z');
-      const isToday = iso === todayIso;
-      const head = h('div', { class: 'grid-day-head' + (isToday ? ' is-today' : '') }, [
-        h('span', { class: 'grid-day-name', text: fmt.weekdayShort.format(dateObj) }),
-        h('span', { class: 'grid-day-date', text: iso.slice(8, 10) + '/' + iso.slice(5, 7) })
-      ]);
-      head.style.setProperty('--col', String(d + 2));
-      grid.appendChild(head);
-
-      const colBg = h('div', { class: 'grid-col-bg' + (isToday ? ' is-today' : ''), 'aria-hidden': 'true' });
-      colBg.style.setProperty('--col', String(d + 2));
-      colBg.style.setProperty('--row-end', String(periodCount + 2));
-      grid.appendChild(colBg);
-    }
-
-    for (let p = layout.minPeriod; p <= layout.maxPeriod; p++) {
-      const rowIdx = p - layout.minPeriod + 2;
-      const pt = PERIOD_TIMES[p] || { s: '', e: '' };
-      const isBreak = p === 7 || p === 13;
-      const axis = h('div', { class: 'grid-period-cell' + (isBreak ? ' is-session-break' : '') }, [
-        h('span', { class: 'grid-period-tag', text: tr('collection.gridPeriodLabel', { period: p }) }),
-        h('span', { class: 'grid-period-time', text: pt.s })
-      ]);
-      axis.style.setProperty('--row', String(rowIdx));
-      grid.appendChild(axis);
-
-      const rowLine = h('div', {
-        class: 'grid-row-bg' + (p % 2 === 0 ? ' is-alt' : '') + (isBreak ? ' is-session-break' : ''),
-        'aria-hidden': 'true'
-      });
-      rowLine.style.setProperty('--row', String(rowIdx));
-      grid.appendChild(rowLine);
-    }
-
-    for (const block of layout.blocks) {
-      grid.appendChild(renderGridBlock(block, layout.minPeriod, clashing, onSkipSession));
-    }
-
-    const wrap = h('div', { class: 'timetable-grid-wrap' }, [grid]);
-    cards.replaceChildren(wrap);
-  }
-
-  function renderDay(key, focus = false) {
-    selectedDay = key;
-    if (getViewMode() === 'grid' && eligible.length > 0) {
-      renderGrid();
-      return;
-    }
-    const title = tr('collection.weekShort', { week: index + 1 });
-    strip.setAttribute('aria-label', title + ' · ' + tr('popup.chooseDay'));
-    cards.setAttribute('aria-label', title + ' · ' + tr('popup.classListLabel'));
-    allDays.textContent = tr('popup.allWeek');
-
-    const buckets = groupClassesByDate(eligible);
-    const shown = key === null ? eligible : (buckets.get(key) || []);
-    dayControls.hidden = strip.hidden = dayTools.hidden = eligible.length === 0;
-    allDays.setAttribute('aria-pressed', String(key === null));
-    renderScheduleDays(strip, listId, buckets, eligible.length ? range : null, key, day => renderDay(day, true));
-    const clashing = renderScheduleConflicts(warn, findOverlaps(shown), 'collection.conflictHint');
-    if (shown.length) {
-      const groups = key === null ? buckets : new Map([[key, shown]]);
-      cards.replaceChildren(...Array.from(groups.values(), classesOnDay => h('section', { class: 'agenda-day' }, [
-        h('div', { class: 'agenda-day-header' }, [
-          h('h3', { text: getDateFormatters().longDate.format(classBaseDate(classesOnDay[0])) }),
-          h('span', { class: 'agenda-day-count', text: classCount(classesOnDay.length) })
-        ]),
-        h('div', { class: 'agenda-list' }, classesOnDay.map(cls => renderAgendaClassCard(cls, clashing.has(cls), onSkipSession)))
-      ])));
-    } else {
-      const messageKey = !classes.length ? 'collection.noClasses'
-        : !eligible.length ? 'collection.allHiddenWeek'
-        : 'popup.noClassesDay';
-      cards.replaceChildren(h('div', { class: 'review-empty' }, [uiIcon('calendar'), h('span', { text: tr(messageKey) })]));
-    }
-    if (focus) {
-      const target = key === null ? allDays : strip.querySelector('[data-date="' + key + '"]');
-      target?.focus({ preventScroll: true });
-    }
-  }
-
-  allDays.addEventListener('click', () => renderDay(null, true));
-
-  return {
-    body,
-    range,
-    classes,
-    dates: () => dateLabels().dates,
-    shortDates: () => dateLabels().shortDates,
-    refresh(cutoff) {
-      eligible = classes.filter(cls => !isExcluded(cls, cutoff, SETTINGS))
-        .sort((a, b) => classDateIso(a).localeCompare(classDateIso(b)) || a.periodStart - b.periodStart);
-      overlapsCount = findOverlaps(eligible).length;
-      renderDay(selectedDay);
-      return eligible.length;
-    },
-    renderView() {
-      renderDay(selectedDay);
-    },
-    eligibleClasses() { return eligible; },
-    eligibleCount() { return eligible.length; },
-    conflictCount() { return overlapsCount; },
-    countLabel() {
-      return eligible.length ? classCount(eligible.length) : tr(classes.length ? 'collection.noMatchingClasses' : 'collection.noClasses');
-    }
-  };
-}
-
-function examTabPreview(examData) {
-  const body = h('div', { class: 'review-week-body', hidden: '' });
-  const cards = h('div', { class: 'review-cards-region', role: 'region' });
-  body.appendChild(cards);
-  const kindKeys = { midterm: 'exam.midterm', final: 'exam.final', 'second-final': 'exam.secondFinal' };
-  let eligible = [];
-
-  return {
-    body,
-    kind: examData.kind,
-    termId: examData.termId,
-    termName: examData.termName,
-    label: () => tr(kindKeys[examData.kind] || 'exam.title'),
-    refresh(cutoff) {
-      cards.setAttribute('aria-label', tr('exam.listLabel'));
-      eligible = examData.exams.filter(exam => eligibleDate(exam.start.slice(0, 10), cutoff) && !isBlacklisted(exam, SETTINGS));
-      if (!eligible.length) {
-        const key = examData.exams.length ? 'exam.allHidden' : 'exam.noneFound';
-        cards.replaceChildren(h('div', { class: 'review-empty' }, [uiIcon('exam'), h('span', { text: tr(key) })]));
-        return 0;
-      }
-      const { byKey: countdownByKey } = computeExamCountdown(eligible, SETTINGS);
-      const fmt = getDateFormatters().examDate;
-      const list = h('div', { class: 'agenda-list' }, eligible.map(exam => {
-        const clash = examClassClashByExam.get(exam) || null;
-        const itemKey = toCalendarItem(exam, 'exam', SETTINGS).key;
-        const diff = previewDiffMap[itemKey] || null;
-        const countdownKey = exam.key || [exam.code || '', exam.name || '', exam.group || '', exam.start, exam.end].join('|');
-        const daysUntil = countdownByKey.get(countdownKey);
-        const card = document.createElement('div');
-        card.className = 'class-card agenda-class' + (clash ? ' is-conflict' : '');
-        card.style.setProperty('--subject-color', colorForClass(exam, SETTINGS).hex);
-        const startDate = fmt.format(new Date(exam.start + 'Z'));
-        const sameDay = exam.start.slice(0, 10) === exam.end.slice(0, 10);
-        const endPrefix = sameDay ? '' : fmt.format(new Date(exam.end + 'Z')) + ' ';
-        const time = exam.start.slice(11, 16) + '–' + endPrefix + exam.end.slice(11, 16);
-        const timeCol = h('div', { class: 'agenda-time-col' }, [
-          h('span', { class: 'agenda-time', text: time }),
-          h('span', { class: 'badge time', text: startDate })
-        ]);
-        const colorBtn = h('button', {
-          type: 'button',
-          class: 'agenda-color-btn',
-          'aria-label': tr('collection.changeColorTitle', { code: exam.code }),
-          title: tr('collection.changeColorTitle', { code: exam.code })
-        }, [h('span', { class: 'agenda-subject-dot', 'aria-hidden': 'true' })]);
-        colorBtn.addEventListener('click', ev => { ev.stopPropagation(); colorPopover?.open(exam, colorBtn); });
-        const nameRow = h('div', { class: 'class-name' }, [colorBtn, h('span', { class: 'agenda-subject-text', text: exam.name })]);
-        const meta = h('div', { class: 'class-meta' });
-        appendRoomBadges(meta, exam.room);
-        if (exam.group) meta.appendChild(h('span', { class: 'badge group', text: exam.group }));
-        card.append(timeCol, h('div', { class: 'agenda-main-col' }, meta.childNodes.length ? [nameRow, meta] : [nameRow]));
-        const statusBadges = [];
-        if (typeof daysUntil === 'number') {
-          const countdownText = daysUntil === 0
-            ? tr('exam.countdownToday')
-            : daysUntil === 1
-              ? tr('exam.countdownTomorrow')
-              : tr('exam.countdownDays', { days: daysUntil });
-          statusBadges.push(h('span', {
-            class: 'badge exam-countdown' + (daysUntil <= 3 ? ' is-urgent' : ''),
-            text: countdownText
-          }));
-        }
-        if (clash) {
-          statusBadges.push(h('span', {
-            class: 'badge exam-clash',
-            text: tr('popup.examClassConflict', { name: clash.cls.name, from: clash.fromHM, to: clash.toHM })
-          }));
-        }
-        statusBadges.push(...buildDiffBadges(diff, exam.room));
-        if (statusBadges.length) {
-          card.append(h('div', { class: 'agenda-status-col' }, statusBadges));
-        }
-        return card;
-      }));
-      cards.replaceChildren(list);
-      return eligible.length;
-    },
-    eligibleExams() { return eligible; },
-    eligibleCount() { return eligible.length; }
-  };
-}
-
-// ─── Main Workspace Controller ────────────────────────────────────────────────
 async function startWorkspace() {
   const stored = await ext.storage.local.get(['settings', 'syncJob', 'syncHistory']);
   applyRawSettings(stored?.settings);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+  recoverExpiredSyncJob(stored?.syncJob);
 
   $('settingsBtn').addEventListener('click', () => ext.runtime.openOptionsPage());
 
@@ -548,6 +56,10 @@ async function startWorkspace() {
   const navControls = $('navControls');
   const prevBtn = $('prevWeekBtn');
   const nextBtn = $('nextWeekBtn');
+  const scheduleFilterBar = $('scheduleFilterBar');
+  const scheduleFilterInput = $('scheduleFilterInput');
+  const filterConflictsBtn = $('filterConflictsBtn');
+  const jumpTodayBtn = $('jumpTodayBtn');
   const progressStage = $('progressStage');
   const skeletonList = $('skeletonList');
   const stepEls = Array.from($('stepList').querySelectorAll('.review-step'));
@@ -575,12 +87,9 @@ async function startWorkspace() {
   const exportICSBtn = $('exportICS');
   const exportCSVBtn = $('exportCSV');
   const exportPNGBtn = $('exportPNG');
-  const vaultUnlockDialog = $('vaultUnlockDialog');
-  const vaultUnlockForm = $('vaultUnlockForm');
-  const vaultUnlockPin = $('vaultUnlockPin');
-  const vaultUnlockError = $('vaultUnlockError');
-  const vaultUnlockSubmit = $('vaultUnlockSubmit');
-  const vaultUnlockManual = $('vaultUnlockManual');
+  const pngThemeRow = $('pngThemeRow');
+  const pngThemeDarkBtn = $('pngThemeDarkBtn');
+  const pngThemeLightBtn = $('pngThemeLightBtn');
   const modeClassesBtn = $('modeClassesBtn');
   const modeExamsBtn = $('modeExamsBtn');
   const weekSummaryStrip = $('weekSummaryStrip');
@@ -593,7 +102,10 @@ async function startWorkspace() {
   const reviewTab = await ext.tabs.getCurrent().catch(() => null);
   let cachedSchedule = await loadCachedSchedule();
   let mode = new URLSearchParams(location.search).get('mode') === 'exams' ? 'exams' : 'classes';
-  let viewMode = 'agenda';
+  let viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
+  let pngTheme = SETTINGS.pngTheme === 'light' ? 'light' : 'dark';
+  let filterQuery = '';
+  let filterConflictsOnly = false;
   let lastSyncTs = Array.isArray(stored?.syncHistory) && typeof stored.syncHistory[0]?.ts === 'number'
     ? stored.syncHistory[0].ts : 0;
   let weeks = [];
@@ -602,8 +114,25 @@ async function startWorkspace() {
   let examPreviews = [];
   let activeIndex = 0;
   let lastCrossOverlaps = [];
-  const syncedClassPayloads = new Map();
-  const syncedExamPayloads = new Map();
+  let previewDiffMap = Object.create(null);
+  let examClassClashByClass = new Map();
+  let examClassClashByExam = new Map();
+  let collecting = true;
+  let surveyTabId = null;
+  let currentStep = 0;
+  let hasCollectError = false;
+  let abortController = null;
+  let collectRunId = 0;
+  let activeCollectPromise = null;
+
+  const vaultDialog = createVaultUnlockDialog({
+    dialog: $('vaultUnlockDialog'),
+    form: $('vaultUnlockForm'),
+    input: $('vaultUnlockPin'),
+    errorEl: $('vaultUnlockError'),
+    submitBtn: $('vaultUnlockSubmit'),
+    manualBtn: $('vaultUnlockManual')
+  });
 
   function renderLastSynced() {
     if (!lastSyncTs) {
@@ -631,6 +160,13 @@ async function startWorkspace() {
     collectProgressLabel.textContent = `${current}/${total}`;
   }
 
+  function setPngTheme(nextTheme) {
+    pngTheme = nextTheme === 'light' ? 'light' : 'dark';
+    pngThemeDarkBtn.setAttribute('aria-pressed', String(pngTheme === 'dark'));
+    pngThemeLightBtn.setAttribute('aria-pressed', String(pngTheme === 'light'));
+  }
+  setPngTheme(pngTheme);
+
   function recomputeCrossOverlaps() {
     const cutoff = dateCutoff(SETTINGS);
     const classList = weeks.length ? weeks.flatMap(w => w.classes) : (cachedSchedule.classes || []);
@@ -643,192 +179,41 @@ async function startWorkspace() {
       if (!examClassClashByClass.has(ov.cls)) examClassClashByClass.set(ov.cls, ov);
       if (!examClassClashByExam.has(ov.exam)) examClassClashByExam.set(ov.exam, ov);
     }
-    if (!overlaps.length) {
-      examClassClashBanner.replaceChildren();
-      return;
-    }
-    const key = overlaps.length === 1 ? 'collection.examClassClashBanner' : 'collection.examClassClashBannerPlural';
-    examClassClashBanner.replaceChildren(
-      h('strong', { text: tr(key, { count: overlaps.length }) }),
-      h('div', { class: 'conflict-ranges' }, overlaps.slice(0, 4).map(ov =>
-        h('span', { text: `${ov.dateIso} ${ov.fromHM}–${ov.toHM}: ${ov.exam.name} ↔ ${ov.cls.name}` })
-      ))
-    );
+    renderCrossOverlapsBanner(examClassClashBanner, overlaps);
   }
 
-  function renderWeekSummary(currentItem) {
-    if (mode !== 'classes' || !currentItem || collecting) {
-      weekSummaryStrip.hidden = true;
-      return;
-    }
-    const eligibleList = currentItem.eligibleClasses();
-    const summary = computeWeekSummary(eligibleList);
-    if (!summary.sessionCount) {
-      weekSummaryStrip.hidden = true;
-      return;
-    }
-    const dayNames = scheduleDayNames();
-    const chips = [
-      h('span', { class: 'week-summary-chip', text: tr('collection.summaryHours', { hours: summary.totalHours, periods: summary.totalPeriods }) }),
-      h('span', { class: 'week-summary-chip', text: tr('collection.summaryDays', { days: summary.activeDays }) })
-    ];
-    if (summary.busiestDay) {
-      const dayName = dayNames[summary.busiestDay.dayOfWeek] || summary.busiestDay.dateIso;
-      chips.push(h('span', {
-        class: 'week-summary-chip muted',
-        text: tr('collection.summaryBusiest', { day: dayName, periods: summary.busiestDay.periods })
-      }));
-    }
-    if (summary.breakCount > 0) {
-      chips.push(h('span', {
-        class: 'week-summary-chip muted',
-        text: summary.breakCount === 1
-          ? tr('collection.summaryOneBreak')
-          : tr('collection.summaryBreaks', { count: summary.breakCount })
-      }));
-    }
-    const free = computeFreeSlots(eligibleList, currentItem.range);
-    if (free.freeDays > 0 || free.slots.length > 0) {
-      const windowLines = [
-        ...free.freeDates.map(d => (dayNames[d.dayOfWeek] || d.dateIso) + ' 06:50–17:55'),
-        ...free.slots.map(s => (dayNames[s.dayOfWeek] || s.dateIso) + ' ' + s.fromHM + '–' + s.toHM)
-      ];
-      const freeTitle = tr('collection.freeSlotsTitle') + (windowLines.length ? ': ' + windowLines.join(', ') : '');
-      if (free.freeDays > 0) {
-        chips.push(h('span', {
-          class: 'week-summary-chip free-slot',
-          title: freeTitle,
-          text: free.freeDays === 1
-            ? tr('collection.freeOneDayChip')
-            : tr('collection.freeDaysChip', { count: free.freeDays })
-        }));
-      }
-      if (free.slots.length > 0) {
-        chips.push(h('span', {
-          class: 'week-summary-chip muted free-slot',
-          title: freeTitle,
-          text: free.slots.length === 1
-            ? tr('collection.freeOneSlotChip')
-            : tr('collection.freeSlotsChip', { count: free.slots.length })
-        }));
-      }
-    }
-    weekSummaryStrip.replaceChildren(...chips);
-    weekSummaryStrip.hidden = false;
-  }
-
-  function renderSkippedSessionsBar(cutoff) {
-    if (mode !== 'classes' || collecting || !weeks[activeIndex]) {
-      skippedSessionsBar.hidden = true;
-      skippedSessionsBar.replaceChildren();
-      return;
-    }
-    const weekClasses = weeks[activeIndex].classes || [];
-    const skippedKeys = new Set();
-    let skippedCount = 0;
-    for (const cls of weekClasses) {
-      if (!cls?.exactDate || !isSessionSkipped(cls, SETTINGS)) continue;
-      if (!eligibleDate(classDateIso(cls), cutoff) || isBlacklisted(cls, SETTINGS)) continue;
-      if (SETTINGS.ignoreAbsent && cls.absent) continue;
-      const key = sessionSkipKey(cls);
-      if (key) {
-        skippedKeys.add(key);
-        skippedCount++;
-      }
-    }
-    if (!skippedCount) {
-      skippedSessionsBar.hidden = true;
-      skippedSessionsBar.replaceChildren();
-      return;
-    }
-    const labelText = skippedCount === 1
-      ? tr('collection.skippedBarOne')
-      : tr('collection.skippedBarMany', { count: skippedCount });
-    const restoreBtn = h('button', {
-      type: 'button',
-      class: 'btn-restore-skipped'
-    }, [uiIcon('restore'), document.createTextNode(tr('collection.restoreSkippedBtn'))]);
-    restoreBtn.addEventListener('click', async () => {
-      const wasSynced = shell.dataset.phase === 'synced';
-      SETTINGS.skippedSessions = (SETTINGS.skippedSessions || []).filter(k => !skippedKeys.has(k));
-      await saveSettings(SETTINGS);
-      previewDiffMap = Object.create(null);
-      refreshCurrentPreviews(wasSynced);
-    });
-    skippedSessionsBar.replaceChildren(
-      h('span', { class: 'skipped-sessions-copy' }, [uiIcon('hide'), h('span', { text: labelText })]),
-      restoreBtn
-    );
-    skippedSessionsBar.hidden = false;
-  }
-  let collecting = true;
-  let syncing = false;
-  let previewing = false;
-  let activeJobId = null;
-  let activePendingMap = new Map();
-  let surveyTabId = null;
-  let currentStep = 0;
-  let hasCollectError = false;
-  let abortController = null;
-  let collectRunId = 0;
-  let activeCollectPromise = null;
-
-  // Recover cleanly if a previous syncJob lease expired because the MV3 worker died mid-sync
-  if (stored?.syncJob?.state === 'running' && stored.syncJob.leaseUntil && Date.now() > stored.syncJob.leaseUntil) {
-    ext.storage.local.set({ syncJob: { ...stored.syncJob, state: 'error', error: 'Worker restarted', leaseUntil: 0 } }).catch?.(() => {});
-  }
-
-  function weekPayload(week, cutoff) {
-    return {
-      range: week.range,
-      events: buildGoogleEvents(week.classes.filter(cls => !isExcluded(cls, cutoff, SETTINGS)), SETTINGS)
-    };
-  }
-  function examPayload(tab, cutoff) {
-    const eligible = tab.exams.filter(ex => eligibleDate(ex.start.slice(0, 10), cutoff) && !isBlacklisted(ex, SETTINGS));
-    return {
-      termId: tab.termId,
-      examKind: tab.kind,
-      events: buildGoogleExamEvents(eligible, SETTINGS)
-    };
-  }
-  function isWeekSynced(index, cutoff) {
-    return syncedClassPayloads.get(index) === JSON.stringify(weekPayload(weeks[index], cutoff));
-  }
-  function isExamTabSynced(index, cutoff) {
-    return syncedExamPayloads.get(index) === JSON.stringify(examPayload(examTabs[index], cutoff));
-  }
   function allEligibleClasses() {
     return previews.flatMap(p => p.eligibleClasses());
   }
   function allEligibleExams() {
     return examPreviews.flatMap(p => p.eligibleExams());
   }
-  function persistSession() {
-    writeSessionSnapshot({ weeks, examTabs, syncedClassPayloads, syncedExamPayloads });
-  }
-
-  const exportModal = wireExportDialog({
-    dialog: exportDialog,
-    trigger: downloadAllBtn,
-    primaryBtn: exportICSBtn,
-    shouldRestoreFocus: () => !railTools.hidden
-  });
 
   function refreshCurrentPreviews(wasSynced) {
     const cutoff = dateCutoff(SETTINGS);
     recomputeCrossOverlaps();
     if (mode === 'exams') {
       examPreviews.forEach(p => p.refresh(cutoff));
-      const stillSynced = examTabs.length > 0 && examTabs.every((_, i) => isExamTabSynced(i, cutoff));
+      const stillSynced = examTabs.length > 0 && examTabs.every((_, i) => syncCtrl.isExamTabSynced(i, cutoff));
       if (wasSynced && !stillSynced) setStatus('success', tr('exam.statusReady'));
     } else {
       previews.forEach(p => p.refresh(cutoff));
-      const stillSynced = weeks.length > 0 && weeks.every((_, i) => isWeekSynced(i, cutoff));
+      const stillSynced = weeks.length > 0 && weeks.every((_, i) => syncCtrl.isWeekSynced(i, cutoff));
       if (wasSynced && !stillSynced) setStatus('success', tr('collection.readyStatus'));
     }
     render();
   }
+
+  const syncCtrl = createCollectionSync({
+    getMode: () => mode,
+    getWeeks: () => weeks,
+    getExamTabs: () => examTabs,
+    getSettings: () => SETTINGS,
+    setStatus,
+    setPreviewDiffMap: nextMap => { previewDiffMap = nextMap; },
+    refreshCurrentPreviews,
+    onRender: () => render()
+  });
 
   async function handleSkipSession(cls) {
     const wasSynced = shell.dataset.phase === 'synced';
@@ -838,15 +223,137 @@ async function startWorkspace() {
     refreshCurrentPreviews(wasSynced);
   }
 
-  function makeWeekPreview(week, index) {
-    return collectionWeekPreview(week, index, {
-      getViewMode: () => viewMode,
-      onSkipSession: handleSkipSession
-    });
+  const colorPopover = createColorPopover({
+    popover: $('colorPopover'),
+    grid: $('colorPopoverGrid'),
+    titleEl: $('colorPopoverTitle'),
+    closeBtn: $('colorPopoverClose'),
+    getRestoreFocus: item => item?.code
+      ? agendaEl.querySelector('.review-week-body:not([hidden]) .agenda-color-btn[data-code="' + item.code.replace(/"/g, '\\"') + '"]')
+      : null,
+    onSaved: () => {
+      const wasSynced = shell.dataset.phase === 'synced';
+      previewDiffMap = Object.create(null);
+      refreshCurrentPreviews(wasSynced);
+    }
+  });
+
+  const gridInspector = createGridInspectPopover({
+    popover: $('gridInspectPopover'),
+    dotEl: $('gridInspectDot'),
+    titleEl: $('gridInspectTitle'),
+    codeEl: $('gridInspectCode'),
+    detailsEl: $('gridInspectDetails'),
+    colorBtn: $('gridInspectColorBtn'),
+    skipBtn: $('gridInspectSkipBtn'),
+    closeBtn: $('gridInspectClose'),
+    getSettings: () => SETTINGS,
+    getColorPopover: () => colorPopover,
+    onSkipSession: handleSkipSession
+  });
+
+  const viewCtx = {
+    getSettings: () => SETTINGS,
+    getViewMode: () => viewMode,
+    getColorPopover: () => colorPopover,
+    getPreviewDiffMap: () => previewDiffMap,
+    getExamClassClashByClass: () => examClassClashByClass,
+    getExamClassClashByExam: () => examClassClashByExam,
+    getFilterState: () => ({ query: filterQuery, conflictsOnly: filterConflictsOnly }),
+    onSkipSession: handleSkipSession,
+    onInspectGridBlock: (cls, trigger, extras) => {
+      colorPopover.close(false);
+      gridInspector.open(cls, trigger, extras);
+    }
+  };
+
+  function closeFloatingPopovers() {
+    colorPopover.close(false);
+    gridInspector.close(false);
   }
+
+  function resetFilter() {
+    filterQuery = '';
+    filterConflictsOnly = false;
+    scheduleFilterInput.value = '';
+    filterConflictsBtn.setAttribute('aria-pressed', 'false');
+  }
+
+  function applyFilterRender() {
+    closeFloatingPopovers();
+    const list = mode === 'exams' ? examPreviews : previews;
+    list.forEach(p => p.renderView());
+    render();
+  }
+
+  scheduleFilterInput.addEventListener('input', () => {
+    filterQuery = scheduleFilterInput.value;
+    applyFilterRender();
+  });
+  scheduleFilterInput.addEventListener('search', () => {
+    if (filterQuery === scheduleFilterInput.value) return;
+    filterQuery = scheduleFilterInput.value;
+    applyFilterRender();
+  });
+  filterConflictsBtn.addEventListener('click', () => {
+    filterConflictsOnly = !filterConflictsOnly;
+    applyFilterRender();
+  });
+  jumpTodayBtn.addEventListener('click', () => {
+    if (mode !== 'classes' || !weeks.length) return;
+    const todayIso = vietnamDate();
+    const idx = weeks.findIndex(w => w.range && todayIso >= w.range.from && todayIso < w.range.to);
+    const target = idx >= 0 ? idx : 0;
+    if (activeIndex !== target) {
+      closeFloatingPopovers();
+      activeIndex = target;
+      render(true);
+    }
+  });
+
+  const exportModal = wireExportDialog({
+    dialog: exportDialog,
+    trigger: downloadAllBtn,
+    primaryBtn: exportICSBtn,
+    shouldRestoreFocus: () => !railTools.hidden
+  });
+
+  bindExportActions({
+    dialog: exportDialog,
+    icsBtn: exportICSBtn,
+    csvBtn: exportCSVBtn,
+    pngBtn: exportPNGBtn,
+    getContext: format => {
+      const isExam = mode === 'exams';
+      if (format === 'png') {
+        const currentWeek = weeks[activeIndex];
+        const currentPreview = previews[activeIndex];
+        if (isExam || !currentWeek || !currentPreview) return null;
+        return {
+          isExam: false,
+          items: currentPreview.eligibleClasses(),
+          range: currentWeek.range,
+          title: currentPreview.dates(),
+          subtitle: currentPreview.countLabel(),
+          settings: SETTINGS,
+          pngTheme
+        };
+      }
+      return {
+        isExam,
+        items: isExam ? allEligibleExams() : allEligibleClasses(),
+        settings: SETTINGS
+      };
+    },
+    onStatus: setStatus
+  });
+
+  pngThemeDarkBtn.addEventListener('click', () => setPngTheme('dark'));
+  pngThemeLightBtn.addEventListener('click', () => setPngTheme('light'));
 
   function setViewMode(nextMode) {
     if (viewMode === nextMode) return;
+    closeFloatingPopovers();
     viewMode = nextMode;
     previews.forEach(p => p.renderView());
     render();
@@ -854,17 +361,9 @@ async function startWorkspace() {
   viewAgendaBtn.addEventListener('click', () => setViewMode('agenda'));
   viewGridBtn.addEventListener('click', () => setViewMode('grid'));
 
-  colorPopover = createColorPopover({
-    popover: $('colorPopover'),
-    grid: $('colorPopoverGrid'),
-    titleEl: $('colorPopoverTitle'),
-    closeBtn: $('colorPopoverClose'),
-    onSaved: () => {
-      const wasSynced = shell.dataset.phase === 'synced';
-      previewDiffMap = Object.create(null);
-      refreshCurrentPreviews(wasSynced);
-    }
-  });
+  wireSegmentedKeys([modeClassesBtn, modeExamsBtn]);
+  wireSegmentedKeys([viewAgendaBtn, viewGridBtn]);
+  wireSegmentedKeys([pngThemeDarkBtn, pngThemeLightBtn]);
 
   function showSurvey(tabId) {
     surveyTabId = tabId;
@@ -876,96 +375,19 @@ async function startWorkspace() {
   returnToSurveyBtn.addEventListener('click', () => {
     if (surveyTabId !== null) ext.tabs.update(surveyTabId, { active: true }).catch(() => {});
   });
-
-  cancelCollectBtn.addEventListener('click', () => {
-    abortController?.abort();
-  });
-
-  cancelSyncBtn.addEventListener('click', () => {
-    if (activeJobId) ext.runtime.sendMessage({ type: 'sync:cancel', jobId: activeJobId }).catch(() => {});
-  });
-
-  function renderRailIndex(cutoff) {
-    if (mode === 'exams') {
-      weeksNav.hidden = examPreviews.length === 0;
-      if (!examPreviews.length) { weeksList.replaceChildren(); return; }
-      weeksNavTitle.textContent = tr('exam.title');
-      weeksTotal.textContent = String(examPreviews.length);
-      const items = examPreviews.map((preview, idx) => {
-        const isActive = idx === activeIndex;
-        const synced = isExamTabSynced(idx, cutoff);
-        const count = preview.eligibleCount();
-        const badgeEl = synced
-          ? h('span', { class: 'review-week-pill synced' }, [uiIcon('check'), document.createTextNode(tr('collection.syncedBadge'))])
-          : h('span', { class: 'review-week-pill' + (count ? '' : ' empty'), text: String(count) });
-        const btn = h('button', {
-          type: 'button',
-          class: 'review-week-item' + (isActive ? ' is-active' : ''),
-          'aria-controls': agendaEl.id
-        }, [
-          h('span', { class: 'review-week-item-copy' }, [
-            h('strong', { text: preview.label() }),
-            h('small', { text: preview.termName || examCount(count) })
-          ]),
-          badgeEl
-        ]);
-        if (isActive) btn.setAttribute('aria-current', 'true');
-        btn.addEventListener('click', () => { if (activeIndex !== idx) { activeIndex = idx; render(true); } });
-        return h('div', { role: 'listitem' }, [btn]);
-      });
-      weeksList.replaceChildren(...items);
-      return;
-    }
-
-    weeksNav.hidden = previews.length === 0;
-    if (!previews.length) { weeksList.replaceChildren(); return; }
-    weeksNavTitle.textContent = tr('collection.collectedWeeks');
-    weeksTotal.textContent = String(previews.length);
-    const items = previews.map((preview, idx) => {
-      const isActive = idx === activeIndex;
-      const synced = isWeekSynced(idx, cutoff);
-      const conflicts = preview.conflictCount();
-      const count = preview.eligibleCount();
-      let badgeEl;
-      if (synced) {
-        badgeEl = h('span', { class: 'review-week-pill synced' }, [uiIcon('check'), document.createTextNode(tr('collection.syncedBadge'))]);
-      } else if (conflicts > 0) {
-        const conflictText = conflicts === 1 ? tr('collection.conflictPillOne') : tr('collection.conflictPillMany', { count: conflicts });
-        badgeEl = h('span', { class: 'review-week-pill conflict', text: conflictText });
-      } else {
-        badgeEl = h('span', { class: 'review-week-pill' + (count ? '' : ' empty'), text: String(count) });
-      }
-      const btn = h('button', {
-        type: 'button',
-        class: 'review-week-item' + (isActive ? ' is-active' : ''),
-        'aria-controls': agendaEl.id
-      }, [
-        h('span', { class: 'review-week-item-copy' }, [
-          h('strong', { text: preview.shortDates() }),
-          h('small', { text: tr('collection.weekShort', { week: idx + 1 }) + ' · ' + preview.countLabel() })
-        ]),
-        badgeEl
-      ]);
-      if (isActive) btn.setAttribute('aria-current', 'true');
-      btn.addEventListener('click', () => { if (activeIndex !== idx) { activeIndex = idx; render(true); } });
-      return h('div', { role: 'listitem' }, [btn]);
-    });
-    weeksList.replaceChildren(...items);
-    const activeItem = weeksList.querySelector('.review-week-item.is-active');
-    if (activeItem && typeof activeItem.scrollIntoView === 'function') {
-      activeItem.scrollIntoView({ block: 'nearest', inline: 'center' });
-    }
-  }
+  cancelCollectBtn.addEventListener('click', () => { abortController?.abort(); });
+  cancelSyncBtn.addEventListener('click', () => { syncCtrl.cancelSync(); });
 
   function render(animateSwitch = false) {
     const cutoff = dateCutoff(SETTINGS);
     const activeList = mode === 'exams' ? examPreviews : previews;
     const currentItem = activeList[activeIndex];
+    const busySync = syncCtrl.isBusy();
 
     modeClassesBtn.setAttribute('aria-pressed', String(mode === 'classes'));
     modeExamsBtn.setAttribute('aria-pressed', String(mode === 'exams'));
-    modeClassesBtn.disabled = syncing || previewing;
-    modeExamsBtn.disabled = syncing || previewing;
+    modeClassesBtn.disabled = busySync;
+    modeExamsBtn.disabled = busySync;
 
     progressStage.hidden = !collecting && !hasCollectError && activeList.length > 0;
     skeletonList.hidden = !collecting || hasCollectError;
@@ -974,8 +396,25 @@ async function startWorkspace() {
     viewSwitch.hidden = mode !== 'classes' || collecting || previews.length === 0;
     viewAgendaBtn.setAttribute('aria-pressed', String(viewMode === 'agenda'));
     viewGridBtn.setAttribute('aria-pressed', String(viewMode === 'grid'));
-    renderWeekSummary(currentItem);
-    renderSkippedSessionsBar(cutoff);
+
+    scheduleFilterBar.hidden = collecting || activeList.length === 0;
+    filterConflictsBtn.setAttribute('aria-pressed', String(filterConflictsOnly));
+    jumpTodayBtn.hidden = mode !== 'classes' || previews.length <= 1 || collecting;
+
+    renderWeekSummary({ strip: weekSummaryStrip, mode, currentItem, collecting });
+    renderSkippedSessionsBar({
+      bar: skippedSessionsBar,
+      mode,
+      collecting,
+      activeWeek: weeks[activeIndex],
+      settings: SETTINGS,
+      cutoff,
+      onRestored: () => {
+        const wasSynced = shell.dataset.phase === 'synced';
+        previewDiffMap = Object.create(null);
+        refreshCurrentPreviews(wasSynced);
+      }
+    });
     examClassClashBanner.hidden = collecting || !activeList.length || !lastCrossOverlaps.length;
     weekInfoEl.hidden = !currentItem;
     cutoffEl.hidden = !cutoff || !activeList.length;
@@ -1009,11 +448,11 @@ async function startWorkspace() {
 
     if (currentItem) {
       if (mode === 'exams') {
-        const synced = isExamTabSynced(activeIndex, cutoff);
+        const synced = syncCtrl.isExamTabSynced(activeIndex, cutoff);
         weekInfoEl.textContent = [examCount(currentItem.eligibleCount()), synced ? tr('collection.syncedBadge') : ''].filter(Boolean).join(' · ');
       } else {
         const pos = tr('collection.weekPos', { week: activeIndex + 1, total: previews.length });
-        weekInfoEl.textContent = [pos, currentItem.countLabel(), isWeekSynced(activeIndex, cutoff) ? tr('collection.syncedBadge') : '']
+        weekInfoEl.textContent = [pos, currentItem.countLabel(), syncCtrl.isWeekSynced(activeIndex, cutoff) ? tr('collection.syncedBadge') : '']
           .filter(Boolean).join(' · ');
       }
       activeList.forEach((entry, index) => { entry.body.hidden = index !== activeIndex; });
@@ -1022,15 +461,15 @@ async function startWorkspace() {
 
     const hasData = activeList.length > 0;
     const allDone = mode === 'exams'
-      ? (examTabs.length > 0 && examTabs.every((_, idx) => isExamTabSynced(idx, cutoff)))
-      : (weeks.length > 0 && weeks.every((_, idx) => isWeekSynced(idx, cutoff)));
+      ? (examTabs.length > 0 && examTabs.every((_, idx) => syncCtrl.isExamTabSynced(idx, cutoff)))
+      : (weeks.length > 0 && weeks.every((_, idx) => syncCtrl.isWeekSynced(idx, cutoff)));
 
     syncBtnLabel.textContent = mode === 'exams' ? tr('exam.syncBtn') : tr('collection.syncAllBtn');
     syncHint.textContent = mode === 'exams' ? tr('exam.hintReview') : tr('collection.syncHint');
     syncBtn.hidden = !hasData || allDone;
-    syncBtn.disabled = collecting || syncing || previewing || allDone;
+    syncBtn.disabled = collecting || busySync || allDone;
     previewDiffBtn.hidden = syncBtn.hidden || !SETTINGS.clientId;
-    previewDiffBtn.disabled = collecting || syncing || previewing || allDone;
+    previewDiffBtn.disabled = collecting || busySync || allDone;
     syncHint.hidden = syncBtn.hidden;
     syncBlock.hidden = syncBtn.hidden;
 
@@ -1042,69 +481,80 @@ async function startWorkspace() {
     downloadAllLabel.textContent = tr(mode === 'exams' ? 'collection.downloadExamsBtn' : 'collection.downloadAllBtn');
     exportDialogHint.textContent = tr(mode === 'exams' ? 'dialog.hintExams' : 'dialog.hintAllWeeks');
     downloadAllBtn.disabled = exportableCount === 0;
-    exportPNGBtn.hidden = mode === 'exams';
-    exportPNGBtn.disabled = mode === 'exams' || !weeks[activeIndex];
-    recollectBtn.disabled = collecting || syncing || previewing;
+
+    const hidePng = mode === 'exams' || !weeks[activeIndex];
+    const disablePng = hidePng || !previews[activeIndex]?.eligibleCount();
+    exportPNGBtn.hidden = hidePng;
+    exportPNGBtn.disabled = disablePng;
+    pngThemeRow.hidden = hidePng;
+    pngThemeDarkBtn.hidden = pngThemeLightBtn.hidden = hidePng;
+    pngThemeDarkBtn.disabled = pngThemeLightBtn.disabled = disablePng;
+
+    recollectBtn.disabled = collecting || busySync;
     autoColorBtn.hidden = !hasData || collecting || !hasUncolored;
-    autoColorBtn.disabled = collecting || syncing || previewing;
+    autoColorBtn.disabled = collecting || busySync;
 
     cancelCollectBtn.hidden = !collecting;
-    cancelSyncBtn.hidden = !syncing;
+    cancelSyncBtn.hidden = !syncCtrl.isSyncing();
     statusActions.hidden = returnToSurveyBtn.hidden && cancelCollectBtn.hidden && cancelSyncBtn.hidden && retryBtn.hidden;
     shell.dataset.phase = hasCollectError ? 'error' : surveyTabId !== null ? 'survey' : collecting ? 'collecting' : allDone ? 'synced' : 'ready';
-    renderRailIndex(cutoff);
+
+    renderRailIndex({
+      mode,
+      cutoff,
+      activeIndex,
+      previews,
+      examPreviews,
+      weeksNav,
+      weeksNavTitle,
+      weeksTotal,
+      weeksList,
+      agendaId: agendaEl.id,
+      isWeekSynced: syncCtrl.isWeekSynced,
+      isExamTabSynced: syncCtrl.isExamTabSynced,
+      onSelectIndex: idx => {
+        closeFloatingPopovers();
+        activeIndex = idx;
+        render(true);
+      }
+    });
   }
 
   function changeIndex(offset) {
     const activeList = mode === 'exams' ? examPreviews : previews;
     const target = activeIndex + offset;
     if (target < 0 || target >= activeList.length) return;
+    closeFloatingPopovers();
     activeIndex = target;
     render(true);
   }
   prevBtn.addEventListener('click', () => changeIndex(-1));
   nextBtn.addEventListener('click', () => changeIndex(1));
 
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (collecting || exportDialog.open || $('vaultUnlockDialog')?.open) return;
+    if (!$('colorPopover').hidden || !$('gridInspectPopover').hidden) return;
+    const target = event.target;
+    if (target?.closest?.('input, textarea, select, [contenteditable], dialog, [role="dialog"]')) return;
+    if (event.key === '[') {
+      event.preventDefault();
+      changeIndex(-1);
+    } else if (event.key === ']') {
+      event.preventDefault();
+      changeIndex(1);
+    } else if ((event.key === 'g' || event.key === 'G') && !event.shiftKey && mode === 'classes' && previews.length > 0) {
+      event.preventDefault();
+      setViewMode(viewMode === 'grid' ? 'agenda' : 'grid');
+    }
+  });
+
   if (ext.storage?.onChanged?.addListener) {
     ext.storage.onChanged.addListener((ch, area) => {
       if (area !== 'local') return;
-      if (ch.syncJob?.newValue && activeJobId && ch.syncJob.newValue.jobId === activeJobId) {
-        const job = ch.syncJob.newValue;
-        const targetMap = job.kind === 'exams' ? syncedExamPayloads : syncedClassPayloads;
-        for (const idx of (job.completedIndices || [])) {
-          const entry = activePendingMap.get(idx);
-          if (entry) targetMap.set(idx, JSON.stringify(entry.payload));
-        }
-        if (job.state === 'running') {
-          if (job.msg) setStatus('loading', job.msg);
-          render();
-        } else if (job.state === 'done') {
-          activeJobId = null;
-          syncing = false;
-          previewDiffMap = Object.create(null);
-          refreshCurrentPreviews(false);
-          persistSession();
-          const detail = typeof job.summary === 'string' ? job.summary.replace(/^[^✓]*✓\s*/, '') : '';
-          const baseMsg = tr(job.kind === 'exams' ? 'exam.synced' : 'collection.allSynced');
-          setStatus('success', detail ? baseMsg + ' ' + detail : baseMsg);
-          render();
-        } else if (job.state === 'cancelled') {
-          activeJobId = null;
-          syncing = false;
-          persistSession();
-          setStatus('idle', tr('sync.cancelled'));
-          render();
-        } else if (job.state === 'error') {
-          activeJobId = null;
-          syncing = false;
-          persistSession();
-          setStatus('error', tr('common.errorPrefix', { msg: job.error || job.msg || '' }));
-          render();
-        }
-      }
-      if (ch.purgeEpoch && !syncing) {
-        syncedClassPayloads.clear();
-        syncedExamPayloads.clear();
+      if (ch.syncJob?.newValue) syncCtrl.handleSyncJobUpdate(ch.syncJob.newValue);
+      if (ch.purgeEpoch && !syncCtrl.isSyncing()) {
+        syncCtrl.clearSyncedPayloads('all');
         previewDiffMap = Object.create(null);
         refreshCurrentPreviews(false);
       }
@@ -1113,10 +563,18 @@ async function startWorkspace() {
         lastSyncTs = Array.isArray(nextHist) && typeof nextHist[0]?.ts === 'number' ? nextHist[0].ts : 0;
         renderLastSynced();
       }
-      if (ch.settings && !syncing) {
+      if (ch.settings && !syncCtrl.isSyncing()) {
         const wasSynced = shell.dataset.phase === 'synced';
+        const prevDefaultView = SETTINGS.defaultViewMode;
+        const prevDefaultPng = SETTINGS.pngTheme;
         previewDiffMap = Object.create(null);
         loadSettings().then(() => {
+          if (SETTINGS.defaultViewMode !== prevDefaultView) {
+            viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
+          }
+          if (SETTINGS.pngTheme !== prevDefaultPng) {
+            setPngTheme(SETTINGS.pngTheme);
+          }
           applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
           renderLastSynced();
           if (!weeks.length && !examTabs.length) { render(); return; }
@@ -1126,94 +584,12 @@ async function startWorkspace() {
     });
   }
 
-  function requestVaultUnlock(signal) {
-    if (!vaultUnlockDialog || signal?.aborted) return Promise.resolve(false);
-    return new Promise(resolve => {
-      let settled = false;
-      let unlocking = false;
-
-      const setError = msg => {
-        vaultUnlockError.textContent = msg || '';
-        vaultUnlockError.hidden = !msg;
-      };
-
-      const finish = unlocked => {
-        if (settled) return;
-        settled = true;
-        vaultUnlockPin.value = '';
-        vaultUnlockSubmit.disabled = false;
-        vaultUnlockManual.disabled = false;
-        setError('');
-        vaultUnlockForm.removeEventListener('submit', onSubmit);
-        vaultUnlockManual.removeEventListener('click', onManual);
-        vaultUnlockDialog.removeEventListener('close', onClose);
-        vaultUnlockDialog.removeEventListener('click', onBackdropClick);
-        signal?.removeEventListener('abort', onAbort);
-        if (vaultUnlockDialog.open) vaultUnlockDialog.close();
-        resolve(unlocked);
-      };
-
-      const onSubmit = async event => {
-        event.preventDefault();
-        if (settled || unlocking) return;
-        const pin = vaultUnlockPin.value;
-        vaultUnlockPin.value = '';
-        if (!pin) {
-          setError(tr('collection.vaultUnlockWrongPin'));
-          vaultUnlockPin.focus();
-          return;
-        }
-        unlocking = true;
-        vaultUnlockSubmit.disabled = true;
-        vaultUnlockManual.disabled = true;
-        setError('');
-        try {
-          await unlockPortalVault(pin);
-          finish(true);
-        } catch (err) {
-          if (settled) return;
-          unlocking = false;
-          vaultUnlockSubmit.disabled = false;
-          vaultUnlockManual.disabled = false;
-          const msg = err?.code === 'WRONG_PIN'
-            ? tr('collection.vaultUnlockWrongPin')
-            : (err?.message || tr('collection.vaultUnlockWrongPin'));
-          setError(msg);
-          vaultUnlockPin.focus();
-        }
-      };
-
-      const onManual = () => finish(false);
-      const onClose = () => finish(false);
-      const onAbort = () => finish(false);
-      const onBackdropClick = event => {
-        if (event.target !== vaultUnlockDialog) return;
-        const rect = vaultUnlockDialog.getBoundingClientRect();
-        if (event.clientX < rect.left || event.clientX > rect.right ||
-            event.clientY < rect.top || event.clientY > rect.bottom) {
-          finish(false);
-        }
-      };
-
-      vaultUnlockPin.value = '';
-      vaultUnlockSubmit.disabled = false;
-      vaultUnlockManual.disabled = false;
-      setError('');
-      vaultUnlockForm.addEventListener('submit', onSubmit);
-      vaultUnlockManual.addEventListener('click', onManual);
-      vaultUnlockDialog.addEventListener('close', onClose);
-      vaultUnlockDialog.addEventListener('click', onBackdropClick);
-      signal?.addEventListener('abort', onAbort, { once: true });
-
-      if (!vaultUnlockDialog.open) vaultUnlockDialog.showModal();
-      vaultUnlockPin.focus();
-    });
-  }
-
   async function collect() {
     const runId = ++collectRunId;
     const runMode = mode;
     const prevPromise = activeCollectPromise;
+    closeFloatingPopovers();
+    resetFilter();
     abortController?.abort();
     const controller = new AbortController();
     abortController = controller;
@@ -1223,7 +599,7 @@ async function startWorkspace() {
     const isCurrent = () => runId === collectRunId;
     const guardedStatus = (type, msg) => { if (isCurrent()) setStatus(type, msg); };
     const guardedSurvey = tabId => { if (isCurrent()) showSurvey(tabId); };
-    const guardedVaultUnlock = sig => isCurrent() ? requestVaultUnlock(sig) : Promise.resolve(false);
+    const guardedVaultUnlock = sig => isCurrent() ? vaultDialog.requestUnlock(sig) : Promise.resolve(false);
 
     collecting = true;
     hasCollectError = false;
@@ -1238,11 +614,11 @@ async function startWorkspace() {
     if (runMode === 'exams') {
       examTabs = [];
       examPreviews = [];
-      syncedExamPayloads.clear();
+      syncCtrl.clearSyncedPayloads('exams');
     } else {
       weeks = [];
       previews = [];
-      syncedClassPayloads.clear();
+      syncCtrl.clearSyncedPayloads('classes');
     }
     render();
 
@@ -1281,11 +657,11 @@ async function startWorkspace() {
           cachedSchedule = await loadCachedSchedule();
           if (!isCurrent()) return;
           recomputeCrossOverlaps();
-          examPreviews = examTabs.map(examTabPreview);
+          examPreviews = examTabs.map(tab => createExamPreview(tab, viewCtx));
           const counts = examPreviews.map(p => p.refresh(dateCutoff(SETTINGS)));
           activeIndex = Math.max(0, counts.findIndex(c => c > 0));
           agendaEl.replaceChildren(...examPreviews.map(p => p.body));
-          persistSession();
+          syncCtrl.persistSession();
           setStatus('success', examPreviews.length ? tr('exam.statusReady') : tr('exam.noneFound'));
         } else {
           const count = SETTINGS.weeksToCollect;
@@ -1310,19 +686,16 @@ async function startWorkspace() {
           const prevClasses = Array.isArray(cachedSchedule?.classes) ? cachedSchedule.classes : [];
           const nextClasses = weeks.flatMap(w => w.classes);
           const scheduleDiff = diffCachedSchedules(prevClasses, nextClasses);
-          await saveCachedSchedule({
-            classes: nextClasses,
-            replaceRanges: weeks.map(w => w.range)
-          });
+          await saveCachedSchedule({ classes: nextClasses, replaceRanges: weeks.map(w => w.range) });
           if (!isCurrent()) return;
           cachedSchedule = await loadCachedSchedule();
           if (!isCurrent()) return;
           recomputeCrossOverlaps();
-          previews = weeks.map(makeWeekPreview);
+          previews = weeks.map((w, i) => createWeekPreview(w, i, viewCtx));
           const counts = previews.map(p => p.refresh(dateCutoff(SETTINGS)));
           activeIndex = Math.max(0, counts.findIndex(c => c > 0));
           agendaEl.replaceChildren(...previews.map(p => p.body));
-          persistSession();
+          syncCtrl.persistSession();
           const diffDetails = formatScheduleDiffDetails(scheduleDiff);
           setStatus('success', diffDetails
             ? tr('collection.scheduleChanges', { details: diffDetails })
@@ -1371,9 +744,11 @@ async function startWorkspace() {
   });
 
   async function switchMode(nextMode) {
-    if (mode === nextMode || syncing || previewing) return;
+    if (mode === nextMode || syncCtrl.isBusy()) return;
     const wasCollecting = collecting;
     const hadError = hasCollectError;
+    closeFloatingPopovers();
+    resetFilter();
     mode = nextMode;
     previewDiffMap = Object.create(null);
     const targetPreviews = nextMode === 'exams' ? examPreviews : previews;
@@ -1409,165 +784,20 @@ async function startWorkspace() {
     if (downloadAllBtn.disabled || !items.length) return;
     exportModal.open();
   });
-  exportICSBtn.addEventListener('click', () => {
-    const isExam = mode === 'exams';
-    const all = isExam ? allEligibleExams() : allEligibleClasses();
-    if (!all.length) return;
-    exportDialog.close();
-    downloadFile(
-      isExam ? 'tdtu-lichthi.ics' : 'tdtu-lichhoc.ics',
-      generateICS(all, SETTINGS, isExam ? 'exam' : 'class'),
-      'text/calendar;charset=utf-8'
-    );
-    setStatus('success', tr('popup.exportedIcs'));
-  });
-  exportCSVBtn.addEventListener('click', () => {
-    const isExam = mode === 'exams';
-    const all = isExam ? allEligibleExams() : allEligibleClasses();
-    if (!all.length) return;
-    exportDialog.close();
-    downloadFile(
-      isExam ? 'tdtu-lichthi.csv' : 'tdtu-lichhoc.csv',
-      '\uFEFF' + generateCSV(all, SETTINGS, isExam ? 'exam' : 'class'),
-      'text/csv;charset=utf-8'
-    );
-    setStatus('success', tr('popup.exportedCsv'));
-  });
-  exportPNGBtn.addEventListener('click', async () => {
-    if (mode !== 'classes') return;
-    const currentWeek = weeks[activeIndex];
-    const currentPreview = previews[activeIndex];
-    if (!currentWeek || !currentPreview) return;
-    exportDialog.close();
-    try {
-      const range = currentWeek.range;
-      const dayNames = scheduleDayNames();
-      const dayLabels = [dayNames[1], dayNames[2], dayNames[3], dayNames[4], dayNames[5], dayNames[6], dayNames[0]];
-      const blob = await renderTimetablePngBlob({
-        classes: currentPreview.eligibleClasses(),
-        range,
-        title: currentPreview.dates(),
-        subtitle: currentPreview.countLabel(),
-        dayLabels,
-        settings: SETTINGS
-      });
-      downloadBlob('tdtu-week-' + range.from + '.png', blob);
-      setStatus('success', tr('collection.exportedPng'));
-    } catch (error) {
-      setStatus('error', tr('common.errorPrefix', { msg: error.message }));
-    }
-  });
 
-  function buildPendingRequest(cutoff) {
-    if (mode === 'exams') {
-      const pending = examTabs
-        .map((tab, index) => ({ index, payload: examPayload(tab, cutoff) }))
-        .filter(({ index, payload }) => syncedExamPayloads.get(index) !== JSON.stringify(payload));
-      return {
-        pending,
-        messageBase: { kind: 'exams', tabs: pending.map(({ index, payload }) => ({ index, ...payload })) }
-      };
-    }
-    const pending = weeks
-      .map((week, index) => ({ index, payload: weekPayload(week, cutoff) }))
-      .filter(({ index, payload }) => syncedClassPayloads.get(index) !== JSON.stringify(payload));
-    return {
-      pending,
-      messageBase: { kind: 'classes', weeks: pending.map(({ index, payload }) => ({ index, ...payload })) }
-    };
-  }
+  previewDiffBtn.addEventListener('click', () => { syncCtrl.previewDiff(); });
+  syncBtn.addEventListener('click', () => { syncCtrl.startSync(); });
 
-  previewDiffBtn.addEventListener('click', async () => {
-    if (previewing || syncing) return;
-    previewing = true;
-    render();
-    try {
-      await loadSettings();
-      const cutoff = dateCutoff(SETTINGS);
-      if (!SETTINGS.clientId) { await ext.runtime.openOptionsPage(); return; }
-      const { pending, messageBase } = buildPendingRequest(cutoff);
-      if (!pending.length) {
-        setStatus('success', tr(mode === 'exams' ? 'exam.synced' : 'collection.allSynced'));
-        return;
-      }
-      setStatus('loading', tr('collection.previewing'));
-      const res = await ext.runtime.sendMessage({ type: 'sync:preview', ...messageBase });
-      if (res?.error) throw new Error(res.error);
-      const c = res?.counts || { created: 0, updated: 0, unchanged: 0, deleted: 0 };
-      previewDiffMap = res?.itemDiffs && typeof res.itemDiffs === 'object' ? res.itemDiffs : Object.create(null);
-      refreshCurrentPreviews(false);
-      const totalChanges = c.created + c.updated + c.deleted;
-      if (!totalChanges) {
-        setStatus('success', tr('collection.previewUpToDate', c));
-      } else {
-        const summary = tr('collection.previewSummary', c);
-        const details = formatBreakdownDetails(res?.breakdown);
-        setStatus('success', details ? tr('collection.previewBreakdown', { summary, details }) : summary);
-      }
-    } catch (error) {
-      setStatus('error', tr('common.errorPrefix', { msg: error.message }));
-    } finally {
-      previewing = false;
-      render();
-    }
-  });
-
-  syncBtn.addEventListener('click', async () => {
-    syncing = true;
-    render();
-    try {
-      await loadSettings();
-      const cutoff = dateCutoff(SETTINGS);
-      if (mode === 'exams') examPreviews.forEach(p => p.refresh(cutoff));
-      else previews.forEach(p => p.refresh(cutoff));
-      render();
-      if (!SETTINGS.clientId) { await ext.runtime.openOptionsPage(); syncing = false; render(); return; }
-
-      const { pending, messageBase } = buildPendingRequest(cutoff);
-      if (!pending.length) {
-        setStatus('success', tr(mode === 'exams' ? 'exam.synced' : 'collection.allSynced'));
-        syncing = false;
-        render();
-        return;
-      }
-
-      setStatus('loading', tr('sync.syncing'));
-      const jobId = 'job-' + Date.now();
-      activeJobId = jobId;
-      activePendingMap = new Map(pending.map(entry => [entry.index, entry]));
-      const result = await ext.runtime.sendMessage({
-        type: 'sync:start',
-        jobId,
-        ...messageBase
-      });
-
-      if (result && result.started === true) return; // storage.onChanged('syncJob') finalizes UI
-      if (result && result.started === false) {
-        throw new Error(tr(result.reason === 'busy' ? 'sync.alreadyRunning' : 'sync.cannotStart'));
-      }
-      activeJobId = null;
-      syncing = false;
-      render();
-    } catch (error) {
-      activeJobId = null;
-      syncing = false;
-      setStatus('error', tr('common.errorPrefix', { msg: error.message }));
-      render();
-    }
-  });
-
-  // Restore session snapshot if available (avoids re-scraping TDTU on accidental reload).
-  const snap = await readSessionSnapshot();
+  const snap = await syncCtrl.readSessionSnapshot();
   if (snap && (mode === 'exams' ? snap.examTabs?.length : snap.weeks?.length)) {
     weeks = Array.isArray(snap.weeks) ? snap.weeks : [];
     examTabs = Array.isArray(snap.examTabs) ? snap.examTabs : [];
-    for (const [k, v] of (snap.syncedClassPayloads || [])) syncedClassPayloads.set(k, v);
-    for (const [k, v] of (snap.syncedExamPayloads || [])) syncedExamPayloads.set(k, v);
+    syncCtrl.hydrateSyncedPayloads(snap);
     const cutoff = dateCutoff(SETTINGS);
     recomputeCrossOverlaps();
-    previews = weeks.map(makeWeekPreview);
+    previews = weeks.map((w, i) => createWeekPreview(w, i, viewCtx));
     previews.forEach(p => p.refresh(cutoff));
-    examPreviews = examTabs.map(examTabPreview);
+    examPreviews = examTabs.map(tab => createExamPreview(tab, viewCtx));
     examPreviews.forEach(p => p.refresh(cutoff));
     const activeList = mode === 'exams' ? examPreviews : previews;
     const firstNonEmpty = activeList.findIndex(p => p.eligibleCount() > 0);

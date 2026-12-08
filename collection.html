@@ -14,13 +14,13 @@
     <h1>Miku The Helper <small>ヘルパー</small></h1>
     <span data-i18n="app.subtitle">Your TDTU study companion</span>
   </div>
-  <div class="mode-switch" role="group" aria-label="Schedule mode">
+  <div id="modeSwitch" class="mode-switch" role="group" data-i18n-aria-label="collection.modeGroupLabel" aria-label="Schedule mode">
     <button type="button" id="modeClassesBtn" class="mode-tab" aria-pressed="true"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="collection.modeClasses">Classes</span></button>
     <button type="button" id="modeExamsBtn" class="mode-tab" aria-pressed="false"><span data-icon="exam" aria-hidden="true"></span><span data-i18n="exam.autoTab">Exam schedule</span></button>
   </div>
   <span class="version">v1.10.0</span>
   <button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="app.openSettings" aria-label="Open settings" data-i18n-title="app.settings" title="Settings">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3h5l.6 2.4 1.6.9 2.4-.7 2.5 4.3-1.8 1.7v1.8l1.8 1.7-2.5 4.3-2.4-.7-1.6.9-.6 2.4h-5l-.6-2.4-1.6-.9-2.4.7-2.5-4.3 1.8-1.7v-1.8L2.4 9.9l2.5-4.3 2.4.7 1.6-.9Z"/><circle cx="12" cy="12.5" r="3"/></svg>
+    <span data-icon="settings" aria-hidden="true"></span>
   </button>
 </header>
 <main class="content">
@@ -28,35 +28,7 @@
     <aside class="review-rail">
       <div class="review-status-card">
         <div class="talk">
-          <div class="mascot-head">
-            <svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
-              <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
-              <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
-              <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-              <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-              <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
-              <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
-              <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
-              <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
-              <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
-              <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-              <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
-              <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-              <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-              <g class="mascot-eyes">
-                <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-                <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-                <ellipse cx="23.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-                <ellipse cx="40.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-                <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
-                <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
-              </g>
-              <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-              <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-              <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
-              <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
-            </svg>
-          </div>
+          <div class="mascot-head" data-mascot></div>
           <div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span id="statusText"></span></div>
         </div>
         <div id="statusActions" class="review-status-actions" hidden>
@@ -110,6 +82,17 @@
         </div>
       </div>
 
+      <div id="scheduleFilterBar" class="schedule-filter-bar" hidden>
+        <div class="schedule-search-wrap">
+          <span data-icon="search" aria-hidden="true"></span>
+          <input type="search" id="scheduleFilterInput" class="schedule-filter-input" data-i18n-aria-label="collection.searchLabel" aria-label="Filter schedule" data-i18n-placeholder="collection.searchPlaceholder" placeholder="Filter by subject, code, or room…" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="schedule-filter-actions">
+          <button type="button" id="filterConflictsBtn" class="schedule-filter-chip" aria-pressed="false"><span data-icon="conflict" aria-hidden="true"></span><span data-i18n="collection.filterConflicts">Conflicts only</span></button>
+          <button type="button" id="jumpTodayBtn" class="schedule-filter-chip schedule-today-btn" hidden><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="collection.jumpToday">Today</span></button>
+        </div>
+      </div>
+
       <div id="weekSummaryStrip" class="week-summary-strip" hidden></div>
       <div id="examClassClashBanner" class="overlap-warning exam-clash-banner" role="status" hidden></div>
 
@@ -146,6 +129,22 @@
   <div id="colorPopoverGrid" class="color-popover-grid" role="group" data-i18n-aria-label="collection.chooseColor" aria-label="Choose a color"></div>
 </div>
 
+<div id="gridInspectPopover" class="grid-inspect-popover" role="dialog" aria-modal="false" aria-labelledby="gridInspectTitle" hidden>
+  <div class="grid-inspect-head">
+    <span id="gridInspectDot" class="grid-inspect-dot" aria-hidden="true"></span>
+    <div class="grid-inspect-titles">
+      <strong id="gridInspectTitle" class="grid-inspect-title"></strong>
+      <span id="gridInspectCode" class="grid-inspect-code" hidden></span>
+    </div>
+    <button type="button" id="gridInspectClose" class="color-popover-close" data-i18n-aria-label="collection.inspectClose" aria-label="Close details"><span data-icon="close" aria-hidden="true"></span></button>
+  </div>
+  <div id="gridInspectDetails" class="grid-inspect-details"></div>
+  <div id="gridInspectActions" class="grid-inspect-actions">
+    <button type="button" id="gridInspectColorBtn" class="btn btn-secondary grid-inspect-btn"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="collection.changeColor">Change color</span></button>
+    <button type="button" id="gridInspectSkipBtn" class="btn btn-secondary grid-inspect-btn"><span data-icon="hide" aria-hidden="true"></span><span data-i18n="collection.skipSession">Skip this session</span></button>
+  </div>
+</div>
+
 <dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
   <h2 id="exportDialogTitle" data-i18n="dialog.title">Choose a download format</h2>
   <p id="exportDialogHint" data-i18n="dialog.hintAllWeeks">Includes all eligible classes across every collected week.</p>
@@ -153,6 +152,13 @@
     <button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
     <button type="button" id="exportCSV" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="dialog.csvTitle">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
     <button type="button" id="exportPNG" class="format-option"><span class="format-badge png">PNG</span><span><strong data-i18n="dialog.pngTitle">Timetable image</strong><small>2x PNG</small></span><span aria-hidden="true">↓</span></button>
+  </div>
+  <div id="pngThemeRow" class="png-theme-row">
+    <span id="pngThemeLabel" class="png-theme-label" data-i18n="dialog.pngThemeLabel">PNG theme</span>
+    <div id="pngThemeToggle" class="png-theme-toggle" role="group" data-i18n-aria-label="dialog.pngThemeLabel" aria-label="PNG theme">
+      <button type="button" id="pngThemeDarkBtn" class="png-theme-btn" data-theme="dark" aria-pressed="true"><span data-icon="moon" aria-hidden="true"></span><span data-i18n="dialog.pngThemeDark">Dark</span></button>
+      <button type="button" id="pngThemeLightBtn" class="png-theme-btn" data-theme="light" aria-pressed="false"><span data-icon="sun" aria-hidden="true"></span><span data-i18n="dialog.pngThemeLight">Light</span></button>
+    </div>
   </div>
   <form method="dialog"><button class="format-cancel" data-i18n="common.cancel">Cancel</button></form>
 </dialog>

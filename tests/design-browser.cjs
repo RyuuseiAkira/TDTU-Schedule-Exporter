@@ -168,6 +168,8 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         autoPortalLogin: sessionStorage.getItem('collectionAutoLogin') === '1',
         showRoomHelper: true,
         freshnessDays: 7,
+        defaultViewMode: sessionStorage.getItem('collectionDefaultViewMode') || 'agenda',
+        pngTheme: sessionStorage.getItem('collectionPngTheme') || 'dark',
         skippedSessions: [],
         subjects: {
           '501042': { color: 'tomato', name: 'Distributed systems' },
@@ -917,6 +919,50 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.match(await secondWeek.locator('.badge.room-hint').first().innerText(), /Bldg F · Fl 3/);
     await page.locator('#lastSyncedLabel').waitFor({ state: 'visible' });
     assert.match(await page.locator('#lastSyncedLabel').innerText(), /Last synced/);
+
+    // Task 6: Disabled week arrow opacity fix + [ / ] shortcuts + Jump to Today
+    const nextOpacity = await next.evaluate(el => Number.parseFloat(getComputedStyle(el).opacity));
+    assert(nextOpacity < 0.6, `Expected disabled #nextWeekBtn opacity < 0.6, got ${nextOpacity}`);
+    await page.locator('#jumpTodayBtn').waitFor({ state: 'visible' });
+    await page.locator('#jumpTodayBtn').click();
+    await page.waitForFunction(() => /Week 1 of 2/.test(document.querySelector('#weekInfo')?.textContent || ''));
+    const prevOpacity = await previous.evaluate(el => Number.parseFloat(getComputedStyle(el).opacity));
+    assert(prevOpacity < 0.6, `Expected disabled #prevWeekBtn opacity < 0.6, got ${prevOpacity}`);
+    await page.keyboard.press(']');
+    await page.waitForFunction(() => /Week 2 of 2/.test(document.querySelector('#weekInfo')?.textContent || ''));
+    assert.match(await weekInfo.innerText(), /Week 2 of 2/);
+
+    // Task 6: Quick Search (#scheduleFilterInput) + Conflicts only (#filterConflictsBtn) + 'g' ignored while typing in search
+    await page.locator('#scheduleFilterInput').waitFor({ state: 'visible' });
+    await page.locator('#scheduleFilterInput').click();
+    await page.keyboard.type('g');
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
+    await page.locator('#scheduleFilterInput').fill('Database');
+    assert.equal(await secondWeek.locator('.class-card').count(), 1);
+    await page.locator('#scheduleFilterInput').fill('');
+    assert.equal(await secondWeek.locator('.class-card').count(), 3);
+    await page.locator('#filterConflictsBtn').click();
+    assert.equal(await page.locator('#filterConflictsBtn').getAttribute('aria-pressed'), 'true');
+    assert.equal(await secondWeek.locator('.class-card').count(), 2);
+    await page.locator('#filterConflictsBtn').click();
+    assert.equal(await page.locator('#filterConflictsBtn').getAttribute('aria-pressed'), 'false');
+    assert.equal(await secondWeek.locator('.class-card').count(), 3);
+
+    // Task 6: Segmented keyboard nav (.mode-switch, #viewSwitch) & personal subject note badge on Agenda
+    assert.equal(await page.locator('.mode-switch').getAttribute('aria-label'), 'Schedule mode');
+    await page.locator('#modeClassesBtn').focus();
+    await page.keyboard.press('ArrowRight');
+    assert(await page.locator('#modeExamsBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#viewAgendaBtn').focus();
+    await page.keyboard.press('ArrowRight');
+    assert(await page.locator('#viewGridBtn').evaluate(el => el === document.activeElement));
+    await page.evaluate(() => {
+      const next = JSON.parse(JSON.stringify(window.collectionSettings));
+      next.subjects['501042'].note = 'Bring student ID';
+      window.triggerSettingsUpdate(next);
+    });
+    await secondWeek.locator('.badge.subject-note').first().waitFor({ state: 'visible' });
+    assert.match(await secondWeek.locator('.badge.subject-note').first().innerText(), /Bring student ID/);
     checks++;
 
     // v5 Collection: Per-session skip + #skippedSessionsBar restore
@@ -929,18 +975,45 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(await secondWeek.locator('.class-card').count(), 3);
     checks++;
 
-    // v5 Collection: Agenda <-> Grid toggle + overlap side-by-side layout + zero overflow at 1100px & 320px
-    await page.locator('#viewGridBtn').click();
+    // v5 Collection: Agenda <-> Grid toggle ('g' shortcut) + Grid inspect popover + overlap layout + Light/Dark PNG + zero overflow
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.keyboard.press('g');
     assert.equal(await page.locator('#viewGridBtn').getAttribute('aria-pressed'), 'true');
     assert(await secondWeek.locator('.timetable-grid').isVisible());
+    assert.equal(await secondWeek.locator('.grid-block').count(), 3);
+    // Task 6: Clicking a .grid-block opens #gridInspectPopover with full title, room hint, personal note; Escape closes; action buttons work
+    await secondWeek.locator('.grid-block').first().click();
+    await page.locator('#gridInspectPopover').waitFor({ state: 'visible' });
+    const inspectText = await page.locator('#gridInspectPopover').innerText();
+    assert.match(inspectText, /Distributed systems and advanced network architecture for application development/);
+    assert.match(inspectText, /Bldg F · Fl 3/);
+    assert.match(inspectText, /Bring student ID/);
+    await noOverflow();
+    await page.screenshot({ path: path.join(artifactDir, 'collection-grid-inspect-1100.png') });
+    await page.keyboard.press('Escape');
+    await page.locator('#gridInspectPopover').waitFor({ state: 'hidden' });
+    // Inspect -> Change color opens #colorPopover; Inspect -> Skip hides session and reveals restore bar
+    await secondWeek.locator('.grid-block').first().click();
+    await page.locator('#gridInspectColorBtn').click();
+    await page.locator('#colorPopover').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.locator('#colorPopover').waitFor({ state: 'hidden' });
+    await secondWeek.locator('.grid-block').first().click();
+    await page.locator('#gridInspectSkipBtn').click();
+    await page.locator('#skippedSessionsBar').waitFor({ state: 'visible' });
+    assert.equal(await secondWeek.locator('.grid-block').count(), 2);
+    await page.locator('#skippedSessionsBar .btn-restore-skipped').click();
+    await page.waitForFunction(() => document.querySelector('#skippedSessionsBar').hidden === true);
     assert.equal(await secondWeek.locator('.grid-block').count(), 3);
     for (const width of [1100, 320]) {
       await page.setViewportSize({ width, height: 820 });
       await noOverflow();
       await page.screenshot({ path: path.join(artifactDir, `collection-grid-${width}.png`), fullPage: true });
     }
-    // Also export weekly PNG from Collection Download dialog
+    // Export Dark PNG, then toggle Light PNG in #exportDialog
     await page.locator('#downloadAllBtn').click();
+    await page.locator('#pngThemeToggle').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#pngThemeDarkBtn').getAttribute('aria-pressed'), 'true');
     const colPngWait = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('#exportPNG').click();
     const colPng = await colPngWait;
@@ -950,9 +1023,30 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(colPngBuf.subarray(1, 4).toString('ascii'), 'PNG');
     assert(colPngBuf.length > 5000);
     fs.copyFileSync(await colPng.path(), path.join(artifactDir, 'timetable-week-collection.png'));
-    await page.locator('#viewAgendaBtn').click();
+
+    await page.locator('#downloadAllBtn').click();
+    await page.locator('#pngThemeLightBtn').click();
+    assert.equal(await page.locator('#pngThemeLightBtn').getAttribute('aria-pressed'), 'true');
+    const colPngLightWait = page.waitForEvent('download', { timeout: 10000 });
+    await page.locator('#exportPNG').click();
+    const colPngLight = await colPngLightWait;
+    const colPngLightBuf = fs.readFileSync(await colPngLight.path());
+    assert.equal(colPngLightBuf[0], 0x89);
+    assert.equal(colPngLightBuf.equals(colPngBuf), false, 'Light PNG export should differ from Dark PNG');
+
+    await page.keyboard.press('g');
     assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
     checks++;
+
+    // Task 6: defaultViewMode = 'grid' opens collection.html directly in Grid view on reload
+    await page.evaluate(() => sessionStorage.setItem('collectionDefaultViewMode', 'grid'));
+    await page.reload();
+    await page.getByRole('status').filter({ hasText: 'Restored schedule from this session' }).waitFor();
+    assert.equal(await page.locator('#viewGridBtn').getAttribute('aria-pressed'), 'true');
+    assert(await page.locator('.review-week-body').nth(1).locator('.timetable-grid').isVisible());
+    await page.evaluate(() => sessionStorage.removeItem('collectionDefaultViewMode'));
+    await page.locator('#viewAgendaBtn').click();
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
 
     // Reload collection.html -> restores instantly from RAM-only storage.session without re-scraping!
     await page.reload();
@@ -1025,8 +1119,18 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert(await page.locator('.badge.exam-countdown').first().isVisible());
     assert.match(await page.locator('.badge.exam-countdown').first().innerText(), /^D-3$/);
     assert(await page.locator('.badge.exam-countdown.is-urgent').first().isVisible());
-    // Download exams as ICS!
+    // Download exams as ICS! Verify PNG & theme toggle are hidden in exam mode and Tab trap skips hidden controls
+    assert.equal(await page.locator('#jumpTodayBtn').isVisible(), false);
     await page.locator('#downloadAllBtn').click();
+    assert.equal(await page.locator('#exportPNG').isVisible(), false);
+    assert.equal(await page.locator('#pngThemeToggle').isVisible(), false);
+    assert(await page.locator('#exportICS').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#exportCSV').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#exportDialog .format-cancel').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#exportICS').evaluate(el => el === document.activeElement));
     const colExamIcsWait = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('#exportICS').click();
     const colExamIcs = await colExamIcsWait;
@@ -1099,6 +1203,17 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     });
     await page.goto('http://localhost/collection.html');
     await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
+    // Task 6: Vault dialog Tab trap cycles cleanly within open modal controls
+    assert(await page.locator('#vaultUnlockPin').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#vaultUnlockSubmit').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#vaultUnlockManual').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#vaultUnlockPin').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Shift+Tab');
+    assert(await page.locator('#vaultUnlockManual').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
     await noOverflow();
     await page.screenshot({ path: path.join(artifactDir, 'collection-vault-unlock-1100.png'), fullPage: true });
     // Wrong PIN -> shows error & clears input immediately
