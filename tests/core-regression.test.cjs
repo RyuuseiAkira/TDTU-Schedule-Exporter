@@ -2462,3 +2462,230 @@ test('Task 2: checkScheduleFreshness sets exam-tomorrow alert and "!" badge on D
     mockChrome.storage.local = prevLocal;
   }
 });
+
+// ─── Task 3: Serialized Cache Queue, Richer Diffs & Dynamic Light/Dark PNG ───
+
+test('Task 3: concurrent saveCachedSchedule calls serialize cleanly without clobbering classes or exams', async () => {
+  const { analytics } = await modPromise;
+  const cacheMod = await import('../lib/schedule-cache.mjs');
+  assert.equal(analytics.loadCachedSchedule, cacheMod.loadCachedSchedule);
+  assert.equal(analytics.saveCachedSchedule, cacheMod.saveCachedSchedule);
+
+  const prevLocal = mockChrome.storage.local;
+  const localData = {};
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  mockChrome.storage.local = {
+    get: async key => {
+      await delay(15);
+      return { [key]: localData[key] ? structuredClone(localData[key]) : undefined };
+    },
+    set: async obj => {
+      await delay(15);
+      Object.assign(localData, structuredClone(obj));
+    },
+    remove: async keys => {
+      for (const k of [keys].flat()) delete localData[k];
+    }
+  };
+
+  try {
+    const now = new Date('2026-11-09T07:00:00+07:00');
+    await Promise.all([
+      cacheMod.saveCachedSchedule({
+        classes: [
+          { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }
+        ],
+        now
+      }),
+      cacheMod.saveCachedSchedule({
+        exams: [
+          { key: '136|final|502044||1', name: 'Algorithms Final', code: '502044', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+        ],
+        now
+      })
+    ]);
+
+    const cached = await cacheMod.loadCachedSchedule();
+    assert.equal(cached.classes.length, 1);
+    assert.equal(cached.classes[0].code, '502044');
+    assert.equal(cached.exams.length, 1);
+    assert.equal(cached.exams[0].code, '502044');
+  } finally {
+    mockChrome.storage.local = prevLocal;
+  }
+});
+
+test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates and diffCachedExams detects room/time shifts', async () => {
+  const { analytics } = await modPromise;
+
+  const prevClasses = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' },
+    { name: 'Prior Week Class', code: '999001', room: 'C101', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-02' }
+  ];
+  const nextClasses = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' },
+    { name: 'DB Systems', code: '302053', room: 'C305', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'Future Week Class', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }
+  ];
+
+  const classDiff = analytics.diffCachedSchedules(prevClasses, nextClasses);
+  assert.equal(classDiff.periodChanges.length, 1);
+  assert.equal(classDiff.periodChanges[0].code, '501042');
+  assert.equal(classDiff.periodChanges[0].fromPeriodStart, 1);
+  assert.equal(classDiff.periodChanges[0].toPeriodStart, 7);
+  assert.equal(classDiff.added.length, 1);
+  assert.equal(classDiff.added[0].code, '302053');
+  assert.equal(classDiff.removed.length, 1);
+  assert.equal(classDiff.removed[0].code, '502044');
+  assert.equal(classDiff.totalChanges, 3);
+
+  const prevExams = [
+    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A101', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T08:00:00', end: '2026-11-13T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|302053||1', name: 'Dropped Midterm', code: '302053', room: 'C301', start: '2026-11-14T08:00:00', end: '2026-11-14T09:30:00', examKind: 'midterm' }
+  ];
+  const nextExams = [
+    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A205', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T13:30:00', end: '2026-11-13T15:00:00', examKind: 'midterm' },
+    { key: '136|midterm|404001||1', name: 'Added Midterm', code: '404001', room: 'E0201', start: '2026-11-15T09:00:00', end: '2026-11-15T10:30:00', examKind: 'midterm' },
+    { key: '136|final|501042||1', name: 'PPLT Final', code: '501042', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+  ];
+
+  const examDiff = analytics.diffCachedExams(prevExams, nextExams);
+  assert.equal(examDiff.roomChanges.length, 1);
+  assert.equal(examDiff.roomChanges[0].fromRoom, 'A101');
+  assert.equal(examDiff.roomChanges[0].toRoom, 'A205');
+  assert.equal(examDiff.timeChanges.length, 1);
+  assert.equal(examDiff.timeChanges[0].fromStart, '2026-11-13T08:00:00');
+  assert.equal(examDiff.timeChanges[0].toStart, '2026-11-13T13:30:00');
+  assert.equal(examDiff.added.length, 1);
+  assert.equal(examDiff.added[0].code, '404001');
+  assert.equal(examDiff.removed.length, 1);
+  assert.equal(examDiff.removed[0].code, '302053');
+  assert.equal(examDiff.totalChanges, 4);
+});
+
+test('Task 3: renderTimetablePngBlob uses dynamic P1-P12/P1-P16 grid, light/dark themes, room helper, and shared downloadBlob', async () => {
+  const { png, exp, settings } = await modPromise;
+  assert.equal(png.downloadBlob, exp.downloadBlob);
+
+  const prevDoc = globalThis.document;
+  function createMockCanvasEnv() {
+    const state = { texts: [], gradientStops: [], fillStyles: [], rectFills: [] };
+    const ctx = {
+      textBaseline: 'top',
+      textAlign: 'left',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      globalAlpha: 1,
+      scale() {},
+      save() {},
+      restore() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      arcTo() {},
+      arc() {},
+      closePath() {},
+      stroke() {},
+      clip() {},
+      createLinearGradient() {
+        const stops = [];
+        state.gradientStops.push(stops);
+        return {
+          _stops: stops,
+          addColorStop(offset, color) { stops.push({ offset, color }); }
+        };
+      },
+      createRadialGradient() {
+        return { addColorStop() {} };
+      },
+      fill() {
+        state.fillStyles.push(this.fillStyle);
+      },
+      fillRect(x, y, w, h) {
+        state.rectFills.push({ x, y, w, h, fillStyle: this.fillStyle });
+      },
+      measureText(str) {
+        return { width: String(str).length * 6 };
+      },
+      fillText(str) {
+        state.texts.push(String(str));
+      }
+    };
+    globalThis.document = {
+      createElement(tag) {
+        assert.equal(tag, 'canvas');
+        return {
+          width: 0,
+          height: 0,
+          getContext: kind => (kind === '2d' ? ctx : null),
+          toBlob: (cb, mime) => cb({ type: mime, size: 100 })
+        };
+      }
+    };
+    return state;
+  }
+
+  try {
+    // 1) Daytime-only classes (P1-P9) -> P1-P12 footer and dark theme by default
+    const daytimeState = createMockCanvasEnv();
+    const sDay = settings.sanitizeSettings({ language: 'en', showRoomHelper: true, pngTheme: 'dark' });
+    await png.renderTimetablePngBlob({
+      classes: [
+        { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+        { name: 'Database', code: '302053', room: 'B204', dayOfWeek: 2, periodStart: 7, periodEnd: 9, exactDate: '2026-11-10' }
+      ],
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      settings: sDay
+    });
+    assert.equal(daytimeState.texts.includes('P1–P12 · 06:50–17:55'), true);
+    assert.equal(daytimeState.texts.includes('P1–P16 · 06:50–21:25'), false);
+    assert.equal(daytimeState.texts.includes('P13'), false);
+    assert.equal(daytimeState.texts.some(t => t.includes('F307 · Bldg F · Fl 3')), true);
+    assert.deepEqual(daytimeState.gradientStops[0], [
+      { offset: 0, color: '#0b1e24' },
+      { offset: 1, color: '#0f2930' }
+    ]);
+
+    // 2) Evening class (P13-P15) -> expands to P1-P16 footer and respects explicit theme: 'light'
+    const eveningLightState = createMockCanvasEnv();
+    await png.renderTimetablePngBlob({
+      classes: [
+        { name: 'Evening Lab', code: '404001', room: 'A707', dayOfWeek: 3, periodStart: 13, periodEnd: 15, exactDate: '2026-11-11' }
+      ],
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      settings: sDay,
+      theme: 'light'
+    });
+    assert.equal(eveningLightState.texts.includes('P1–P16 · 06:50–21:25'), true);
+    assert.equal(eveningLightState.texts.includes('P16'), true);
+    assert.deepEqual(eveningLightState.gradientStops[0], [
+      { offset: 0, color: '#f8fafc' },
+      { offset: 1, color: '#ffffff' }
+    ]);
+    assert.equal(eveningLightState.fillStyles.includes('#ffffff'), true);
+
+    // 3) Omitting theme uses settings.pngTheme === 'light' and showRoomHelper: false omits building/floor label
+    const settingsLightState = createMockCanvasEnv();
+    const sLight = settings.sanitizeSettings({ language: 'en', showRoomHelper: false, pngTheme: 'light' });
+    await png.renderTimetablePngBlob({
+      classes: [
+        { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }
+      ],
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      settings: sLight
+    });
+    assert.deepEqual(settingsLightState.gradientStops[0], [
+      { offset: 0, color: '#f8fafc' },
+      { offset: 1, color: '#ffffff' }
+    ]);
+    assert.equal(settingsLightState.texts.some(t => t.includes('Bldg F')), false);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
