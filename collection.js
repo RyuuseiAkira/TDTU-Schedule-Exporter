@@ -189,40 +189,6 @@ async function startWorkspace() {
     return examPreviews.flatMap(p => p.eligibleExams());
   }
 
-  function refreshCurrentPreviews(wasSynced) {
-    const cutoff = dateCutoff(SETTINGS);
-    recomputeCrossOverlaps();
-    if (mode === 'exams') {
-      examPreviews.forEach(p => p.refresh(cutoff));
-      const stillSynced = examTabs.length > 0 && examTabs.every((_, i) => syncCtrl.isExamTabSynced(i, cutoff));
-      if (wasSynced && !stillSynced) setStatus('success', tr('exam.statusReady'));
-    } else {
-      previews.forEach(p => p.refresh(cutoff));
-      const stillSynced = weeks.length > 0 && weeks.every((_, i) => syncCtrl.isWeekSynced(i, cutoff));
-      if (wasSynced && !stillSynced) setStatus('success', tr('collection.readyStatus'));
-    }
-    render();
-  }
-
-  const syncCtrl = createCollectionSync({
-    getMode: () => mode,
-    getWeeks: () => weeks,
-    getExamTabs: () => examTabs,
-    getSettings: () => SETTINGS,
-    setStatus,
-    setPreviewDiffMap: nextMap => { previewDiffMap = nextMap; },
-    refreshCurrentPreviews,
-    onRender: () => render()
-  });
-
-  async function handleSkipSession(cls) {
-    const wasSynced = shell.dataset.phase === 'synced';
-    toggleSkippedSession(SETTINGS, cls);
-    await saveSettings(SETTINGS);
-    previewDiffMap = Object.create(null);
-    refreshCurrentPreviews(wasSynced);
-  }
-
   const colorPopover = createColorPopover({
     popover: $('colorPopover'),
     grid: $('colorPopoverGrid'),
@@ -252,10 +218,47 @@ async function startWorkspace() {
     onSkipSession: handleSkipSession
   });
 
+  function refreshCurrentPreviews(wasSynced) {
+    gridInspector.close(false);
+    const cutoff = dateCutoff(SETTINGS);
+    recomputeCrossOverlaps();
+    if (mode === 'exams') {
+      examPreviews.forEach(p => p.refresh(cutoff));
+      const stillSynced = examTabs.length > 0 && examTabs.every((_, i) => syncCtrl.isExamTabSynced(i, cutoff));
+      if (wasSynced && !stillSynced) setStatus('success', tr('exam.statusReady'));
+    } else {
+      previews.forEach(p => p.refresh(cutoff));
+      const stillSynced = weeks.length > 0 && weeks.every((_, i) => syncCtrl.isWeekSynced(i, cutoff));
+      if (wasSynced && !stillSynced) setStatus('success', tr('collection.readyStatus'));
+    }
+    render();
+  }
+
+  const syncCtrl = createCollectionSync({
+    getMode: () => mode,
+    getWeeks: () => weeks,
+    getExamTabs: () => examTabs,
+    getSettings: () => SETTINGS,
+    setStatus,
+    setPreviewDiffMap: nextMap => { previewDiffMap = nextMap; },
+    refreshCurrentPreviews,
+    onRender: () => render()
+  });
+
+  async function handleSkipSession(cls) {
+    gridInspector.close(false);
+    const wasSynced = shell.dataset.phase === 'synced';
+    toggleSkippedSession(SETTINGS, cls);
+    await saveSettings(SETTINGS);
+    previewDiffMap = Object.create(null);
+    refreshCurrentPreviews(wasSynced);
+  }
+
   const viewCtx = {
     getSettings: () => SETTINGS,
     getViewMode: () => viewMode,
     getColorPopover: () => colorPopover,
+    onCloseGridInspect: () => gridInspector.close(false),
     getPreviewDiffMap: () => previewDiffMap,
     getExamClassClashByClass: () => examClassClashByClass,
     getExamClassClashByExam: () => examClassClashByExam,

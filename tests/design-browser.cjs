@@ -1005,6 +1005,23 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#skippedSessionsBar .btn-restore-skipped').click();
     await page.waitForFunction(() => document.querySelector('#skippedSessionsBar').hidden === true);
     assert.equal(await secondWeek.locator('.grid-block').count(), 3);
+    // Inline .agenda-color-btn and .grid-skip-btn on grid blocks must close an open #gridInspectPopover cleanly
+    await secondWeek.locator('.grid-block').first().click();
+    await page.locator('#gridInspectPopover').waitFor({ state: 'visible' });
+    await secondWeek.locator('.grid-block').nth(1).locator('.agenda-color-btn').click();
+    await page.locator('#colorPopover').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#gridInspectPopover').isVisible(), false);
+    await page.keyboard.press('Escape');
+    await page.locator('#colorPopover').waitFor({ state: 'hidden' });
+    await secondWeek.locator('.grid-block').first().click();
+    await page.locator('#gridInspectPopover').waitFor({ state: 'visible' });
+    await secondWeek.locator('.grid-block').nth(1).locator('.grid-skip-btn').click();
+    await page.locator('#skippedSessionsBar').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#gridInspectPopover').isVisible(), false);
+    assert.equal(await secondWeek.locator('.grid-block').count(), 2);
+    await page.locator('#skippedSessionsBar .btn-restore-skipped').click();
+    await page.waitForFunction(() => document.querySelector('#skippedSessionsBar').hidden === true);
+    assert.equal(await secondWeek.locator('.grid-block').count(), 3);
     for (const width of [1100, 320]) {
       await page.setViewportSize({ width, height: 820 });
       await noOverflow();
