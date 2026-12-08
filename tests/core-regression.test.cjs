@@ -1794,3 +1794,291 @@ test('auto-login review fixes: IndexedDB onblocked rejects cleanly, 10s silent t
     shared.applyRawSettings({ autoPortalLogin: false });
   }
 });
+
+// ─── Task 1: Leaf Date Module & Critical Core/Security Bugfixes ──────────────
+
+test('Task 1: lib/dates.mjs pure ISO/Vietnam helpers and config v6 defaults', async () => {
+  const { config } = await modPromise;
+  const dates = await import('../lib/dates.mjs');
+
+  assert.equal(dates.ISO_DATE_RE.test('2026-11-15'), true);
+  assert.equal(dates.ISO_DATE_RE.test('2026-11-15T00:00:00'), false);
+  assert.equal(dates.isValidIsoDate('2026-02-29'), false);
+  assert.equal(dates.isValidIsoDate('2028-02-29'), true);
+  assert.equal(dates.offsetCalendarDate('2026-11-15', -6), '2026-11-09');
+  assert.equal(dates.mondayOfIso('2026-11-15'), '2026-11-09');
+  assert.equal(dates.mondayOfIso('2026-11-09'), '2026-11-09');
+  assert.equal(dates.parseHM('12:45'), 765);
+  assert.equal(dates.parseHM('06:50'), 410);
+  assert.equal(dates.vietnamDate(new Date('2026-12-02T17:00:00Z')), '2026-12-03');
+  assert.deepEqual(dates.vietnamNowParts(new Date('2026-12-02T17:05:00Z')), {
+    dateIso: '2026-12-03',
+    hm: '00:05',
+    ms: Date.parse('2026-12-02T17:05:00Z')
+  });
+
+  assert.deepEqual(config.VIEW_MODES, ['agenda', 'grid']);
+  assert.deepEqual(config.PNG_THEMES, ['dark', 'light']);
+  assert.equal(config.DEFAULTS.defaultViewMode, 'agenda');
+  assert.equal(config.DEFAULTS.pngTheme, 'dark');
+  assert.equal('SUBJECT_REMINDER_MODES' in config, false);
+});
+
+test('Task 1: scrapers.useTimetableControl("signIn") returns null when document.readyState !== "complete"', async () => {
+  const { scrapers } = await modPromise;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  globalThis.document = {
+    readyState: 'loading',
+    querySelectorAll: () => []
+  };
+  globalThis.location = { pathname: '/' };
+  try {
+    assert.equal(scrapers.useTimetableControl('signIn'), null);
+    assert.equal(scrapers.useTimetableControl('next'), false);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('Task 1: portal-vault rejects PBKDF2 iterations > 2_000_000 against DoS tampering', async () => {
+  const { vault } = await modPromise;
+  const localData = {
+    [vault.VAULT_STORAGE_KEY]: {
+      v: 1,
+      mode: 'pin',
+      kdf: 'PBKDF2-SHA256',
+      iterations: 2000001,
+      salt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+      iv: 'AAAAAAAAAAAAAAAA',
+      ct: 'AAAAAAAAAAAAAAAAAAAAAA==',
+      studentIdMask: '522•••23',
+      updatedAt: Date.now(),
+      failed: false
+    }
+  };
+  const sessionData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  const statusOver = await vault.getPortalVaultStatus();
+  assert.equal(statusOver.configured, false);
+  assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'unconfigured' });
+
+  localData[vault.VAULT_STORAGE_KEY].iterations = 2000000;
+  const statusMax = await vault.getPortalVaultStatus();
+  assert.equal(statusMax.configured, true);
+});
+
+test('Task 1: parseImportedSettings forces autoPortalLogin === false and preserves defaultViewMode/pngTheme', async () => {
+  const { settings } = await modPromise;
+  const tamperedBackup = JSON.stringify({
+    version: 5,
+    settings: {
+      autoPortalLogin: true,
+      defaultViewMode: 'grid',
+      pngTheme: 'light',
+      weeksToCollect: 4
+    }
+  });
+  const imported = settings.parseImportedSettings(tamperedBackup, 'keep-id.apps.googleusercontent.com');
+  assert.equal(imported.autoPortalLogin, false);
+  assert.equal(imported.defaultViewMode, 'grid');
+  assert.equal(imported.pngTheme, 'light');
+
+  const invalidPrefs = settings.sanitizeSettings({ defaultViewMode: 'kanban', pngTheme: 'neon' });
+  assert.equal(invalidPrefs.defaultViewMode, 'agenda');
+  assert.equal(invalidPrefs.pngTheme, 'dark');
+});
+
+test('Task 1: computeWeekSummary ignores 45m lunch gap (P6 -> P7) and counts >= 60m gaps', async () => {
+  const { analytics } = await modPromise;
+  const lunchOnly = [
+    { name: 'Morning', code: '501042', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' },
+    { name: 'Afternoon', code: '502044', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' }
+  ];
+  const lunchSummary = analytics.computeWeekSummary(lunchOnly);
+  assert.equal(lunchSummary.breakCount, 0);
+  assert.equal(lunchSummary.breakMinutes, 0);
+
+  const hourGap = [
+    { name: 'Early', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'LateMorning', code: '502044', dayOfWeek: 1, periodStart: 5, periodEnd: 6, exactDate: '2026-11-09' }
+  ];
+  const gapSummary = analytics.computeWeekSummary(hourGap);
+  assert.equal(gapSummary.breakCount, 1);
+  assert.equal(gapSummary.breakMinutes, 60);
+});
+
+test('Task 1: collector waits on root portal URL, clears paused fuse on manual sign-in, and surfaces key_missing error', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  async function runCollectorCase(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    if (mode === 'manual-unpause') await vault.markPortalLoginFailed(true);
+    if (mode === 'key-missing') keyMap.delete(vault.IDB_KEY_ID);
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let portalCreatedActive = null;
+    let signInChecks = 0;
+    let fillCalls = 0;
+    const statuses = [];
+
+    const wakeLoop = () => setTimeout(() => {
+      for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+    }, 5);
+
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url, active }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        portalCreatedActive = active;
+        if (mode === 'manual-unpause') portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async () => portalTab,
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const ac = new AbortController();
+    const guardTimer = setTimeout(() => ac.abort(), 1500);
+    let scheduledTransition = false;
+    mockChrome.scripting = {
+      executeScript: async ({ func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') {
+            signInChecks++;
+            if (mode === 'root-redirect' && !scheduledTransition) {
+              scheduledTransition = true;
+              setTimeout(() => {
+                portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+                for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+              }, 10);
+              return [{ result: true }];
+            }
+            if ((mode === 'manual-unpause' || mode === 'key-missing') && !scheduledTransition) {
+              scheduledTransition = true;
+              setTimeout(() => {
+                loggedIn = true;
+                portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+                for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+              }, 10);
+              return [{ result: true }];
+            }
+            return [{ result: !loggedIn }];
+          }
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls++;
+          loggedIn = true;
+          portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+          wakeLoop();
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    } finally {
+      clearTimeout(guardTimer);
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, portalCreatedActive, statuses, status };
+  }
+
+  try {
+    // 1) Root URL 'https://stdportal.tdtu.edu.vn/' waits for '/Login/Index' without aborting auto-login
+    const rootRes = await runCollectorCase('root-redirect');
+    assert.equal(rootRes.tab?.id, 20);
+    assert.equal(rootRes.fillCalls, 1);
+
+    // 2) Manual login when autoLoginPaused === true clears markPortalLoginFailed(false)
+    const unpausedRes = await runCollectorCase('manual-unpause');
+    assert.equal(unpausedRes.tab?.id, 20);
+    assert.equal(unpausedRes.fillCalls, 0);
+    assert.equal(unpausedRes.status.failed, false);
+
+    // 3) Missing device key reports error status before manual fallback
+    const keyMissingRes = await runCollectorCase('key-missing');
+    assert.equal(keyMissingRes.tab?.id, 20);
+    assert.equal(keyMissingRes.fillCalls, 0);
+    assert.equal(keyMissingRes.portalCreatedActive, true);
+    assert.equal(keyMissingRes.statuses[0]?.type, 'error');
+    assert.match(keyMissingRes.statuses[0]?.msg || '', /Auto sign-in failed/i);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
+});
