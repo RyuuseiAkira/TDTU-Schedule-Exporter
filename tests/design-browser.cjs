@@ -39,6 +39,19 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       window.mode = 'normal';
       window.failSave = false;
       window.removedTabs = [];
+      window.syncCancelCalls = [];
+      window.badgeTextCalls = [];
+      window.mockBadgeText = sessionStorage.getItem('mockBadgeText') || '';
+
+      const fixedNowIso = sessionStorage.getItem('popupFixedNowIso');
+      if (fixedNowIso) {
+        const RealDate = window.Date;
+        const fixedMs = RealDate.parse(fixedNowIso);
+        window.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [fixedMs])); }
+          static now() { return fixedMs; }
+        };
+      }
 
       const sessionStore = {
         get: async keys => Object.fromEntries([keys].flat().map(k => [k, JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null')])),
@@ -114,11 +127,23 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
               listeners.forEach(fn => fn({ syncHistory: { newValue: undefined } }, 'local'));
               return { cleared: true };
             }
-            if (msg?.type === 'sync:cancel') return { cancelled: true };
+            if (msg?.type === 'sync:cancel') {
+              window.syncCancelCalls.push(msg);
+              return { cancelled: true };
+            }
             return { started: true };
           }
         },
-        action: { setBadgeText: () => {}, setTitle: () => {} },
+        action: {
+          setBadgeText: details => {
+            const text = details?.text ?? '';
+            window.mockBadgeText = text;
+            sessionStorage.setItem('mockBadgeText', text);
+            window.badgeTextCalls.push(text);
+          },
+          getBadgeText: async () => window.mockBadgeText,
+          setTitle: () => {}
+        },
         identity: { getRedirectURL: () => 'https://demo.chromiumapp.org/' },
         scripting: {
           executeScript: async () => {
@@ -564,6 +589,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         exams: [{ key: '136|final|502044||1', name: 'Algorithms', code: '502044', room: 'A0702', start: `${examIso}T08:00:00`, end: `${examIso}T09:30:00` }]
       }));
       localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'stale', daysOld: 9, ts: Date.now() }));
+      sessionStorage.setItem('mockBadgeText', '•');
     });
     await page.reload();
     await page.locator('#upNextCard').waitFor({ state: 'visible' });
@@ -574,8 +600,97 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.match(await page.locator('#nextExamLine').innerText(), /Next exam: Algorithms · D-5/);
     await page.locator('#staleCacheNotice').waitFor({ state: 'visible' });
     assert.match(await page.locator('#staleCacheNotice').innerText(), /9d old/);
+    assert.equal(await page.evaluate(() => window.badgeTextCalls.includes('')), false, 'stale badge must not be wiped on popup open');
+    assert.equal(await page.evaluate(() => window.mockBadgeText), '•');
+    await page.evaluate(() => sessionStorage.removeItem('mockBadgeText'));
     await noOverflow();
     await page.screenshot({ path: path.join(artifactDir, 'popup-upnext-en.png'), fullPage: true });
+    checks++;
+
+    // Popup Task 5: Reopening popup mid-sync restores Cancel sync with active syncJob.jobId
+    await open('en');
+    await page.evaluate(() => {
+      localStorage.setItem('syncJob', JSON.stringify({
+        jobId: 'bg-99',
+        state: 'running',
+        ts: Date.now(),
+        leaseUntil: Date.now() + 60000,
+        msg: 'Syncing 1/3…'
+      }));
+    });
+    await page.reload();
+    await page.locator('#cancelSyncBtn').waitFor({ state: 'visible' });
+    await page.locator('#syncStatus').filter({ hasText: 'Syncing 1/3…' }).waitFor();
+    await page.locator('#cancelSyncBtn').click();
+    assert.deepEqual(await page.evaluate(() => window.syncCancelCalls.at(-1)), { type: 'sync:cancel', jobId: 'bg-99' });
+    await page.evaluate(() => localStorage.removeItem('syncJob'));
+    checks++;
+
+    // Popup Task 5: Expandable "Today's remaining classes" strip when >=2 classes remain today
+    await page.evaluate(() => {
+      sessionStorage.setItem('popupFixedNowIso', '2026-12-09T06:00:00+07:00');
+      localStorage.setItem('cachedSchedule', JSON.stringify({
+        updatedAt: Date.now(),
+        classes: [
+          { name: 'Morning Algo', code: '502044', room: 'F307', dayOfWeek: 3, periodStart: 1, periodEnd: 3, exactDate: '2026-12-09' },
+          { name: 'Afternoon DB', code: '302053', room: 'B204', dayOfWeek: 3, periodStart: 7, periodEnd: 9, exactDate: '2026-12-09' }
+        ],
+        exams: []
+      }));
+      localStorage.removeItem('scheduleAlert');
+    });
+    await page.reload();
+    await page.locator('#upNextCard').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#upNextName').innerText(), /Morning Algo/);
+    await page.locator('#todayRemainingWrap').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#todayRemainingToggle').innerText(), '1 more class today');
+    assert.equal(await page.locator('#todayRemainingWrap').evaluate(el => el.open), false);
+    await page.locator('#todayRemainingToggle').click();
+    assert.equal(await page.locator('#todayRemainingWrap').evaluate(el => el.open), true);
+    await page.locator('#todayRemainingList').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#todayRemainingList').innerText(), /Afternoon DB/);
+    await noOverflow();
+    await page.evaluate(() => sessionStorage.removeItem('popupFixedNowIso'));
+    checks++;
+
+    // Popup Task 5: #scheduleLabelText preserves data-i18n across schedule load, clear, and EN->VI switch
+    await open('en');
+    await fetchClasses([base]);
+    assert.equal(await page.locator('#scheduleLabelText').getAttribute('data-i18n'), 'popup.scheduleLabel');
+    await page.locator('#modeAutoBtn').click();
+    assert.equal(await page.locator('#scheduleLabelText').getAttribute('data-i18n'), 'popup.scheduleLabel');
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings'));
+      s.language = 'vi';
+      return chrome.storage.local.set({ settings: s });
+    });
+    await page.waitForFunction(() => document.querySelector('#scheduleLabelText')?.textContent === 'Lịch học');
+    checks++;
+
+    // Popup Task 5: D-1/D-0 exam alert banner + personal subject-note badge + .btn-inline-add
+    await open('en');
+    await page.evaluate(() => {
+      localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'exam-tomorrow', name: 'Algorithms', daysUntil: 1 }));
+    });
+    await page.reload();
+    await page.locator('#staleCacheNotice.is-exam-alert').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#staleCacheText').innerText(), /Exam tomorrow: Algorithms/);
+    assert.equal(await page.locator('#staleCacheRefreshBtn').isVisible(), false);
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      s.subjects = { '501042': { color: 'tomato', name: 'PPLT', note: 'Lab seat 12' } };
+      return chrome.storage.local.set({ settings: s });
+    });
+    await fetchClasses([base, { ...base, code: '999111', name: 'Uncolored Course', periodStart: 7, periodEnd: 9 }]);
+    await page.locator('#scheduleLabel').click();
+    await page.locator('.badge.subject-note').first().waitFor({ state: 'visible' });
+    assert.match(await page.locator('.badge.subject-note').first().innerText(), /Lab seat 12/);
+    await page.locator('#colorHint .btn-inline-add').waitFor({ state: 'visible' });
+    await noOverflow();
+    await page.locator('#colorHint .btn-inline-add').click();
+    await page.waitForFunction(() => document.querySelector('#colorHint').hidden === true);
+    assert.equal(await page.evaluate(() => Boolean(JSON.parse(localStorage.getItem('settings')).subjects['999111']?.color)), true);
+    await open('en');
     checks++;
 
     // ─── 2. Options page checks (Schema v5, notes, presets, room helper, freshness, skipped restore, sync history, purge, backup/restore) ──
@@ -719,7 +834,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#portalPassword').fill('MyTdtuSecret#99');
     await page.locator('#portalPin').fill('4829');
     await page.locator('#savePortalLoginBtn').click();
-    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
     // Inputs immediately cleared from DOM & zero plaintext in localStorage.portalVault
     assert.equal(await page.locator('#portalPassword').inputValue(), '');
     assert.equal(await page.locator('#portalPin').inputValue(), '');
@@ -747,7 +862,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#portalPassword').fill('MyTdtuSecret#99');
     await page.locator('#portalPin').fill('');
     await page.locator('#savePortalLoginBtn').click();
-    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
     const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
     assert(storedDevVaultStr.includes('"mode":"device"'));
     assert.equal(storedDevVaultStr.includes('52200123'), false);
@@ -962,7 +1077,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#portalPassword').fill('MyTdtuSecret#99');
     await page.locator('#portalPin').fill('4829');
     await page.locator('#savePortalLoginBtn').click();
-    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
     await page.locator('#lockPortalVaultBtn').click();
     await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
 

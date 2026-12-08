@@ -16,7 +16,7 @@
   </div>
   <span class="version">v1.10.0</span>
   <button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="app.openSettings" aria-label="Open settings" data-i18n-title="app.settings" title="Settings">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3h5l.6 2.4 1.6.9 2.4-.7 2.5 4.3-1.8 1.7v1.8l1.8 1.7-2.5 4.3-2.4-.7-1.6.9-.6 2.4h-5l-.6-2.4-1.6-.9-2.4.7-2.5-4.3 1.8-1.7v-1.8L2.4 9.9l2.5-4.3 2.4.7 1.6-.9Z"/><circle cx="12" cy="12.5" r="3"/></svg>
+    <span data-icon="settings" aria-hidden="true"></span>
   </button>
 </header>
 <main class="content">
@@ -33,6 +33,10 @@
       <span id="upNextTime" class="up-next-time"></span>
       <span id="upNextRoom" class="up-next-room" hidden></span>
     </div>
+    <details id="todayRemainingWrap" class="today-remaining" hidden>
+      <summary id="todayRemainingToggle" class="today-remaining-toggle"></summary>
+      <div id="todayRemainingList" class="today-remaining-list"></div>
+    </details>
     <div id="nextExamLine" class="up-next-exam-line" hidden></div>
   </section>
 
@@ -59,57 +63,29 @@
     </div>
     <p id="dayViewHint" class="day-view-hint" hidden data-i18n="popup.dayViewHint">Exports and sync still include the whole week.</p>
     <details class="schedule-container" id="scheduleContainer">
-      <summary id="scheduleLabel" class="section-label"><span data-i18n="popup.scheduleLabel">Schedule</span><span id="countBadge" class="count-badge">0</span></summary>
+      <summary id="scheduleLabel" class="section-label"><span id="scheduleLabelText" data-i18n="popup.scheduleLabel">Schedule</span><span id="scheduleLabelSuffix"></span><span id="countBadge" class="count-badge">0</span></summary>
       <div id="overlapWarn" class="overlap-warning" style="display:none" role="status"></div>
       <div id="classList" tabindex="0" role="region" aria-label="Class list" data-i18n-aria-label="popup.classListLabel"></div>
-      <div id="colorHint" style="display:none"></div>
+      <div id="colorHint" hidden></div>
     </details>
   </div>
 
-  <div id="notOnPortal" style="display:none">
+  <div id="notOnPortal" hidden>
     <button type="button" id="openPortalBtn" class="btn btn-primary" data-i18n="popup.openPortalBtn">Open Student Portal →</button>
   </div>
   <div class="actions" id="actionButtons">
     <button type="button" class="btn btn-primary" id="fetchBtn" data-i18n="popup.getScheduleBtn">Get schedule →</button>
-    <div id="exportBtns" style="display:none">
+    <div id="exportBtns" hidden>
       <button type="button" class="btn btn-primary" id="syncGoogle" data-i18n="popup.syncBtn">Sync schedule</button>
-      <button type="button" class="btn btn-secondary popup-cancel-sync" id="cancelSyncBtn" hidden data-i18n="collection.cancelSyncBtn">Cancel sync</button>
-      <div id="syncStatus" class="sync-status" style="display:none" role="status" aria-live="polite"></div>
       <p class="destination-description" id="syncCaption"></p>
       <div class="export-divider" id="exportDivider"><span data-i18n="popup.downloadDivider">Or download</span></div>
-      <button type="button" id="downloadBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span id="downloadBtnLabel" data-i18n="popup.downloadBtn">Download schedule…</span></button>
+      <button type="button" id="downloadBtn" class="btn btn-secondary" aria-haspopup="dialog" aria-controls="exportDialog"><span data-icon="download" aria-hidden="true"></span><span id="downloadBtnLabel" data-i18n="popup.downloadBtn">Download schedule…</span></button>
     </div>
+    <div id="syncStatus" class="sync-status" hidden role="status" aria-live="polite"></div>
+    <button type="button" class="btn btn-secondary popup-cancel-sync" id="cancelSyncBtn" hidden data-i18n="collection.cancelSyncBtn">Cancel sync</button>
   </div>
   <div class="talk">
-    <div class="mascot-head">
-      <svg xmlns="http://www.w3.org/2000/svg" class="mascot-avatar" viewBox="0 0 64 64" role="img" aria-label="Hatsune Miku">
-        <path d="M14 26 Q-2 34 3 62 Q14 58 19 42 Z" fill="#39c5bb"/>
-        <path d="M50 26 Q66 34 61 62 Q50 58 45 42 Z" fill="#39c5bb"/>
-        <path d="M9 52 Q8 58 5 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <path d="M55 52 Q56 58 59 60" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <circle cx="12" cy="29" r="3.2" fill="#e12885"/>
-        <circle cx="52" cy="29" r="3.2" fill="#e12885"/>
-        <circle cx="32" cy="33" r="22" fill="#39c5bb"/>
-        <ellipse cx="32" cy="40" rx="18.5" ry="16.5" fill="#fff1e6"/>
-        <path d="M13 35 Q16 11 32 11 Q48 11 51 35 Q44 23 38 28 Q33 20 29 28 Q21 21 13 35Z" fill="#39c5bb"/>
-        <path d="M22 16 Q27 13 31 17" stroke="#7fe9e0" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-        <path d="M9.5 31 Q9 7 32 7 Q55 7 54.5 31" stroke="#1f2a30" stroke-width="3.2" fill="none" stroke-linecap="round"/>
-        <rect x="5" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <rect x="52" y="26" width="7" height="13" rx="3.2" fill="#2b3a42" stroke="#39c5bb" stroke-width="1.2"/>
-        <g class="mascot-eyes">
-          <ellipse cx="23.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-          <ellipse cx="40.5" cy="42" rx="4.2" ry="5.6" fill="#0f3d3a"/>
-          <ellipse cx="23.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-          <ellipse cx="40.5" cy="44.6" rx="3" ry="2" fill="#39c5bb"/>
-          <circle cx="25.1" cy="39.8" r="1.7" fill="#fff"/>
-          <circle cx="42.1" cy="39.8" r="1.7" fill="#fff"/>
-        </g>
-        <ellipse cx="16" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-        <ellipse cx="48" cy="49" rx="3.4" ry="2" fill="#fb7185" opacity=".5"/>
-        <path d="M29 50 Q30.5 52.2 32 50 Q33.5 52.2 35 50" stroke="#9f1239" fill="none" stroke-width="1.4" stroke-linecap="round"/>
-        <path class="sweat" d="M56 22 Q60.5 29 56 32 Q51.5 29 56 22Z" fill="#7fe9e0" stroke="#fff" stroke-width=".8"/>
-      </svg>
-    </div>
+    <div class="mascot-head" data-mascot></div>
     <div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText"></span></div>
   </div>
 </main>
