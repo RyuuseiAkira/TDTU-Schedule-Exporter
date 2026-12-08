@@ -59,6 +59,7 @@ html{scrollbar-width:thin;scrollbar-color:#527682 #0d272a}
 .format-option:disabled{opacity:.45;cursor:not-allowed}
 .format-badge{display:grid;place-items:center;width:36px;height:36px;flex-shrink:0;font:600 11px/1 ui-monospace,monospace;letter-spacing:.4px;color:#a4ede3;background:#21585b;border-radius:6px}
 .format-badge.csv{color:#ffc2de;background:#54344d}
+.format-badge.png{color:#bdeeff;background:#1e4a5e}
 .format-option strong{display:block;font-size:12.5px;line-height:1.5;font-weight:650}
 .format-option small{display:block;font-size:11px;line-height:1.55;color:#a8cfcd;margin-top:2px}
 .format-option>span:last-child{margin-left:auto;color:#9bdcd5}

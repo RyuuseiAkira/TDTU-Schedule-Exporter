@@ -20,6 +20,13 @@ test('en.mjs and vi.mjs have 100% key symmetry and identical {placeholder} token
   const viKeys = Object.keys(i18n.LOCALES.vi).sort();
   assert.deepEqual(enKeys, viKeys, 'EN and VI locale key sets must match exactly');
 
+  for (const requiredKey of [
+    'common.ageJustNow', 'common.ageMinutes', 'common.ageHours', 'common.ageDays',
+    'collection.modeGroupLabel', 'dialog.pngThemeDark', 'dialog.pngThemeLight'
+  ]) {
+    assert(Object.prototype.hasOwnProperty.call(i18n.LOCALES.en, requiredKey), `Missing locale key: ${requiredKey}`);
+  }
+
   const placeholders = str => [...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map(m => m[1]).sort();
   for (const key of enKeys) {
     assert.deepEqual(
@@ -121,9 +128,13 @@ test('UI pages use only packaged local split stylesheets, ES modules, and mascot
     assert.match(source, /href="styles\/tokens\.css"/);
     assert.match(source, new RegExp(`href="${css.replace('/', '\\/')}"`));
     assert.match(source, /type="module"/);
-    assert.match(source, /class="mascot-avatar"/);
+    assert.match(source, /(?:class="mascot-avatar"|data-mascot)/);
     assert.doesNotMatch(source, /toggleAmbience|miku-friend|ambience\.js|https?:\/\/fonts\./);
   }
+  const iconsSrc = read('lib/icons.mjs');
+  assert.match(iconsSrc, /mascot-avatar/);
+  assert.match(iconsSrc, /mascot-eyes/);
+  assert.match(read('styles/tokens.css'), /\.format-badge\.png\b/);
   assert.match(read('options.html'), /https:\/\/github\.com\/RyuuseiAkira\/TDTU-Schedule-Exporter/);
   assert.match(read('styles/tokens.css'), /prefers-reduced-motion:\s*reduce/);
   assert.doesNotMatch(read('assets/miku-avatar.svg'), /<script|<foreignObject|<image/);
