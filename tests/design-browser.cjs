@@ -18,7 +18,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     const page = await browser.newPage({ viewport: { width: 320, height: 640 } });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('http://ui.test/**', route => {
+    await page.route('http://localhost/**', route => {
       const name = new URL(route.request().url()).pathname.slice(1);
       const file = path.join(root, name);
       const mime = name.endsWith('.css')
@@ -42,8 +42,18 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
 
       const sessionStore = {
         get: async keys => Object.fromEntries([keys].flat().map(k => [k, JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null')])),
-        set: async obj => { for (const k in obj) sessionStorage.setItem('ext_session_' + k, JSON.stringify(obj[k])); },
-        remove: async k => sessionStorage.removeItem('ext_session_' + k)
+        set: async obj => {
+          for (const k in obj) {
+            sessionStorage.setItem('ext_session_' + k, JSON.stringify(obj[k]));
+            listeners.forEach(fn => fn({ [k]: { newValue: obj[k] } }, 'session'));
+          }
+        },
+        remove: async keys => {
+          for (const k of [keys].flat()) {
+            sessionStorage.removeItem('ext_session_' + k);
+            listeners.forEach(fn => fn({ [k]: { newValue: undefined } }, 'session'));
+          }
+        }
       };
 
       window.chrome = {
@@ -57,7 +67,12 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
                 listeners.forEach(fn => fn({ [key]: { newValue: object[key] } }, 'local'));
               }
             },
-            remove: async key => localStorage.removeItem(key)
+            remove: async keys => {
+              for (const key of [keys].flat()) {
+                localStorage.removeItem(key);
+                listeners.forEach(fn => fn({ [key]: { newValue: undefined } }, 'local'));
+              }
+            }
           },
           session: sessionStore,
           onChanged: { addListener: fn => listeners.push(fn) }
@@ -125,6 +140,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
         clientId: '12345-demo.apps.googleusercontent.com',
         upcomingOnly: false,
+        autoPortalLogin: sessionStorage.getItem('collectionAutoLogin') === '1',
         showRoomHelper: true,
         freshnessDays: 7,
         skippedSessions: [],
@@ -147,12 +163,15 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
           error: ''
         }
       ];
+      window.autoLoginCalls = [];
+      window.tabEventLog = [];
       chrome.storage.local.get = async keys => {
         const list = [keys].flat();
         const out = {};
         for (const k of list) {
           if (k === 'settings') out.settings = window.collectionSettings;
           else if (k === 'syncHistory') out.syncHistory = window.collectionSyncHistory;
+          else if (k === 'portalVault') out.portalVault = JSON.parse(localStorage.getItem('portalVault') || 'null');
           else out[k] = null;
         }
         return out;
@@ -165,6 +184,16 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         if (obj.syncHistory) {
           window.collectionSyncHistory = obj.syncHistory;
           listeners.forEach(fn => fn({ syncHistory: { newValue: obj.syncHistory } }, 'local'));
+        }
+        if ('portalVault' in obj) {
+          localStorage.setItem('portalVault', JSON.stringify(obj.portalVault));
+          listeners.forEach(fn => fn({ portalVault: { newValue: obj.portalVault } }, 'local'));
+        }
+      };
+      chrome.storage.local.remove = async keys => {
+        for (const k of [keys].flat()) {
+          localStorage.removeItem(k);
+          listeners.forEach(fn => fn({ [k]: { newValue: undefined } }, 'local'));
         }
       };
       window.triggerSettingsUpdate = next => {
@@ -200,7 +229,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
             return { id: 99, url };
           }
           if (!active && !loginTabOpen && (url.endsWith('/tkb2.aspx') || url.endsWith('/xemlichthi.aspx'))) {
-            if (url.endsWith('/xemlichthi.aspx') && examFastSession()) return examTab;
+            if (url.endsWith('/xemlichthi.aspx') && examFastSession()) {
+              window.tabEventLog.push('create:' + examTab.id + ':' + url);
+              return examTab;
+            }
+            window.tabEventLog.push('create:' + probe.id + ':' + url);
             return probe;
           }
           if (url === 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx' && !active && surveyMode) {
@@ -208,8 +241,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
             if (surveyMode === 'wait') fallback.url = surveyUrl;
             return fallback;
           }
-          if (url !== 'https://stdportal.tdtu.edu.vn' || !active) throw Error('Expected the portal sign-in tab, got ' + url);
+          if (url !== 'https://stdportal.tdtu.edu.vn' || (!active && !window.collectionSettings.autoPortalLogin)) {
+            throw Error('Expected the portal sign-in tab, got ' + url);
+          }
           loginTabOpen = true;
+          window.tabEventLog.push('create:' + portal.id + ':' + url);
           return portal;
         },
         get: async id => {
@@ -221,7 +257,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         },
         update: async id => { window.activatedTab = id; return id === portal.id ? portal : { id }; },
         remove: async id => {
+          if (sessionStorage.getItem('slowTabCleanup') === '1') {
+            await new Promise(resolve => setTimeout(resolve, 60));
+          }
           window.removedTabs.push(id);
+          window.tabEventLog.push('remove:' + id);
           if (id === portal.id) loginTabOpen = false;
           tabRemovedListeners.forEach(fn => fn(id));
         },
@@ -244,6 +284,24 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
 
       chrome.scripting.executeScript = async ({ func, args, target }) => {
         if (target.tabId === stale.id) throw Error('Read an unrelated timetable');
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          window.autoLoginCalls.push({ allFrames: target.allFrames, tabId: target.tabId, studentId: args[0], hasPassword: Boolean(args[1]) });
+          const autoMode = sessionStorage.getItem('autoLoginTestMode') || 'success';
+          if (autoMode === 'captcha') {
+            return [{ result: { status: 'captcha_or_mfa' } }];
+          }
+          if (autoMode === 'fail') {
+            return [{ result: { status: 'submitted' } }];
+          }
+          setTimeout(() => {
+            portal.url = 'https://stdportal.tdtu.edu.vn/';
+            tabUpdatedListeners.forEach(fn => fn(portal.id, { status: 'complete', url: portal.url }));
+          }, 25);
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'detectPortalLoginError') {
+          return [{ result: sessionStorage.getItem('autoLoginTestMode') === 'fail' }];
+        }
         if (func.name === 'useExamTabControl') {
           if (activeExamTab === String(args[0])) return [{ result: 'active' }];
           activeExamTab = String(args[0]);
@@ -269,6 +327,9 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
           }];
         }
         if (func.name === 'useTimetableControl') {
+          if (sessionStorage.getItem('slowClassScrape') === '1' && args[0] === 'next') {
+            await new Promise(resolve => setTimeout(resolve, 180));
+          }
           if (args[0] === 'signIn') return [{ result: portal.url.includes('/Login/') }];
           if (args[0] === 'portal') portalOpened = true;
           if (args[0] === 'weekly') weekly = true;
@@ -346,7 +407,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     });
 
     async function open(language) {
-      await page.goto('http://ui.test/popup.html');
+      await page.goto('http://localhost/popup.html');
       await page.evaluate(language => {
         localStorage.setItem('settings', JSON.stringify({
           schemaVersion: 5, language, automaticTimetable: false, upcomingOnly: false,
@@ -527,7 +588,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         { id: 'h-2', ts: Date.now() - 3600000, kind: 'all', action: 'purge', calendarId: 'primary', counts: { created: 0, updated: 0, unchanged: 0, deleted: 2 }, state: 'done', error: '' }
       ]));
     });
-    await page.goto('http://ui.test/options.html');
+    await page.goto('http://localhost/options.html');
     await page.waitForFunction(() => !!document.querySelector('#redirect').value);
     assert.equal(await page.locator('.settings-nav [aria-current=location]').getAttribute('href'), '#appearance');
 
@@ -651,9 +712,57 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       }
     }
 
+    // ─── 2b. Settings #portalLoginPanel E2E (Real Web Crypto PIN/Device vault, lock, delete, restore defaults) ──
+    await page.locator('#language').selectOption('en');
+    await page.setViewportSize({ width: 1100, height: 850 });
+    await page.locator('#portalStudentId').fill('52200123');
+    await page.locator('#portalPassword').fill('MyTdtuSecret#99');
+    await page.locator('#portalPin').fill('4829');
+    await page.locator('#savePortalLoginBtn').click();
+    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    // Inputs immediately cleared from DOM & zero plaintext in localStorage.portalVault
+    assert.equal(await page.locator('#portalPassword').inputValue(), '');
+    assert.equal(await page.locator('#portalPin').inputValue(), '');
+    assert.equal(await page.locator('#autoPortalLogin').isChecked(), true);
+    const storedPinVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
+    assert(storedPinVaultStr.includes('"mode":"pin"'));
+    assert.equal(storedPinVaultStr.includes('52200123'), false);
+    assert.equal(storedPinVaultStr.includes('MyTdtuSecret#99'), false);
+    // Capture options screenshots with #portalLoginPanel configured at 1100px & 320px
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await noOverflow();
+      await page.screenshot({ path: path.join(artifactDir, `options-portal-vault-${width}.png`), fullPage: true });
+    }
+    // Lock vault -> PIN locked
+    await page.locator('#lockPortalVaultBtn').click();
+    await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    // Delete saved login -> Not configured
+    page.once('dialog', d => d.accept());
+    await page.locator('#clearPortalLoginBtn').click();
+    await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    // Save in Device mode (no PIN) -> Auto-unlock, zero plaintext
+    await page.locator('#portalStudentId').fill('52200123');
+    await page.locator('#portalPassword').fill('MyTdtuSecret#99');
+    await page.locator('#portalPin').fill('');
+    await page.locator('#savePortalLoginBtn').click();
+    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
+    assert(storedDevVaultStr.includes('"mode":"device"'));
+    assert.equal(storedDevVaultStr.includes('52200123'), false);
+    assert.equal(storedDevVaultStr.includes('MyTdtuSecret#99'), false);
+    // Restore defaults wipes vault & resets autoPortalLogin to false
+    page.once('dialog', d => d.accept());
+    await page.locator('#reset').click();
+    await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    assert.equal(await page.locator('#autoPortalLogin').isChecked(), false);
+    checks++;
+
     // ─── 3. Standalone Collection Workspace (`collection.html`) ───────────────
     await page.evaluate(() => sessionStorage.clear());
-    await page.goto('http://ui.test/popup.html?testCollection=1');
+    await page.goto('http://localhost/popup.html?testCollection=1');
     await page.getByRole('button', { name: 'Start', exact: true }).click();
     await page.waitForURL('**/collection.html');
     await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
@@ -845,8 +954,127 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       checks++;
     }
 
+    // ─── 4. Collection Auto-Login E2E (PIN unlock dialog, CAPTCHA bail-out, Anti-lockout fuse) ──
+    // Seed a real Web Crypto PIN-encrypted vault via options.html, then lock it (clears session key)
+    await page.goto('http://localhost/options.html');
+    await page.waitForFunction(() => !!document.querySelector('#redirect').value);
+    await page.locator('#portalStudentId').fill('52200123');
+    await page.locator('#portalPassword').fill('MyTdtuSecret#99');
+    await page.locator('#portalPin').fill('4829');
+    await page.locator('#savePortalLoginBtn').click();
+    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    await page.locator('#lockPortalVaultBtn').click();
+    await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+
+    // 4a) PIN-locked vault -> #vaultUnlockDialog opens -> wrong PIN error & clear -> right PIN unlocks -> auto-login collects!
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      sessionStorage.setItem('collectionLanguage', 'en');
+      sessionStorage.setItem('collectionWeeks', '2');
+      sessionStorage.setItem('collectionAutoLogin', '1');
+      sessionStorage.setItem('autoLoginTestMode', 'success');
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
+    await noOverflow();
+    await page.screenshot({ path: path.join(artifactDir, 'collection-vault-unlock-1100.png'), fullPage: true });
+    // Wrong PIN -> shows error & clears input immediately
+    await page.locator('#vaultUnlockPin').fill('0000');
+    await page.locator('#vaultUnlockSubmit').click();
+    await page.locator('#vaultUnlockError').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#vaultUnlockError').innerText(), /Incorrect PIN/);
+    assert.equal(await page.locator('#vaultUnlockPin').inputValue(), '');
+    // Correct PIN -> unlocks -> fillAndSubmitPortalLogin called once with allFrames:false -> collects schedule!
+    await page.locator('#vaultUnlockPin').fill('4829');
+    await page.locator('#vaultUnlockSubmit').click();
+    await page.locator('.review-week-body:visible').waitFor();
+    const happyCalls = await page.evaluate(() => window.autoLoginCalls);
+    assert.equal(happyCalls.length, 1);
+    assert.equal(happyCalls[0].allFrames, false);
+    assert.equal(happyCalls[0].studentId, '52200123');
+    assert.equal(happyCalls[0].hasPassword, true);
+    checks++;
+
+    // 4b) CAPTCHA response -> focuses portal tab, displays verification status, does NOT retry or trip failed fuse
+    await page.evaluate(() => {
+      sessionStorage.removeItem('ext_session_lastCollection');
+      sessionStorage.setItem('collectionAutoLogin', '1');
+      sessionStorage.setItem('autoLoginTestMode', 'captcha');
+    });
+    await page.reload();
+    await page.getByRole('status').filter({ hasText: /Verification required/ }).waitFor();
+    assert.equal(await page.evaluate(() => window.activatedTab), 1);
+    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('portalVault')).failed), false);
+    // Completing manually finishes collection cleanly
+    await page.evaluate(() => window.finishPortalLogin());
+    await page.locator('.review-week-body:visible').waitFor();
+    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
+    checks++;
+
+    // 4c) Failed login (detectPortalLoginError = true) -> trips anti-lockout fuse, focuses portal tab, calls fillAndSubmitPortalLogin at most once!
+    await page.evaluate(() => {
+      sessionStorage.removeItem('ext_session_lastCollection');
+      sessionStorage.setItem('collectionAutoLogin', '1');
+      sessionStorage.setItem('autoLoginTestMode', 'fail');
+    });
+    await page.reload();
+    await page.getByRole('status').filter({ hasText: /Auto sign-in failed/ }).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(await page.evaluate(() => window.activatedTab), 1);
+    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('portalVault')).failed), true);
+    checks++;
+
+    // ─── 5. Mid-Collection Mode Switch & Retry Race Regression (#35/#36) ─────
+    await page.evaluate(() => {
+      localStorage.removeItem('portalVault');
+      sessionStorage.clear();
+      sessionStorage.setItem('collectionLanguage', 'en');
+      sessionStorage.setItem('collectionWeeks', '4');
+      sessionStorage.setItem('examSession', '1');
+      sessionStorage.setItem('slowTabCleanup', '1');
+      sessionStorage.setItem('slowClassScrape', '1');
+    });
+    await page.reload();
+    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
+    await page.evaluate(() => window.finishPortalLogin());
+    // Wait until Classes collection is actively reading weeks, then switch to Exam schedule mid-flight!
+    await page.getByRole('status').filter({ hasText: /Reading week/ }).waitFor();
+    await page.locator('#modeExamsBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert.equal(await page.locator('#retryBtn').isVisible(), false);
+    assert.equal(await page.locator('.review-week-item').count(), 2);
+    // Verify Run 1's portal tab (id 1) was closed strictly BEFORE Run 2 opened the exam tab (id 7)!
+    const tabLog = await page.evaluate(() => window.tabEventLog);
+    const removePortalIdx = tabLog.lastIndexOf('remove:1');
+    const createExamIdx = tabLog.findIndex(e => e.startsWith('create:7:'));
+    assert(removePortalIdx >= 0 && createExamIdx > removePortalIdx, `Expected Run 1 remove:1 before Run 2 create:7, got ${JSON.stringify(tabLog)}`);
+    // Switching to Classes (starts slow collect) then immediately back to already-loaded Exams restores cached Exams cleanly!
+    await page.locator('#modeClassesBtn').click();
+    await page.locator('#workspace[data-phase="collecting"]').waitFor();
+    await page.locator('#modeExamsBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert.equal(await page.locator('#retryBtn').isVisible(), false);
+    assert.equal(await page.locator('.review-week-item').count(), 2);
+    // Cancel mid-collection -> Retry recovers cleanly!
+    await page.evaluate(() => sessionStorage.setItem('examSession', '0'));
+    await page.locator('#recollectBtn').click();
+    await page.locator('#workspace[data-phase="collecting"]').waitFor();
+    await page.locator('#cancelCollectBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
+    await page.evaluate(() => sessionStorage.setItem('examSession', '1'));
+    await page.locator('#retryBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert.equal(await page.locator('#retryBtn').isVisible(), false);
+    checks++;
+
     assert.deepEqual(errors, []);
-    console.log(`PASS: ${checks} v5 E2E checks (Up Next + Next Exam + Stale Banner + PNG export, Schema v5 notes/presets/roomHelper/freshness/skipped/history, Collection Agenda/Grid + skip/restore + free-slots + exam D-N + auto-color + PNG, zero overflow). Artifacts: ${artifactDir}`);
+    console.log(`PASS: ${checks} v5 + Portal Auto-Login + Mode-Switch Race E2E checks (all passed, 0 page errors, 0 overflow). Artifacts: ${artifactDir}`);
   } finally {
     await browser.close();
   }

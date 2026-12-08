@@ -118,6 +118,39 @@
         <button type="button" id="weeksInc" class="stepper-btn" aria-label="Increase weeks" data-i18n-aria-label="settings.weeksInc" title="Increase weeks" data-i18n-title="settings.weeksInc"><span data-icon="plus" aria-hidden="true"></span></button>
       </div>
     </div>
+    <div id="portalLoginPanel" class="portal-login-panel">
+      <div class="portal-login-header">
+        <h3 data-i18n="settings.portalLoginTitle">Student Portal auto sign-in</h3>
+        <span id="portalVaultStatus" class="settings-count">Not configured</span>
+      </div>
+      <label class="filter-toggle portal-login-toggle" for="autoPortalLogin"><span><strong data-i18n="settings.portalLoginToggle">Auto sign-in to Student Portal</strong><small data-i18n="settings.portalLoginToggleHint">Sign in automatically when collecting schedules if your TDTU session has expired. Off by default.</small></span><input type="checkbox" id="autoPortalLogin" role="switch"></label>
+      <p class="hint portal-security-note" data-i18n="settings.portalSecurityNote">Encrypted locally with AES-GCM-256. Never synced to cloud or included in JSON backups. Set a vault PIN on shared computers.</p>
+      <form id="portalLoginForm" class="portal-login-form" autocomplete="off">
+        <div class="portal-login-grid">
+          <div class="portal-field">
+            <label for="portalStudentId" data-i18n="settings.portalStudentIdLabel">Student ID</label>
+            <input type="text" class="full" id="portalStudentId" autocomplete="off" spellcheck="false" maxlength="32" placeholder="e.g. 52200123" data-i18n-placeholder="settings.portalStudentIdPlaceholder" aria-describedby="portalLoginError">
+          </div>
+          <div class="portal-field">
+            <label for="portalPassword" data-i18n="settings.portalPasswordLabel">Portal password</label>
+            <div class="secret-field">
+              <input type="password" class="full" id="portalPassword" autocomplete="new-password" maxlength="128" placeholder="Enter your Student Portal password" data-i18n-placeholder="settings.portalPasswordPlaceholder" aria-describedby="portalLoginError">
+              <button type="button" id="togglePortalPassword" class="reveal" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m4 4 16 16"/></svg></button>
+            </div>
+          </div>
+          <div class="portal-field portal-field-full">
+            <label for="portalPin" data-i18n="settings.portalPinLabel">Vault PIN (optional)</label>
+            <input type="password" class="full" id="portalPin" autocomplete="new-password" maxlength="64" placeholder="Optional PIN (min 4 chars — recommended on shared PCs)" data-i18n-placeholder="settings.portalPinPlaceholder" aria-describedby="portalLoginError">
+          </div>
+        </div>
+        <p id="portalLoginError" class="field-error" role="status" hidden></p>
+        <div class="portal-login-actions">
+          <button type="submit" class="btn" id="savePortalLoginBtn" data-i18n="settings.portalSaveBtn">Save login</button>
+          <button type="button" class="btn" id="lockPortalVaultBtn" hidden data-i18n="settings.portalLockBtn">Lock now</button>
+          <button type="button" class="btn btn-danger" id="clearPortalLoginBtn" hidden data-i18n="settings.portalClearBtn">Delete saved login</button>
+        </div>
+      </form>
+    </div>
     <label class="filter-toggle"><span><strong data-i18n="settings.upcomingOnly">Only include today and later</strong><small data-i18n="settings.upcomingOnlyHint">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
     <label class="filter-toggle" for="showRoomHelper"><span><strong data-i18n="settings.showRoomHelper">Show TDTU building &amp; floor hints</strong><small data-i18n="settings.showRoomHelperHint">Add building and floor info (e.g. Bldg F · Fl 3) to room tags and calendar descriptions.</small></span><input type="checkbox" id="showRoomHelper" role="switch"></label>
     <div class="filter-setting" id="freshnessSetting">

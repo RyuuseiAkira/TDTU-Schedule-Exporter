@@ -16,3 +16,11 @@ node_modules/
 /.impeccable/
 __pycache__/
 *.pyc
+
+# E-Ink server runtime secrets, local config, cache & firmware secrets
+eink/.env
+eink/config.json
+eink/data/
+eink/node_modules/
+firmware/src/config.h
+firmware/.pio/

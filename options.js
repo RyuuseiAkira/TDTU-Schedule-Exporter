@@ -8,6 +8,10 @@ import {
   markUIFeedback, matchesFilter, normalizeColorName, normalizeSubjectCode, saveSettings, SETTINGS
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
+import {
+  clearPortalCredentials, getPortalVaultStatus, lockPortalVault, savePortalCredentials,
+  VAULT_STORAGE_KEY
+} from './lib/portal-vault.mjs';
 import { applyLanguage, ruleCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, uiIcon } from './lib/icons.mjs';
 import { downloadFile } from './lib/export.mjs';
@@ -253,6 +257,41 @@ async function loadSyncHistory() {
   renderSyncHistory();
 }
 
+async function renderPortalVaultStatus() {
+  const badge = $('portalVaultStatus');
+  const lockBtn = $('lockPortalVaultBtn');
+  const clearBtn = $('clearPortalLoginBtn');
+  const passInput = $('portalPassword');
+  if (!badge || !lockBtn || !clearBtn || !passInput) return;
+
+  let status;
+  try {
+    status = await getPortalVaultStatus();
+  } catch {
+    status = { configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0 };
+  }
+
+  let label = tr('settings.portalStatusNone');
+  if (status.configured) {
+    if (status.failed) {
+      label = tr('settings.portalStatusFailed', { id: status.studentIdMask });
+    } else if (status.mode === 'device') {
+      label = tr('settings.portalStatusDevice', { id: status.studentIdMask });
+    } else if (status.unlocked) {
+      label = tr('settings.portalStatusPinUnlocked', { id: status.studentIdMask });
+    } else {
+      label = tr('settings.portalStatusPinLocked', { id: status.studentIdMask });
+    }
+  }
+  badge.textContent = label;
+  badge.classList.toggle('is-warn', Boolean(status.configured && (status.failed || (status.mode === 'pin' && !status.unlocked))));
+  badge.classList.toggle('is-ready', Boolean(status.configured && !status.failed && (status.mode === 'device' || status.unlocked)));
+
+  lockBtn.hidden = !(status.configured && status.mode === 'pin' && status.unlocked);
+  clearBtn.hidden = !status.configured;
+  passInput.placeholder = tr(status.configured ? 'settings.portalPasswordSavedPlaceholder' : 'settings.portalPasswordPlaceholder');
+}
+
 function renderSubjects() {
   const box = $('subjects');
   const frag = document.createDocumentFragment();
@@ -397,6 +436,7 @@ function render() {
   renderBlacklist();
   renderDefaultPalette();
   renderSyncHistory();
+  renderPortalVaultStatus();
   markDuplicates();
 }
 
@@ -431,6 +471,7 @@ function collectCurrentSettings() {
     ignoreAbsent: $('ignoreAbsent').checked,
     automaticTimetable: $('automaticTimetable').checked,
     weeksToCollect: $('weeksToCollect').checkValidity() ? $('weeksToCollect').valueAsNumber : SETTINGS.weeksToCollect,
+    autoPortalLogin: $('autoPortalLogin').checked,
     upcomingOnly: $('upcomingOnly').checked,
     showRoomHelper: $('showRoomHelper').checked,
     freshnessDays: FRESHNESS_DAYS_OPTIONS.includes(freshnessVal) ? freshnessVal : DEFAULTS.freshnessDays,
@@ -482,6 +523,7 @@ function loadIntoUI(s) {
   $('automaticTimetable').checked = s.automaticTimetable;
   $('weeksToCollect').value = s.weeksToCollect;
   syncWeeksControl();
+  $('autoPortalLogin').checked = !!s.autoPortalLogin;
   $('upcomingOnly').checked = s.upcomingOnly;
   $('showRoomHelper').checked = s.showRoomHelper !== false;
   const freshnessVal = Number(s.freshnessDays);
@@ -806,6 +848,12 @@ $('reset').addEventListener('click', async () => {
   if (!confirm(tr('settings.resetConfirm'))) return;
   clearTimeout(timer); timer = null;
   await ext.storage.local.remove('settings');
+  await clearPortalCredentials().catch(() => {});
+  $('portalStudentId').value = '';
+  $('portalPassword').value = '';
+  $('portalPin').value = '';
+  maskPortalPassword();
+  clearPortalLoginError();
   loadIntoUI(JSON.parse(JSON.stringify(DEFAULTS)));
 });
 
@@ -843,6 +891,7 @@ $('weeksToCollect').addEventListener('change', () => {
   syncWeeksControl();
   if ($('weeksToCollect').reportValidity()) save();
 });
+$('autoPortalLogin').addEventListener('change', save);
 $('upcomingOnly').addEventListener('change', save);
 $('showRoomHelper').addEventListener('change', save);
 $('freshnessDays').addEventListener('change', save);
@@ -877,9 +926,101 @@ revealClientId.addEventListener('click', () => {
   revealClientId.setAttribute('aria-label', tr(show ? 'settings.hideClientId' : 'settings.showClientId'));
   revealClientId.title = tr(show ? 'settings.hideClientId' : 'settings.showClientId');
 });
+const revealPortalPassword = $('togglePortalPassword');
+function maskPortalPassword() {
+  $('portalPassword').type = 'password';
+  revealPortalPassword.setAttribute('aria-pressed', 'false');
+}
+revealPortalPassword.addEventListener('click', () => {
+  const show = $('portalPassword').type === 'password';
+  $('portalPassword').type = show ? 'text' : 'password';
+  revealPortalPassword.setAttribute('aria-pressed', String(show));
+});
+
+function clearPortalLoginError() {
+  $('portalLoginError').hidden = true;
+  for (const id of ['portalStudentId', 'portalPassword', 'portalPin']) {
+    $(id).removeAttribute('aria-invalid');
+  }
+}
+
+for (const id of ['portalStudentId', 'portalPassword', 'portalPin']) {
+  $(id).addEventListener('input', clearPortalLoginError);
+}
+
+$('portalLoginForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  clearPortalLoginError();
+  const studentId = $('portalStudentId').value.trim();
+  const password = $('portalPassword').value;
+  const pin = $('portalPin').value;
+
+  if (!studentId || !password) {
+    $('portalLoginError').textContent = tr('settings.portalErrEmpty');
+    $('portalLoginError').hidden = false;
+    if (!studentId) $('portalStudentId').setAttribute('aria-invalid', 'true');
+    if (!password) $('portalPassword').setAttribute('aria-invalid', 'true');
+    (!studentId ? $('portalStudentId') : $('portalPassword')).focus();
+    return;
+  }
+  if (pin.length > 0 && pin.length < 4) {
+    $('portalLoginError').textContent = tr('settings.portalErrPinShort');
+    $('portalLoginError').hidden = false;
+    $('portalPin').setAttribute('aria-invalid', 'true');
+    $('portalPin').focus();
+    return;
+  }
+
+  const saveBtn = $('savePortalLoginBtn');
+  saveBtn.disabled = true;
+  try {
+    await savePortalCredentials({ studentId, password, pin });
+    $('portalPassword').value = '';
+    $('portalPin').value = '';
+    maskPortalPassword();
+    if (!$('autoPortalLogin').checked) {
+      $('autoPortalLogin').checked = true;
+      await flushSave();
+    }
+    await renderPortalVaultStatus();
+    showSettingsNotice(tr('settings.portalSaved'));
+  } catch (err) {
+    const msg = err?.code === 'INVALID_PIN'
+      ? tr('settings.portalErrPinShort')
+      : (err?.code === 'INVALID_STUDENT_ID' || err?.code === 'INVALID_PASSWORD')
+        ? tr('settings.portalErrEmpty')
+        : (err?.message || tr('settings.saveFailed'));
+    $('portalLoginError').textContent = msg;
+    $('portalLoginError').hidden = false;
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+$('lockPortalVaultBtn').addEventListener('click', async () => {
+  await lockPortalVault();
+  await renderPortalVaultStatus();
+  showSettingsNotice(tr('settings.portalLocked'));
+});
+
+$('clearPortalLoginBtn').addEventListener('click', async () => {
+  if (!confirm(tr('settings.portalClearConfirm'))) return;
+  await clearPortalCredentials();
+  $('portalStudentId').value = '';
+  $('portalPassword').value = '';
+  $('portalPin').value = '';
+  maskPortalPassword();
+  clearPortalLoginError();
+  $('autoPortalLogin').checked = false;
+  await flushSave();
+  await renderPortalVaultStatus();
+  showSettingsNotice(tr('settings.portalCleared'));
+});
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     maskClientId();
+    maskPortalPassword();
     if (timer) flushSave();
   }
 });
@@ -972,6 +1113,9 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     if (area === 'local' && ch.syncHistory) {
       syncHistory = Array.isArray(ch.syncHistory.newValue) ? ch.syncHistory.newValue : [];
       renderSyncHistory();
+    }
+    if ((area === 'local' && ch[VAULT_STORAGE_KEY]) || area === 'session') {
+      renderPortalVaultStatus();
     }
   });
 })();

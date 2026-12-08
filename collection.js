@@ -17,6 +17,7 @@ import {
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
+import { unlockPortalVault } from './lib/portal-vault.mjs';
 import {
   computeExamCountdown, computeFreeSlots, computeWeekSummary, diffCachedSchedules,
   findExamClassOverlaps, loadCachedSchedule, saveCachedSchedule
@@ -574,6 +575,12 @@ async function startWorkspace() {
   const exportICSBtn = $('exportICS');
   const exportCSVBtn = $('exportCSV');
   const exportPNGBtn = $('exportPNG');
+  const vaultUnlockDialog = $('vaultUnlockDialog');
+  const vaultUnlockForm = $('vaultUnlockForm');
+  const vaultUnlockPin = $('vaultUnlockPin');
+  const vaultUnlockError = $('vaultUnlockError');
+  const vaultUnlockSubmit = $('vaultUnlockSubmit');
+  const vaultUnlockManual = $('vaultUnlockManual');
   const modeClassesBtn = $('modeClassesBtn');
   const modeExamsBtn = $('modeExamsBtn');
   const weekSummaryStrip = $('weekSummaryStrip');
@@ -763,6 +770,8 @@ async function startWorkspace() {
   let currentStep = 0;
   let hasCollectError = false;
   let abortController = null;
+  let collectRunId = 0;
+  let activeCollectPromise = null;
 
   // Recover cleanly if a previous syncJob lease expired because the MV3 worker died mid-sync
   if (stored?.syncJob?.state === 'running' && stored.syncJob.leaseUntil && Date.now() > stored.syncJob.leaseUntil) {
@@ -1117,21 +1126,116 @@ async function startWorkspace() {
     });
   }
 
+  function requestVaultUnlock(signal) {
+    if (!vaultUnlockDialog || signal?.aborted) return Promise.resolve(false);
+    return new Promise(resolve => {
+      let settled = false;
+      let unlocking = false;
+
+      const setError = msg => {
+        vaultUnlockError.textContent = msg || '';
+        vaultUnlockError.hidden = !msg;
+      };
+
+      const finish = unlocked => {
+        if (settled) return;
+        settled = true;
+        vaultUnlockPin.value = '';
+        vaultUnlockSubmit.disabled = false;
+        vaultUnlockManual.disabled = false;
+        setError('');
+        vaultUnlockForm.removeEventListener('submit', onSubmit);
+        vaultUnlockManual.removeEventListener('click', onManual);
+        vaultUnlockDialog.removeEventListener('close', onClose);
+        vaultUnlockDialog.removeEventListener('click', onBackdropClick);
+        signal?.removeEventListener('abort', onAbort);
+        if (vaultUnlockDialog.open) vaultUnlockDialog.close();
+        resolve(unlocked);
+      };
+
+      const onSubmit = async event => {
+        event.preventDefault();
+        if (settled || unlocking) return;
+        const pin = vaultUnlockPin.value;
+        vaultUnlockPin.value = '';
+        if (!pin) {
+          setError(tr('collection.vaultUnlockWrongPin'));
+          vaultUnlockPin.focus();
+          return;
+        }
+        unlocking = true;
+        vaultUnlockSubmit.disabled = true;
+        vaultUnlockManual.disabled = true;
+        setError('');
+        try {
+          await unlockPortalVault(pin);
+          finish(true);
+        } catch (err) {
+          if (settled) return;
+          unlocking = false;
+          vaultUnlockSubmit.disabled = false;
+          vaultUnlockManual.disabled = false;
+          const msg = err?.code === 'WRONG_PIN'
+            ? tr('collection.vaultUnlockWrongPin')
+            : (err?.message || tr('collection.vaultUnlockWrongPin'));
+          setError(msg);
+          vaultUnlockPin.focus();
+        }
+      };
+
+      const onManual = () => finish(false);
+      const onClose = () => finish(false);
+      const onAbort = () => finish(false);
+      const onBackdropClick = event => {
+        if (event.target !== vaultUnlockDialog) return;
+        const rect = vaultUnlockDialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) {
+          finish(false);
+        }
+      };
+
+      vaultUnlockPin.value = '';
+      vaultUnlockSubmit.disabled = false;
+      vaultUnlockManual.disabled = false;
+      setError('');
+      vaultUnlockForm.addEventListener('submit', onSubmit);
+      vaultUnlockManual.addEventListener('click', onManual);
+      vaultUnlockDialog.addEventListener('close', onClose);
+      vaultUnlockDialog.addEventListener('click', onBackdropClick);
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      if (!vaultUnlockDialog.open) vaultUnlockDialog.showModal();
+      vaultUnlockPin.focus();
+    });
+  }
+
   async function collect() {
+    const runId = ++collectRunId;
+    const runMode = mode;
+    const prevPromise = activeCollectPromise;
     abortController?.abort();
-    abortController = new AbortController();
-    const { signal } = abortController;
+    const controller = new AbortController();
+    abortController = controller;
+    const { signal } = controller;
     const createdTabIds = new Set();
+
+    const isCurrent = () => runId === collectRunId;
+    const guardedStatus = (type, msg) => { if (isCurrent()) setStatus(type, msg); };
+    const guardedSurvey = tabId => { if (isCurrent()) showSurvey(tabId); };
+    const guardedVaultUnlock = sig => isCurrent() ? requestVaultUnlock(sig) : Promise.resolve(false);
 
     collecting = true;
     hasCollectError = false;
+    surveyTabId = null;
+    returnToSurveyBtn.hidden = true;
     currentStep = 0;
     activeIndex = 0;
     previewDiffMap = Object.create(null);
     setCollectProgress(0, 0);
     agendaEl.replaceChildren();
     retryBtn.hidden = true;
-    if (mode === 'exams') {
+    if (runMode === 'exams') {
       examTabs = [];
       examPreviews = [];
       syncedExamPayloads.clear();
@@ -1142,86 +1246,117 @@ async function startWorkspace() {
     }
     render();
 
-    try {
-      if (mode === 'exams') {
-        examTabs = await collectAllExamTabs({
-          onProgress: (index, total) => {
-            currentStep = 1;
-            setCollectProgress(index, total);
-            setStatus('loading', tr('collection.readingExams', { index, total }));
-            render();
-          },
-          onStatus: setStatus,
-          showSurvey,
-          signal,
-          createdTabIds
-        });
-        currentStep = 2;
-        await saveCachedSchedule({ exams: examTabs.flatMap(t => t.exams), replaceAllExams: true });
-        cachedSchedule = await loadCachedSchedule();
-        recomputeCrossOverlaps();
-        examPreviews = examTabs.map(examTabPreview);
-        const counts = examPreviews.map(p => p.refresh(dateCutoff(SETTINGS)));
-        activeIndex = Math.max(0, counts.findIndex(c => c > 0));
-        agendaEl.replaceChildren(...examPreviews.map(p => p.body));
-        persistSession();
-        setStatus('success', examPreviews.length ? tr('exam.statusReady') : tr('exam.noneFound'));
-      } else {
-        const count = SETTINGS.weeksToCollect;
-        weeks = await collectWeeks({
-          count,
-          onProgress: index => {
-            currentStep = 1;
-            setCollectProgress(index, count);
-            setStatus('loading', tr('collection.readingWeek', { index, total: count }));
-            render();
-          },
-          onStatus: setStatus,
-          showSurvey,
-          signal,
-          createdTabIds
-        });
-        currentStep = 2;
-        const prevClasses = Array.isArray(cachedSchedule?.classes) ? cachedSchedule.classes : [];
-        const nextClasses = weeks.flatMap(w => w.classes);
-        const scheduleDiff = diffCachedSchedules(prevClasses, nextClasses);
-        await saveCachedSchedule({
-          classes: nextClasses,
-          replaceRanges: weeks.map(w => w.range)
-        });
-        cachedSchedule = await loadCachedSchedule();
-        recomputeCrossOverlaps();
-        previews = weeks.map(makeWeekPreview);
-        const counts = previews.map(p => p.refresh(dateCutoff(SETTINGS)));
-        activeIndex = Math.max(0, counts.findIndex(c => c > 0));
-        agendaEl.replaceChildren(...previews.map(p => p.body));
-        persistSession();
-        const diffDetails = formatScheduleDiffDetails(scheduleDiff);
-        setStatus('success', diffDetails
-          ? tr('collection.scheduleChanges', { details: diffDetails })
-          : tr('collection.readyStatus'));
+    const runPromise = (async () => {
+      if (prevPromise) {
+        await prevPromise.catch(() => {});
       }
-    } catch (error) {
-      hasCollectError = true;
-      retryBtn.hidden = false;
-      setStatus('error', error.message);
-    } finally {
-      showSurvey(null);
-      collecting = false;
-      for (const tabId of createdTabIds) {
-        if (tabId !== reviewTab?.id) {
-          await ext.tabs.remove(tabId).catch(() => {});
+      if (!isCurrent()) return;
+
+      try {
+        if (signal.aborted) {
+          const err = new Error(tr('collection.cancelled'));
+          err.name = 'AbortError';
+          throw err;
+        }
+        if (runMode === 'exams') {
+          const collectedTabs = await collectAllExamTabs({
+            onProgress: (index, total) => {
+              if (!isCurrent()) return;
+              currentStep = 1;
+              setCollectProgress(index, total);
+              setStatus('loading', tr('collection.readingExams', { index, total }));
+              render();
+            },
+            onStatus: guardedStatus,
+            showSurvey: guardedSurvey,
+            signal,
+            createdTabIds,
+            requestVaultUnlock: guardedVaultUnlock
+          });
+          if (!isCurrent()) return;
+          examTabs = collectedTabs;
+          currentStep = 2;
+          await saveCachedSchedule({ exams: examTabs.flatMap(t => t.exams), replaceAllExams: true });
+          if (!isCurrent()) return;
+          cachedSchedule = await loadCachedSchedule();
+          if (!isCurrent()) return;
+          recomputeCrossOverlaps();
+          examPreviews = examTabs.map(examTabPreview);
+          const counts = examPreviews.map(p => p.refresh(dateCutoff(SETTINGS)));
+          activeIndex = Math.max(0, counts.findIndex(c => c > 0));
+          agendaEl.replaceChildren(...examPreviews.map(p => p.body));
+          persistSession();
+          setStatus('success', examPreviews.length ? tr('exam.statusReady') : tr('exam.noneFound'));
+        } else {
+          const count = SETTINGS.weeksToCollect;
+          const collectedWeeks = await collectWeeks({
+            count,
+            onProgress: index => {
+              if (!isCurrent()) return;
+              currentStep = 1;
+              setCollectProgress(index, count);
+              setStatus('loading', tr('collection.readingWeek', { index, total: count }));
+              render();
+            },
+            onStatus: guardedStatus,
+            showSurvey: guardedSurvey,
+            signal,
+            createdTabIds,
+            requestVaultUnlock: guardedVaultUnlock
+          });
+          if (!isCurrent()) return;
+          weeks = collectedWeeks;
+          currentStep = 2;
+          const prevClasses = Array.isArray(cachedSchedule?.classes) ? cachedSchedule.classes : [];
+          const nextClasses = weeks.flatMap(w => w.classes);
+          const scheduleDiff = diffCachedSchedules(prevClasses, nextClasses);
+          await saveCachedSchedule({
+            classes: nextClasses,
+            replaceRanges: weeks.map(w => w.range)
+          });
+          if (!isCurrent()) return;
+          cachedSchedule = await loadCachedSchedule();
+          if (!isCurrent()) return;
+          recomputeCrossOverlaps();
+          previews = weeks.map(makeWeekPreview);
+          const counts = previews.map(p => p.refresh(dateCutoff(SETTINGS)));
+          activeIndex = Math.max(0, counts.findIndex(c => c > 0));
+          agendaEl.replaceChildren(...previews.map(p => p.body));
+          persistSession();
+          const diffDetails = formatScheduleDiffDetails(scheduleDiff);
+          setStatus('success', diffDetails
+            ? tr('collection.scheduleChanges', { details: diffDetails })
+            : tr('collection.readyStatus'));
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        hasCollectError = true;
+        retryBtn.hidden = false;
+        setStatus('error', error.message);
+      } finally {
+        for (const tabId of createdTabIds) {
+          if (tabId !== reviewTab?.id) {
+            await ext.tabs.remove(tabId).catch(() => {});
+          }
+        }
+        if (activeCollectPromise === runPromise) activeCollectPromise = null;
+        if (isCurrent()) {
+          showSurvey(null);
+          collecting = false;
+          render();
+          if (reviewTab) await ext.tabs.update(reviewTab.id, { active: true }).catch(() => {});
+          const hasData = runMode === 'exams' ? examPreviews.length > 0 : weeks.length > 0;
+          (hasData ? syncBtn : retryBtn).focus();
         }
       }
-      render();
-      if (reviewTab) await ext.tabs.update(reviewTab.id, { active: true }).catch(() => {});
-      const hasData = mode === 'exams' ? examPreviews.length > 0 : weeks.length > 0;
-      (hasData ? syncBtn : retryBtn).focus();
-    }
+    })();
+
+    activeCollectPromise = runPromise;
+    return runPromise;
   }
 
-  retryBtn.addEventListener('click', collect);
-  recollectBtn.addEventListener('click', collect);
+  retryBtn.addEventListener('click', () => { collect(); });
+  recollectBtn.addEventListener('click', () => { collect(); });
 
   autoColorBtn.addEventListener('click', async () => {
     const items = (mode === 'exams' ? allEligibleExams() : allEligibleClasses())
@@ -1235,31 +1370,39 @@ async function startWorkspace() {
     await saveSettings(SETTINGS);
   });
 
-  modeClassesBtn.addEventListener('click', () => {
-    if (mode === 'classes' || syncing || previewing) return;
-    mode = 'classes';
+  async function switchMode(nextMode) {
+    if (mode === nextMode || syncing || previewing) return;
+    const wasCollecting = collecting;
+    const hadError = hasCollectError;
+    mode = nextMode;
     previewDiffMap = Object.create(null);
-    if (previews.length) {
+    const targetPreviews = nextMode === 'exams' ? examPreviews : previews;
+    if (targetPreviews.length) {
+      if (wasCollecting || activeCollectPromise) {
+        const switchId = ++collectRunId;
+        abortController?.abort();
+        const prev = activeCollectPromise;
+        if (prev) await prev.catch(() => {});
+        if (switchId !== collectRunId || mode !== nextMode) return;
+      }
+      collecting = false;
+      hasCollectError = false;
+      retryBtn.hidden = true;
+      surveyTabId = null;
+      returnToSurveyBtn.hidden = true;
       activeIndex = 0;
-      agendaEl.replaceChildren(...previews.map(p => p.body));
+      agendaEl.replaceChildren(...targetPreviews.map(p => p.body));
       refreshCurrentPreviews(false);
+      if (wasCollecting || hadError) {
+        setStatus('success', tr(nextMode === 'exams' ? 'exam.statusReady' : 'collection.readyStatus'));
+      }
     } else {
       collect();
     }
-  });
+  }
 
-  modeExamsBtn.addEventListener('click', () => {
-    if (mode === 'exams' || syncing || previewing) return;
-    mode = 'exams';
-    previewDiffMap = Object.create(null);
-    if (examPreviews.length) {
-      activeIndex = 0;
-      agendaEl.replaceChildren(...examPreviews.map(p => p.body));
-      refreshCurrentPreviews(false);
-    } else {
-      collect();
-    }
-  });
+  modeClassesBtn.addEventListener('click', () => { switchMode('classes'); });
+  modeExamsBtn.addEventListener('click', () => { switchMode('exams'); });
 
   downloadAllBtn.addEventListener('click', () => {
     const items = mode === 'exams' ? allEligibleExams() : allEligibleClasses();

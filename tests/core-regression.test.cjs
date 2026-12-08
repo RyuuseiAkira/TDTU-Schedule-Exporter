@@ -47,8 +47,10 @@ const modPromise = (async () => {
   const sync = await import('../lib/sync-engine.mjs');
   const analytics = await import('../lib/analytics.mjs');
   const png = await import('../lib/timetable-png.mjs');
+  const vault = await import('../lib/portal-vault.mjs');
+  const collector = await import('../lib/collector.mjs');
   const bg = await import('../background.js');
-  return { config, settings, shared, i18n, scrapers, exp, sync, analytics, png, bg };
+  return { config, settings, shared, i18n, scrapers, exp, sync, analytics, png, vault, collector, bg };
 })();
 
 test('Schema v5 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
@@ -1206,4 +1208,589 @@ test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth
   const unscheduled = await bg.syncFreshnessAlarm();
   assert.equal(unscheduled.scheduled, false);
   assert.equal(alarmCalls.cleared.includes('tdtu-freshness-check'), true);
+});
+
+// ─── Portal Auto-Login Security Invariant Tests ──────────────────────────────
+
+test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance, Device non-extractable key, anti-lockout fuse, wipe, helpers', async () => {
+  const { vault, settings } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  try {
+    // Pure helpers: maskStudentId & isExactPortalLoginUrl
+    assert.equal(vault.maskStudentId('52200123'), '522•••23');
+    assert.equal(vault.maskStudentId('1234'), '1••4');
+    assert.equal(vault.maskStudentId('abc'), 'a••c');
+    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/Login/Index'), true);
+    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/login'), true);
+    assert.equal(vault.isExactPortalLoginUrl('http://stdportal.tdtu.edu.vn/Login/Index'), false);
+    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn:8443/Login/Index'), false);
+    assert.equal(vault.isExactPortalLoginUrl('https://evil.stdportal.tdtu.edu.vn/Login/Index'), false);
+    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/Home/Index'), false);
+
+    // Exported settings ALWAYS strip autoPortalLogin to false and never include vault credentials
+    const exported = settings.buildExportableSettings({ autoPortalLogin: true, weeksToCollect: 4 });
+    assert.equal(exported.settings.autoPortalLogin, false);
+    assert.equal('portalVault' in exported.settings, false);
+
+    // 1) PIN mode: PBKDF2-SHA256 (310,000 iters) + AES-GCM-256, zero plaintext on disk
+    const secretId = '52200123';
+    const secretPw = 'S3cur3!TdtuPass#99';
+    const pinStatus = await vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '7391' });
+    assert.equal(pinStatus.configured, true);
+    assert.equal(pinStatus.mode, 'pin');
+    assert.equal(pinStatus.unlocked, true);
+    assert.equal(pinStatus.studentIdMask, '522•••23');
+    assert.equal(pinStatus.failed, false);
+    assert.equal('password' in pinStatus, false);
+    assert.equal('studentId' in pinStatus, false);
+
+    const rawStoredPin = JSON.stringify(localData[vault.VAULT_STORAGE_KEY]);
+    assert.equal(localData[vault.VAULT_STORAGE_KEY].kdf, 'PBKDF2-SHA256');
+    assert.equal(localData[vault.VAULT_STORAGE_KEY].iterations, 310000);
+    assert.equal(rawStoredPin.includes(secretId), false);
+    assert.equal(rawStoredPin.includes(secretPw), false);
+
+    // Decrypts while unlocked
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+
+    // Lock clears session key -> read returns locked
+    await vault.lockPortalVault();
+    assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'locked' });
+
+    // Wrong PIN throws WRONG_PIN
+    await assert.rejects(() => vault.unlockPortalVault('0000'), err => err.code === 'WRONG_PIN');
+
+    // Tampered ciphertext and tampered IV fail GCM authentication
+    const savedCt = localData[vault.VAULT_STORAGE_KEY].ct;
+    const savedIv = localData[vault.VAULT_STORAGE_KEY].iv;
+    const flipFirstChar = b64 => (b64[0] === 'A' ? 'B' : 'A') + b64.slice(1);
+    localData[vault.VAULT_STORAGE_KEY].ct = flipFirstChar(savedCt);
+    await assert.rejects(() => vault.unlockPortalVault('7391'), err => err.code === 'WRONG_PIN');
+    localData[vault.VAULT_STORAGE_KEY].ct = savedCt;
+    localData[vault.VAULT_STORAGE_KEY].iv = flipFirstChar(savedIv);
+    await assert.rejects(() => vault.unlockPortalVault('7391'), err => err.code === 'WRONG_PIN');
+    localData[vault.VAULT_STORAGE_KEY].iv = savedIv;
+
+    // Correct PIN unlocks and decrypts cleanly
+    assert.deepEqual(await vault.unlockPortalVault('7391'), { unlocked: true });
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+
+    // Anti-lockout fuse: markPortalLoginFailed(true) keeps ciphertext/IV untouched and blocks reads
+    const fuseStatus = await vault.markPortalLoginFailed(true);
+    assert.equal(fuseStatus.failed, true);
+    assert.equal(localData[vault.VAULT_STORAGE_KEY].ct, savedCt);
+    assert.equal(localData[vault.VAULT_STORAGE_KEY].iv, savedIv);
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'failed' });
+
+    // 2) Device mode: non-extractable CryptoKey, zero plaintext in storage.local, key_missing handled
+    const devStatus = await vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '' });
+    assert.equal(devStatus.configured, true);
+    assert.equal(devStatus.mode, 'device');
+    assert.equal(devStatus.unlocked, true);
+    assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
+    const storedKey = keyMap.get(vault.IDB_KEY_ID);
+    assert(storedKey, 'device key stored');
+    assert.equal(storedKey.extractable, false);
+    await assert.rejects(() => globalThis.crypto.subtle.exportKey('raw', storedKey));
+    const rawStoredDev = JSON.stringify(localData[vault.VAULT_STORAGE_KEY]);
+    assert.equal(rawStoredDev.includes(secretId), false);
+    assert.equal(rawStoredDev.includes(secretPw), false);
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+
+    // Missing device key -> key_missing gracefully
+    keyMap.delete(vault.IDB_KEY_ID);
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'key_missing' });
+
+    // 3) clearPortalCredentials wipes local, session, and key store
+    await vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '7391' });
+    const cleared = await vault.clearPortalCredentials();
+    assert.equal(cleared.configured, false);
+    assert.equal(cleared.mode, 'none');
+    assert.equal(vault.VAULT_STORAGE_KEY in localData, false);
+    assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
+    assert.equal(keyMap.has(vault.IDB_KEY_ID), false);
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'unconfigured' });
+  } finally {
+    vault.setVaultKeyStoreForTests(null);
+  }
+});
+
+test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/OTP bail-out, safe fill & error detection', async () => {
+  const { scrapers } = await modPromise;
+  const prevLoc = globalThis.location;
+  const prevDoc = globalThis.document;
+  const prevEvent = globalThis.Event;
+
+  const makeEl = (props = {}) => ({
+    disabled: false,
+    hidden: false,
+    value: '',
+    textContent: '',
+    attrs: {},
+    events: [],
+    style: {},
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    getClientRects() { return this.hidden ? [] : [{ width: 100, height: 24 }]; },
+    dispatchEvent(ev) { this.events.push(ev.type); },
+    ...props
+  });
+
+  const makeDom = ({ formAction = '/Login/Index', hasCaptcha = false, hasOtp = false, errorText = '' } = {}) => {
+    const eventsLog = { submitted: 0 };
+    const userInput = makeEl({ id: 'txtUser', type: 'text' });
+    const pwInput = makeEl({ id: 'txtPass', type: 'password', attrs: { type: 'password' } });
+    const submitBtn = makeEl({ id: 'btnLogIn', type: 'submit', click() { eventsLog.submitted++; } });
+    const form = {
+      action: formAction,
+      getAttribute(k) { return k === 'action' ? formAction : null; },
+      querySelectorAll(sel) {
+        if (sel === '#txtUser') return [userInput];
+        if (sel === '#btnLogIn') return [submitBtn];
+        if (sel === 'input') return [userInput, pwInput];
+        return [];
+      },
+      requestSubmit() { eventsLog.submitted++; }
+    };
+    pwInput.closest = sel => (sel === 'form' ? form : null);
+    const captchaNode = makeEl({ id: 'captchaBox', hidden: !hasCaptcha });
+    const otpNode = makeEl({ id: 'otpInput', attrs: { autocomplete: 'one-time-code' }, hidden: !hasOtp });
+    const errorNode = makeEl({ textContent: errorText, hidden: !errorText });
+    const doc = {
+      querySelectorAll(sel) {
+        if (sel.includes('iframe[src*="captcha"')) return [];
+        if (sel.includes('.g-recaptcha')) return [captchaNode, otpNode].filter(n => !n.hidden);
+        if (sel === 'input[type="password"]') return [pwInput];
+        if (sel.includes('.validation-summary-errors')) return errorText ? [errorNode] : [];
+        if (sel === '[role="alert"]') return [];
+        return [];
+      }
+    };
+    return { doc, userInput, pwInput, eventsLog };
+  };
+
+  try {
+    globalThis.Event = class { constructor(type) { this.type = type; } };
+
+    // 1) Non-TDTU origin rejected
+    globalThis.location = { protocol: 'https:', hostname: 'evil.example', href: 'https://evil.example/Login/Index' };
+    globalThis.document = makeDom().doc;
+    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
+
+    // 2) Cross-origin <form action="https://evil.example/steal"> rejected
+    globalThis.location = { protocol: 'https:', hostname: 'stdportal.tdtu.edu.vn', href: 'https://stdportal.tdtu.edu.vn/Login/Index' };
+    const evilForm = makeDom({ formAction: 'https://evil.example/steal' });
+    globalThis.document = evilForm.doc;
+    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
+    assert.equal(evilForm.userInput.value, '');
+    assert.equal(evilForm.pwInput.value, '');
+    assert.equal(evilForm.eventsLog.submitted, 0);
+
+    // 3) CAPTCHA / OTP bail-out leaves inputs untouched
+    for (const opts of [{ hasCaptcha: true }, { hasOtp: true }]) {
+      const ch = makeDom(opts);
+      globalThis.document = ch.doc;
+      assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'captcha_or_mfa' });
+      assert.equal(ch.userInput.value, '');
+      assert.equal(ch.pwInput.value, '');
+      assert.equal(ch.eventsLog.submitted, 0);
+    }
+
+    // 4) Valid TDTU login DOM fills and submits cleanly without leaking credentials in return value
+    const valid = makeDom({ formAction: '/Login/Index' });
+    globalThis.document = valid.doc;
+    const res = scrapers.fillAndSubmitPortalLogin('52200123', 'MySecretPw!');
+    assert.deepEqual(res, { status: 'submitted' });
+    assert.equal(JSON.stringify(res).includes('52200123'), false);
+    assert.equal(JSON.stringify(res).includes('MySecretPw!'), false);
+    assert.equal(valid.userInput.value, '52200123');
+    assert.equal(valid.pwInput.value, 'MySecretPw!');
+    assert.deepEqual(valid.userInput.events, ['input', 'change']);
+    assert.deepEqual(valid.pwInput.events, ['input', 'change']);
+    assert.equal(valid.eventsLog.submitted, 1);
+
+    // 5) detectPortalLoginError
+    globalThis.document = makeDom({ errorText: '' }).doc;
+    assert.equal(scrapers.detectPortalLoginError(), false);
+    globalThis.document = makeDom({ errorText: 'Sai tên đăng nhập hoặc mật khẩu' }).doc;
+    assert.equal(scrapers.detectPortalLoginError(), true);
+  } finally {
+    globalThis.location = prevLoc;
+    globalThis.document = prevDoc;
+    globalThis.Event = prevEvent;
+  }
+});
+
+test('auto-login collector: allFrames:false happy path, CAPTCHA focus without fuse trip, failed login single-attempt fuse', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  async function runScenario(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let fillCalls = [];
+    let focusedTabs = [];
+    let statuses = [];
+
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async (id, opts) => {
+        if (opts?.active) focusedTabs.push(id);
+        return portalTab;
+      },
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const ac = new AbortController();
+    mockChrome.scripting = {
+      executeScript: async ({ target, func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') return [{ result: !loggedIn }];
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls.push({ allFrames: target.allFrames, tabId: target.tabId });
+          if (mode === 'happy') {
+            loggedIn = true;
+            portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+            return [{ result: { status: 'submitted' } }];
+          }
+          if (mode === 'captcha') {
+            setTimeout(() => ac.abort(), 30);
+            return [{ result: { status: 'captcha_or_mfa' } }];
+          }
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'detectPortalLoginError') {
+          setTimeout(() => ac.abort(), 30);
+          return [{ result: mode === 'fail' }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, focusedTabs, statuses, status };
+  }
+
+  try {
+    // 1) Happy path: allFrames === false, single fill call, returns schedule tab, fuse stays false
+    const happy = await runScenario('happy');
+    assert.equal(happy.tab?.id, 20);
+    assert.equal(happy.fillCalls.length, 1);
+    assert.equal(happy.fillCalls[0].allFrames, false);
+    assert.equal(happy.status.failed, false);
+
+    // 2) CAPTCHA bail-out: focuses portal tab, single fill call, does NOT trip failed fuse
+    const captcha = await runScenario('captcha');
+    assert.equal(captcha.fillCalls.length, 1);
+    assert.equal(captcha.fillCalls[0].allFrames, false);
+    assert.equal(captcha.focusedTabs.includes(10), true);
+    assert.equal(captcha.status.failed, false);
+    assert(captcha.statuses.some(s => /Verification required/i.test(s.msg)));
+
+    // 3) Failed login: trips anti-lockout fuse after 1 attempt, focuses portal tab, NEVER retries
+    const failed = await runScenario('fail');
+    assert.equal(failed.fillCalls.length, 1);
+    assert.equal(failed.fillCalls[0].allFrames, false);
+    assert.equal(failed.focusedTabs.includes(10), true);
+    assert.equal(failed.status.failed, true);
+    assert(failed.statuses.some(s => s.type === 'error' && /Auto sign-in failed/i.test(s.msg)));
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
+});
+
+test('auto-login review fixes: IndexedDB onblocked rejects cleanly, 10s silent timeout tolerates slow POST, blown fuse shows paused status', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  // 1) IndexedDB onblocked rejects instead of hanging
+  const prevIndexedDB = globalThis.indexedDB;
+  vault.setVaultKeyStoreForTests(null);
+  globalThis.indexedDB = {
+    open() {
+      const req = {};
+      queueMicrotask(() => req.onblocked?.());
+      return req;
+    }
+  };
+  try {
+    await assert.rejects(
+      () => vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' }),
+      /Vault IndexedDB upgrade blocked/
+    );
+    // Device-mode read also settles cleanly instead of hanging when IndexedDB upgrade is blocked
+    localData[vault.VAULT_STORAGE_KEY] = {
+      v: 1, mode: 'device', iv: 'AAAAAAAAAAAAAAAA', ct: 'AAAAAAAAAAAAAAAAAAAAAA==', studentIdMask: '522•••23', updatedAt: Date.now(), failed: false
+    };
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'key_missing' });
+    assert.equal((await vault.getPortalVaultStatus()).unlocked, false);
+  } finally {
+    globalThis.indexedDB = prevIndexedDB;
+    delete localData[vault.VAULT_STORAGE_KEY];
+  }
+
+  // 2) Slow TDTU POST (>3s, <10s) does NOT false-trip fuse; silent timeout (>10s) DOES trip fuse; blown fuse surfaces paused notice
+  assert.equal(collector.AUTO_LOGIN_SILENT_TIMEOUT_MS, 10000);
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const realDateNow = Date.now;
+
+  async function runTimeoutOrPausedScenario(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    if (mode === 'paused') await vault.markPortalLoginFailed(true);
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let portalCreatedActive = null;
+    let fillCalls = 0;
+    let detectCalls = 0;
+    let focusedTabs = [];
+    let statuses = [];
+    let nowOffset = 0;
+    Date.now = () => realDateNow() + nowOffset;
+
+    const ac = new AbortController();
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url, active }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        portalCreatedActive = active;
+        if (mode === 'paused') setTimeout(() => ac.abort(), 20);
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async (id, opts) => {
+        if (opts?.active) focusedTabs.push(id);
+        return portalTab;
+      },
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const wakeLoop = () => setTimeout(() => {
+      for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete' });
+    }, 5);
+
+    mockChrome.scripting = {
+      executeScript: async ({ func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') return [{ result: !loggedIn }];
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls++;
+          wakeLoop();
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'detectPortalLoginError') {
+          detectCalls++;
+          if (mode === 'slow-success') {
+            if (detectCalls === 1) {
+              // 5s elapsed (>3s old threshold, <10s new threshold) — must NOT trip fuse
+              nowOffset += 5000;
+              wakeLoop();
+              return [{ result: false }];
+            }
+            // Backend finishes login at ~5.5s
+            loggedIn = true;
+            portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+            wakeLoop();
+            return [{ result: false }];
+          }
+          if (mode === 'silent-timeout') {
+            if (detectCalls === 1) {
+              // 6s elapsed -> still waiting silently, fuse NOT tripped yet
+              nowOffset += 6000;
+              wakeLoop();
+              return [{ result: false }];
+            }
+            // >10s elapsed -> silent timeout must trip fuse now
+            nowOffset += 5000;
+            setTimeout(() => ac.abort(), 20);
+            return [{ result: false }];
+          }
+          return [{ result: false }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    } finally {
+      Date.now = realDateNow;
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, detectCalls, portalCreatedActive, focusedTabs, statuses, status };
+  }
+
+  try {
+    // 2a) Slow TDTU login (5s POST) succeeds without tripping fuse
+    const slowOk = await runTimeoutOrPausedScenario('slow-success');
+    assert.equal(slowOk.tab?.id, 20);
+    assert.equal(slowOk.fillCalls, 1);
+    assert(slowOk.detectCalls >= 1);
+    assert.equal(slowOk.status.failed, false);
+    assert.equal(slowOk.statuses.some(s => s.type === 'error'), false);
+
+    // 2b) Silent no-navigation past 10s trips fuse and focuses portal tab
+    const silentFail = await runTimeoutOrPausedScenario('silent-timeout');
+    assert.equal(silentFail.fillCalls, 1);
+    assert.equal(silentFail.detectCalls, 2);
+    assert.equal(silentFail.focusedTabs.includes(10), true);
+    assert.equal(silentFail.status.failed, true);
+    assert(silentFail.statuses.some(s => s.type === 'error' && /Auto sign-in failed/i.test(s.msg)));
+
+    // 2c) Blown fuse opens portal in foreground with explicit autoLoginPaused notice and zero auto-fill attempts
+    const paused = await runTimeoutOrPausedScenario('paused');
+    assert.equal(paused.fillCalls, 0);
+    assert.equal(paused.portalCreatedActive, true);
+    assert.equal(paused.status.failed, true);
+    assert(paused.statuses.some(s => s.type === 'loading' && /Auto sign-in is paused/i.test(s.msg)));
+  } finally {
+    Date.now = realDateNow;
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
 });

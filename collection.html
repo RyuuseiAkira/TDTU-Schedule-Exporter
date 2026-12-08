@@ -157,6 +157,20 @@
   <form method="dialog"><button class="format-cancel" data-i18n="common.cancel">Cancel</button></form>
 </dialog>
 
+<dialog id="vaultUnlockDialog" class="format-dialog vault-unlock-dialog" aria-labelledby="vaultUnlockTitle" aria-describedby="vaultUnlockHint">
+  <div id="vaultUnlockTitle" class="vault-unlock-title" role="heading" aria-level="2" data-i18n="collection.vaultUnlockTitle">Unlock Student Portal login</div>
+  <p id="vaultUnlockHint" data-i18n="collection.vaultUnlockHint">Enter your vault PIN to auto sign-in for this browser session.</p>
+  <form id="vaultUnlockForm" class="vault-unlock-form" autocomplete="off">
+    <label class="vault-unlock-label" for="vaultUnlockPin" data-i18n="collection.vaultUnlockPinLabel">Vault PIN</label>
+    <input type="password" id="vaultUnlockPin" class="vault-unlock-input" autocomplete="off" maxlength="64">
+    <p id="vaultUnlockError" class="field-error" role="status" hidden></p>
+    <div class="vault-unlock-actions">
+      <button type="submit" id="vaultUnlockSubmit" class="btn btn-primary" data-i18n="collection.vaultUnlockBtn">Unlock &amp; sign in</button>
+      <button type="button" id="vaultUnlockManual" class="format-cancel" data-i18n="collection.vaultUnlockManualBtn">Sign in manually</button>
+    </div>
+  </form>
+</dialog>
+
 <script type="module" src="collection.js"></script>
 </body>
 </html>

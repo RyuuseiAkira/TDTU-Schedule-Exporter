@@ -213,6 +213,16 @@ button.week-day[aria-pressed=true]{background:#224a53;border-color:#ef9cc8;box-s
 .badge.exam-countdown.is-urgent{background:#3c1f30;border-color:#9b4a76;color:#ffd0e6}
 .format-badge.png{color:#c9f7ef;background:#1d4e5a}
 
+/* Vault PIN unlock modal */
+.vault-unlock-title{font-size:17px;font-weight:700;line-height:1.4;letter-spacing:-.2px;margin:0 0 8px;color:#e8fffd}
+.vault-unlock-dialog .vault-unlock-form{display:flex;flex-direction:column;gap:8px;margin:0}
+.vault-unlock-label{font-size:12px;font-weight:600;color:#c7ece7}
+.vault-unlock-input{width:100%;min-height:40px;padding:8px 12px;border:1px solid #356d76;border-radius:9px;background:#0a2026;color:#ecfcf9;font-size:13px;line-height:1.4}
+.vault-unlock-input:focus-visible{border-color:#7fe9e0}
+.vault-unlock-dialog .field-error{margin:2px 0 0;font-size:12px;line-height:1.45}
+.vault-unlock-actions{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.vault-unlock-actions .btn{min-height:40px;font-size:13px}
+
 /* Interactive visual timetable grid */
 .timetable-grid-wrap{width:100%;max-width:100%;overflow-x:auto;border:1px solid #244a53;border-radius:12px;background:#102a31;scrollbar-width:thin}
 .timetable-grid{display:grid;grid-template-columns:62px repeat(7,minmax(184px,1fr));grid-template-rows:46px repeat(var(--period-count,12),60px);min-width:1350px;position:relative}

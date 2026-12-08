@@ -55,7 +55,7 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
     'background.js', 'popup.js', 'collection.js', 'options.js',
     'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/collector.mjs',
     'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
-    'lib/analytics.mjs', 'lib/timetable-png.mjs'
+    'lib/analytics.mjs', 'lib/timetable-png.mjs', 'lib/portal-vault.mjs'
   ];
   for (const file of jsFiles) {
     const src = read(file);
