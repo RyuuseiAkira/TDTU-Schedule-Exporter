@@ -114,6 +114,12 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
                 ]
               };
             }
+            if (msg?.type === 'calendar:create') {
+              window.lastCreateCalendarMsg = msg;
+              return {
+                calendar: { id: 'created-tdtu@group.calendar.google.com', summary: msg.summary || 'TDTU Schedule' }
+              };
+            }
             if (msg?.type === 'sync:purgePreview') {
               window.lastPurgePreview = msg;
               return { total: 4, classes: 3, exams: 1 };
@@ -702,24 +708,35 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await open('en');
     checks++;
 
-    // ─── 2. Options page checks (Schema v5, notes, presets, room helper, freshness, skipped restore, sync history, purge, backup/restore) ──
+    // ─── 2. Options page checks (6-section IA, prefs, search, cached import, skipped restore, create calendar, resume vault, backup/restore) ──
     await page.evaluate(() => {
       const current = JSON.parse(localStorage.getItem('settings') || '{}');
-      current.skippedSessions = ['2099-12-09|501042|1|3'];
+      current.skippedSessions = ['2099-12-09|501042|1|3', '2099-12-10|502044|4|6'];
       localStorage.setItem('settings', JSON.stringify(current));
       localStorage.setItem('syncHistory', JSON.stringify([
         { id: 'h-1', ts: Date.now() - 300000, kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 4, updated: 1, unchanged: 2, deleted: 0 }, state: 'done', error: '' },
         { id: 'h-2', ts: Date.now() - 3600000, kind: 'all', action: 'purge', calendarId: 'primary', counts: { created: 0, updated: 0, unchanged: 0, deleted: 2 }, state: 'done', error: '' }
       ]));
     });
+    await page.setViewportSize({ width: 1100, height: 850 });
     await page.goto('http://localhost/options.html');
     await page.waitForFunction(() => !!document.querySelector('#redirect').value);
+    assert.deepEqual(
+      await page.locator('.settings-nav a').evaluateAll(els => els.map(el => el.getAttribute('href'))),
+      ['#appearance', '#colors', '#portal', '#classes', '#calendar', '#backup-section']
+    );
     assert.equal(await page.locator('.settings-nav [aria-current=location]').getAttribute('href'), '#appearance');
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#backup-section');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#appearance');
 
-    // Title format + reminders + per-subject reminder & note + 20-week stepper + room helper + freshness save cleanly to Schema v5
+    // Title format + reminders + view/PNG prefs + per-subject reminder & note + 20-week stepper + room helper + freshness save cleanly to Schema v5
     await page.locator('#titleFormat').selectOption('code-vi');
     await page.locator('#classReminder').selectOption('15');
     await page.locator('#examReminder').selectOption('60');
+    await page.locator('#defaultViewMode').selectOption('grid');
+    await page.locator('#pngTheme').selectOption('light');
     await page.locator('#subjects select.subject-reminder').first().selectOption('30');
     await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
     await page.locator('#automaticTimetable').check();
@@ -733,6 +750,8 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(savedV5.titleFormat, 'code-vi');
     assert.equal(savedV5.classReminder, '15');
     assert.equal(savedV5.examReminder, '60');
+    assert.equal(savedV5.defaultViewMode, 'grid');
+    assert.equal(savedV5.pngTheme, 'light');
     assert.equal(savedV5.weeksToCollect, 16);
     assert.equal(savedV5.showRoomHelper, false);
     assert.equal(savedV5.freshnessDays, 3);
@@ -764,9 +783,17 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(afterPreset.subjects[firstCodeKey].note, 'Dr. Minh · Lab seat 12');
     checks++;
 
-    // Skipped sessions restore block
+    // Skipped sessions expandable block: per-item restore & restore all
     await page.locator('#skippedSessionsBlock').waitFor({ state: 'visible' });
-    assert.match(await page.locator('#skippedSessionsCount').innerText(), /1/);
+    assert.match(await page.locator('#skippedSessionsCount').innerText(), /2/);
+    assert.equal(await page.locator('#skippedSessionsList li').count(), 2);
+    assert.match(await page.locator('#skippedSessionsList li').first().innerText(), /2099-12-09 · 501042 · P1–3/);
+    await page.locator('#skippedSessionsList li button').first().click();
+    await page.waitForFunction(() => document.querySelectorAll('#skippedSessionsList li').length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions),
+      ['2099-12-10|502044|4|6']
+    );
     await page.locator('#restoreAllSkippedBtn').click();
     await page.waitForFunction(() => document.querySelector('#skippedSessionsBlock').hidden === true);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions), []);
@@ -809,6 +836,35 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(afterUnique.subjects.UNIQUE99.color, 'peacock');
     checks++;
 
+    // Task 8: Import subjects from cached schedule + live subject search (>4 subjects)
+    assert.equal(await page.locator('#subjectSearchInput').isVisible(), false);
+    await page.evaluate(() => {
+      localStorage.setItem('cachedSchedule', JSON.stringify({
+        updatedAt: Date.now(),
+        classes: [
+          { name: 'Software Engineering', code: '503001', room: 'C201', dayOfWeek: 2, periodStart: 1, periodEnd: 3, exactDate: '2099-12-10' }
+        ],
+        exams: [
+          { key: '136|final|503002||1', name: 'Computer Networks', code: '503002', room: 'F102', start: '2099-12-20T08:00:00', end: '2099-12-20T09:30:00' }
+        ]
+      }));
+    });
+    await page.locator('#importCachedSubjectsBtn').click();
+    await page.waitForFunction(() => /Imported 2 subject/.test(document.querySelector('#saved')?.textContent || ''));
+    const afterCachedImport = JSON.parse(await page.evaluate(() => localStorage.getItem('settings')));
+    assert.equal(afterCachedImport.subjects['503001']?.name, 'Software Engineering');
+    assert.ok(afterCachedImport.subjects['503001']?.color);
+    assert.equal(afterCachedImport.subjects['503002']?.name, 'Computer Networks');
+    await page.locator('#subjectSearchInput').waitFor({ state: 'visible' });
+    await page.locator('#subjectSearchInput').fill('503001');
+    assert.equal(await page.locator('#subjects .row:visible').count(), 1);
+    assert.equal(Object.keys(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects).length, 5);
+    await page.locator('#subjectSearchInput').fill('');
+    assert.equal(await page.locator('#subjects .row:visible').count(), 5);
+    await page.locator('#importCachedSubjectsBtn').click();
+    await page.waitForFunction(() => /No new subjects/.test(document.querySelector('#saved')?.textContent || ''));
+    checks++;
+
     // Client ID + opt-in Browse calendars picker for main & exam calendars (calendar:list)
     await page.locator('#clientId').fill('invalid');
     assert.equal(await page.locator('#clientId').getAttribute('aria-invalid'), 'true');
@@ -824,6 +880,11 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#examCalendarPickerRow').waitFor({ state: 'visible' });
     await page.locator('#examCalendarPicker').selectOption('tdtu-exams@group.calendar.google.com');
     assert.equal(await page.locator('#examCalendarId').inputValue(), 'tdtu-exams@group.calendar.google.com');
+    await page.locator('#createCalendarBtn').click();
+    await page.waitForFunction(() => document.querySelector('#calendarId')?.value === 'created-tdtu@group.calendar.google.com');
+    assert.equal(await page.evaluate(() => window.lastCreateCalendarMsg?.type), 'calendar:create');
+    assert.match(await page.locator('#saved').innerText(), /Created “TDTU Schedule” calendar/);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'created-tdtu@group.calendar.google.com');
     checks++;
 
     // Two-step Manage synced events (Scan -> Remove synced events)
@@ -848,6 +909,8 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     fs.writeFileSync(importPath, JSON.stringify(exportedJson));
     await page.locator('#importSettingsFile').setInputFiles(importPath);
     await page.waitForFunction(() => document.querySelector('#weeksToCollect').value === '12');
+    assert.match(await page.locator('#saved').innerText(), /Imported \d+ subject\(s\) and \d+ filter rule\(s\)/);
+    assert.match(await page.locator('#backup-section .hint').innerText(), /Portal login/);
     assert.equal(await page.locator('#clientId').inputValue(), '12345-demo.apps.googleusercontent.com');
     checks++;
 
@@ -925,6 +988,21 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert(storedDevVaultStr.includes('"mode":"device"'));
     assert.equal(storedDevVaultStr.includes('52200123'), false);
     assert.equal(storedDevVaultStr.includes('MyTdtuSecret#99'), false);
+    // Task 8: When portalVault.failed === true, #resumePortalLoginBtn appears; clicking resets failed = false without clearing vault
+    assert.equal(await page.locator('#resumePortalLoginBtn').isVisible(), false);
+    await page.evaluate(() => {
+      const vault = JSON.parse(localStorage.getItem('portalVault'));
+      vault.failed = true;
+      return chrome.storage.local.set({ portalVault: vault });
+    });
+    await page.locator('#resumePortalLoginBtn').waitFor({ state: 'visible' });
+    await page.locator('#resumePortalLoginBtn').click();
+    await page.waitForFunction(() => document.querySelector('#resumePortalLoginBtn').hidden === true);
+    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    const resumedVault = JSON.parse(await page.evaluate(() => localStorage.getItem('portalVault')));
+    assert.equal(resumedVault.failed, false);
+    assert.ok(resumedVault.ct);
+    assert.match(await page.locator('#saved').innerText(), /Auto sign-in resumed/);
     // Reveal #clientId & #portalPassword, then Restore defaults wipes vault, resets autoPortalLogin, and masks secrets
     await page.locator('#toggleClientId').click();
     assert.equal(await page.locator('#clientId').getAttribute('type'), 'text');

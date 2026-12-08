@@ -13,8 +13,10 @@
   <nav class="settings-nav" aria-label="Settings sections" data-i18n-aria-label="settings.navLabel">
     <a href="#appearance"><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></a>
     <a href="#colors"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></a>
+    <a href="#portal"><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.navPortal">Collection &amp; Portal</span></a>
     <a href="#classes"><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.navFilters">Filters</span></a>
     <a href="#calendar"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="settings.navCalendar">Google Calendar</span></a>
+    <a href="#backup-section"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.navBackup">Backup &amp; reset</span></a>
   </nav>
 
   <section id="appearance">
@@ -52,6 +54,23 @@
         </select>
       </div>
     </div>
+    <div class="reminder-grid">
+      <div>
+        <label for="defaultViewMode"><span data-i18n="settings.defaultViewLabel">Default collection view</span></label>
+        <select id="defaultViewMode">
+          <option value="agenda" data-i18n="collection.viewAgenda">Agenda</option>
+          <option value="grid" data-i18n="collection.viewGrid">Grid</option>
+        </select>
+      </div>
+      <div>
+        <label for="pngTheme"><span data-i18n="settings.pngThemeLabel">PNG export theme</span></label>
+        <select id="pngTheme">
+          <option value="dark" data-i18n="dialog.pngThemeDark">Dark</option>
+          <option value="light" data-i18n="dialog.pngThemeLight">Light</option>
+        </select>
+      </div>
+    </div>
+    <label class="filter-toggle appearance-toggle" for="showRoomHelper"><span><strong data-i18n="settings.showRoomHelper">Show TDTU building &amp; floor hints</strong><small data-i18n="settings.showRoomHelperHint">Add building and floor info (e.g. Bldg F · Fl 3) to room tags and calendar descriptions.</small></span><input type="checkbox" id="showRoomHelper" role="switch"></label>
     <label class="motion-option"><input type="checkbox" id="animateMascot"><span data-i18n="settings.animationsLabel">Animations</span></label>
     <p class="hint" data-i18n="settings.animationsHint">Automatically disabled when your system requests reduced motion.</p>
   </section>
@@ -59,9 +78,14 @@
   <section id="colors">
     <h2><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></h2>
     <p class="hint"><span data-i18n="settings.colorsHint">Choose a color for each subject in Google Calendar. Find subject codes on your TDTU timetable.</span></p>
+    <div id="subjectSearchWrap" class="subject-search-wrap" hidden>
+      <span data-icon="search" aria-hidden="true"></span>
+      <input type="search" id="subjectSearchInput" class="subject-search-input" placeholder="Filter subjects by code or name…" data-i18n-placeholder="settings.subjectSearchPlaceholder" aria-label="Filter subjects" data-i18n-aria-label="settings.subjectSearchAria" spellcheck="false" autocomplete="off">
+    </div>
     <div id="subjects"></div><p id="duplicateCodes" class="field-error" role="status" hidden></p>
     <div class="actions">
       <button type="button" class="btn" id="addRow"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="settings.addSubject">Add subject</span></button>
+      <button type="button" class="btn" id="importCachedSubjectsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.importCachedBtn">Import from schedule</span></button>
       <button type="button" class="btn" id="autoAssignColorsBtn"><span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="settings.autoColorBtn">Auto-assign colors</span></button>
       <div class="preset-controls">
         <select id="palettePreset" aria-label="Palette preset" data-i18n-aria-label="settings.palettePresetLabel">
@@ -75,11 +99,10 @@
     <div class="default-color"><h3><span data-i18n="settings.defaultColor">Default color</span></h3><p class="hint"><span data-i18n="settings.defaultColorHint">Used for subjects without an assigned color.</span></p><div class="palette" id="defaultPalette"></div></div>
   </section>
 
-  <section id="classes">
-    <div class="section-heading"><h2><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.filtersTitle">Schedule filters</span></h2><span id="filterCount" class="settings-count"></span></div>
-    <p class="hint"><span data-i18n="settings.filtersHint">Choose which classes appear in the popup, downloads, and Google Calendar.</span></p>
-    <label class="filter-toggle" for="ignoreAbsent"><span><strong><span data-i18n="settings.hideAbsent">Hide cancelled classes</span></strong><small><span data-i18n="settings.hideAbsentHint">Skip sessions marked “GV báo vắng” (lecturer absent).</span></small></span><input type="checkbox" id="ignoreAbsent" role="switch"></label>
-    <label class="filter-toggle"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+  <section id="portal">
+    <h2><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.portalSectionTitle">Collection &amp; Student Portal</span></h2>
+    <p class="hint"><span data-i18n="settings.portalSectionHint">Configure automatic multi-week collection, optional encrypted portal sign-in, and cache alerts.</span></p>
+    <label class="filter-toggle" for="automaticTimetable"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
     <div class="filter-setting" id="weeksSetting">
       <div class="filter-setting-copy">
         <label for="weeksToCollect" data-i18n="settings.weeksLabel">Weeks to collect</label>
@@ -119,13 +142,12 @@
         <p id="portalLoginError" class="field-error" role="status" hidden></p>
         <div class="portal-login-actions">
           <button type="submit" class="btn" id="savePortalLoginBtn" data-i18n="settings.portalSaveBtn">Save login</button>
+          <button type="button" class="btn" id="resumePortalLoginBtn" hidden data-i18n="settings.portalResumeBtn">Resume auto sign-in</button>
           <button type="button" class="btn" id="lockPortalVaultBtn" hidden data-i18n="settings.portalLockBtn">Lock now</button>
           <button type="button" class="btn btn-danger" id="clearPortalLoginBtn" hidden data-i18n="settings.portalClearBtn">Delete saved login</button>
         </div>
       </form>
     </div>
-    <label class="filter-toggle"><span><strong data-i18n="settings.upcomingOnly">Only include today and later</strong><small data-i18n="settings.upcomingOnlyHint">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
-    <label class="filter-toggle" for="showRoomHelper"><span><strong data-i18n="settings.showRoomHelper">Show TDTU building &amp; floor hints</strong><small data-i18n="settings.showRoomHelperHint">Add building and floor info (e.g. Bldg F · Fl 3) to room tags and calendar descriptions.</small></span><input type="checkbox" id="showRoomHelper" role="switch"></label>
     <div class="filter-setting" id="freshnessSetting">
       <div class="filter-setting-copy">
         <label for="freshnessDays" data-i18n="settings.freshnessLabel">Schedule freshness alert</label>
@@ -137,13 +159,31 @@
         <option value="7">After 7 days</option>
       </select>
     </div>
-    <div id="skippedSessionsBlock" class="skipped-sessions-block" hidden>
-      <div class="skipped-sessions-copy">
-        <strong data-i18n="settings.skippedTitle">Skipped sessions</strong>
-        <small id="skippedSessionsCount"></small>
+  </section>
+
+  <section id="classes">
+    <div class="section-heading"><h2><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.filtersTitle">Schedule filters</span></h2><span id="filterCount" class="settings-count"></span></div>
+    <p class="hint"><span data-i18n="settings.filtersHint">Choose which classes appear in the popup, downloads, and Google Calendar.</span></p>
+    <label class="filter-toggle" for="ignoreAbsent"><span><strong><span data-i18n="settings.hideAbsent">Hide cancelled classes</span></strong><small><span data-i18n="settings.hideAbsentHint">Skip sessions marked “GV báo vắng” (lecturer absent).</span></small></span><input type="checkbox" id="ignoreAbsent" role="switch"></label>
+    <label class="filter-toggle" for="upcomingOnly"><span><strong data-i18n="settings.upcomingOnly">Only include today and later</strong><small data-i18n="settings.upcomingOnlyHint">Applies to classes and exams using the date in Vietnam.</small></span><input type="checkbox" id="upcomingOnly" role="switch"></label>
+    <details id="skippedSessionsBlock" class="skipped-sessions-block" open hidden>
+      <summary class="skipped-sessions-summary">
+        <span class="skipped-sessions-copy">
+          <strong data-i18n="settings.skippedTitle">Skipped sessions</strong>
+          <small id="skippedSessionsCount"></small>
+        </span>
+        <span class="skipped-sessions-summary-meta">
+          <span id="skippedSessionsBadge" class="settings-count">0</span>
+          <span class="skipped-chevron" data-icon="chevronRight" aria-hidden="true"></span>
+        </span>
+      </summary>
+      <div class="skipped-sessions-body">
+        <ul id="skippedSessionsList" class="skipped-sessions-list"></ul>
+        <div class="skipped-sessions-actions">
+          <button type="button" class="btn" id="restoreAllSkippedBtn" data-i18n="settings.restoreAllSkippedBtn">Restore all skipped sessions</button>
+        </div>
       </div>
-      <button type="button" class="btn" id="restoreAllSkippedBtn" data-i18n="settings.restoreAllSkippedBtn">Restore all skipped sessions</button>
-    </div>
+    </details>
     <div id="excluded" class="filter-rules">
       <h3><span data-i18n="settings.hideTitle">Subjects to hide</span></h3>
       <p class="hint"><span data-i18n="settings.hideHint">Match an exact subject code or a word in the subject name.</span></p>
@@ -182,6 +222,7 @@
     <div class="copy-row">
       <input type="text" class="full" id="calendarId" placeholder="primary" spellcheck="false">
       <button type="button" class="btn" id="browseCalendars" data-i18n="settings.browseCalendars">Browse calendars</button>
+      <button type="button" class="btn" id="createCalendarBtn" data-i18n="settings.createCalendarBtn">Create TDTU calendar</button>
     </div>
     <div id="calendarPickerRow" class="calendar-picker-row" hidden>
       <select id="calendarPicker" aria-label="Choose a calendar…" data-i18n-aria-label="settings.pickCalendar"></select>
@@ -246,17 +287,16 @@
 
   <section id="backup-section">
     <h2><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.backupTitle">Backup &amp; restore</span></h2>
-    <p class="hint" data-i18n="settings.backupHint">Export or import subject colors, filters, and schedule preferences (excludes Client ID).</p>
+    <p class="hint" data-i18n="settings.backupHint">Export or import subject colors, filters, and schedule preferences (excludes Client ID and Portal login).</p>
     <div class="backup-actions">
       <button type="button" class="btn" id="exportSettingsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.exportBtn">Export settings (.json)</span></button>
       <button type="button" class="btn" id="importSettingsBtn"><span data-icon="upload" aria-hidden="true"></span><span data-i18n="settings.importBtn">Import settings (.json)</span></button>
       <input type="file" id="importSettingsFile" accept="application/json,.json" hidden>
     </div>
-  </section>
-
-  <section id="reset-section">
-    <h2><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetTitle">Reset settings</span></h2>
-    <button type="button" class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetBtn">Restore defaults</span></button>
+    <div id="reset-section" class="reset-footer">
+      <h3><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetTitle">Reset settings</span></h3>
+      <button type="button" class="btn" id="reset"><span data-icon="reset" aria-hidden="true"></span><span data-i18n="settings.resetBtn">Restore defaults</span></button>
+    </div>
   </section>
 </div>
 <footer class="settings-ambience"><span>Miku Helper</span><a href="https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter" target="_blank" rel="noopener noreferrer">GitHub →</a></footer>

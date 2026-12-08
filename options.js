@@ -62,11 +62,11 @@ const portalPassReveal = bindSecretReveal({
 });
 
 const filtersCtrl = createFiltersSectionController({
-  scheduleSave: save,
   flushSave,
   cancelPendingSave,
   showNotice: showSettingsNotice,
-  onBlacklistChanged: () => subjectsCtrl.syncHiddenStates()
+  onBlacklistChanged: () => subjectsCtrl.syncHiddenStates(),
+  getSubjectName: code => subjectsCtrl.getSubjectName(code)
 });
 
 const subjectsCtrl = createSubjectsSectionController({
@@ -78,6 +78,7 @@ const subjectsCtrl = createSubjectsSectionController({
 });
 
 const portalCtrl = createPortalSectionController({
+  scheduleSave: save,
   flushSave,
   cancelPendingSave,
   hasPendingSave,
@@ -106,6 +107,7 @@ function render({ skipVaultStatus = false } = {}) {
   renderReminderOptions();
   subjectsCtrl.render();
   filtersCtrl.render();
+  portalCtrl.render();
   calendarCtrl.render();
   if (!skipVaultStatus) portalCtrl.renderStatus();
   clientIdReveal.syncLabels();
@@ -125,10 +127,11 @@ function collectCurrentSettings() {
     titleFormat: $('titleFormat').value,
     classReminder: $('classReminder').value,
     examReminder: $('examReminder').value,
-    defaultViewMode: SETTINGS.defaultViewMode,
-    pngTheme: SETTINGS.pngTheme,
+    defaultViewMode: $('defaultViewMode').value === 'grid' ? 'grid' : 'agenda',
+    pngTheme: $('pngTheme').value === 'light' ? 'light' : 'dark',
+    showRoomHelper: $('showRoomHelper').checked,
     ...filtersCtrl.getValues(),
-    autoPortalLogin: portalCtrl.getAutoPortalLogin(),
+    ...portalCtrl.getValues(),
     ...calendarCtrl.getValues()
   };
 }
@@ -172,6 +175,9 @@ function loadIntoUI(s, { skipVaultStatus = false } = {}) {
   $('titleFormat').value = s.titleFormat || 'vi';
   $('classReminder').value = s.classReminder || 'default';
   $('examReminder').value = s.examReminder || 'default';
+  $('defaultViewMode').value = s.defaultViewMode === 'grid' ? 'grid' : 'agenda';
+  $('pngTheme').value = s.pngTheme === 'light' ? 'light' : 'dark';
+  $('showRoomHelper').checked = s.showRoomHelper !== false;
   subjectsCtrl.load(s);
   filtersCtrl.load(s);
   portalCtrl.load(s);
@@ -191,7 +197,7 @@ $('animateMascot').addEventListener('change', () => {
   flushSave();
 });
 
-for (const id of ['titleFormat', 'classReminder', 'examReminder']) {
+for (const id of ['titleFormat', 'classReminder', 'examReminder', 'defaultViewMode', 'pngTheme', 'showRoomHelper']) {
   $(id).addEventListener('change', () => { flushSave(); });
 }
 
@@ -215,7 +221,11 @@ $('importSettingsFile').addEventListener('change', async event => {
     cancelPendingSave();
     loadIntoUI(imported);
     const ok = await flushSave({ silent: true });
-    if (ok) showSettingsNotice(tr('settings.imported'));
+    if (ok) {
+      const subjects = Object.keys(imported.subjects || {}).length;
+      const rules = Array.isArray(imported.blacklist) ? imported.blacklist.length : 0;
+      showSettingsNotice(tr('settings.importedSummary', { subjects, rules }));
+    }
   } catch {
     showSettingsNotice(tr('settings.importInvalid'), true);
   }
@@ -263,6 +273,9 @@ window.addEventListener('pagehide', () => {
     const boundary = Math.min(150, window.innerHeight * 0.22);
     let current = 0;
     sections.forEach((section, i) => { if (section.getBoundingClientRect().top <= boundary) current = i; });
+    if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
+      current = sections.length - 1;
+    }
     activate(current);
   }
   let frame = 0;
