@@ -234,6 +234,8 @@ $('importSettingsFile').addEventListener('change', async event => {
 $('reset').addEventListener('click', async () => {
   if (!confirm(tr('settings.resetConfirm'))) return;
   cancelPendingSave();
+  await saveChain;
+  cancelPendingSave();
   const defaults = JSON.parse(JSON.stringify(DEFAULTS));
   lastSavedSnapshot = snapshotSettings(defaults);
   portalCtrl.resetFields();

@@ -356,7 +356,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run E2E + locale + detector checks**
 
-Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; & 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json popup.html`
+Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; impeccable detect --json popup.html`
 Expected: PASS, 0 new detector findings, 0px overflow at 320px.
 
 - [ ] **Step 5: Commit**
@@ -408,7 +408,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run E2E + locale + detector checks**
 
-Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; & 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json collection.html`
+Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; impeccable detect --json collection.html`
 Expected: PASS, `[]` detector output, 0px overflow at 320px & 1100px.
 
 - [ ] **Step 5: Commit**
@@ -455,7 +455,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run E2E + locale + detector checks**
 
-Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; & 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json options.html`
+Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; impeccable detect --json options.html`
 Expected: PASS, `[]` detector findings.
 
 - [ ] **Step 5: Commit**
@@ -506,7 +506,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run full E2E + locale + detector checks**
 
-Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; & 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json options.html`
+Run: `node --test tests/ui-locale.test.cjs; $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/design-browser.cjs; impeccable detect --json options.html`
 Expected: PASS, `[]` detector findings, 0px overflow at 320px & 1100px.
 
 - [ ] **Step 5: Commit**
@@ -545,8 +545,8 @@ git commit -m "feat(options): redesign 6-section Settings IA and add cached-subj
 node build.js
 node --test tests/core-regression.test.cjs tests/ui-locale.test.cjs
 $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; node tests/schedule-parser-browser.cjs
-$env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; $env:UI_ARTIFACT_DIR = "C:\Users\akira\.gemini\antigravity\brain\52eb0d9e-4335-471b-b3f0-2f282a67dcc4\scratch\v6-audit"; node tests/design-browser.cjs
-& 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json popup.html collection.html options.html
+$env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"; $env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v6-audit"; node tests/design-browser.cjs
+impeccable detect --json popup.html collection.html options.html
 ```
 Expected:
 - `dist/chrome` & `dist/firefox` build & verify clean (0 CSP/import/asset errors).

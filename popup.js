@@ -470,7 +470,12 @@ ext.storage.onChanged.addListener((ch, area) => {
 async function clearTransientActionBadge(alert) {
   if (!ext.action?.setBadgeText) return;
   if (typeof ext.action.getBadgeText === 'function') {
-    const current = await ext.action.getBadgeText({}).catch(() => '');
+    let current = '';
+    try {
+      current = await Promise.resolve(ext.action.getBadgeText({})).catch(() => '');
+    } catch {
+      current = '';
+    }
     if (current === '✓' || (current === '!' && alert?.kind !== 'exam-tomorrow')) ext.action.setBadgeText({ text: '' });
     return;
   }

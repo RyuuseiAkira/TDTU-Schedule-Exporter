@@ -286,9 +286,9 @@ node tests/schedule-parser-browser.cjs
 
 # 4. Full Playwright E2E, responsive layout (320px-1100px EN/VI) & UI workflow audit
 $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-$env:UI_ARTIFACT_DIR = "C:\Users\akira\.gemini\antigravity\brain\52eb0d9e-4335-471b-b3f0-2f282a67dcc4\scratch\v6-audit"
+$env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v6-audit"
 node tests/design-browser.cjs
 
 # 5. Impeccable static UI/a11y/antipattern detector
-& 'C:\Users\akira\.gemini\config\skills\impeccable\scripts\impeccable.cmd' detect --json popup.html collection.html options.html
+impeccable detect --json popup.html collection.html options.html
 ```
