@@ -1,7 +1,7 @@
 // Optional private fixtures: node tests/schedule-parser-browser.cjs general.html weekly.html
 // Set TDTU_MIDTERM_FIXTURE and TDTU_FINAL_FIXTURE to check saved exam pages.
 // Uploaded timetable files are read locally and must not be committed.
-const { chromium } = require('playwright');
+const { launchBrowser } = require('./helpers/browser-harness.cjs');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 
@@ -19,10 +19,7 @@ const general = process.argv[2]
     useExamTermControl
   } = await import('../lib/scrapers.mjs');
 
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || '/usr/lib/chromium/chromium',
-    headless: true
-  });
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
     const fixtures = [general, ...(process.argv[3] ? [fs.readFileSync(process.argv[3], 'utf8')] : [])];

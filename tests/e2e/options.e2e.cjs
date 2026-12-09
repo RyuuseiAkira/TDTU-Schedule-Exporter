@@ -1,0 +1,439 @@
+// tests/e2e/options.e2e.cjs — Isolated Settings/Options E2E suite (IA, autosave, subjects, filters, Portal Vault, backup, templates, OAuth wizard, auto-recheck, purge, sync history).
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ROOT, launchBrowser, createExtensionPage } = require('../helpers/browser-harness.cjs');
+
+async function run({ browser: sharedBrowser, artifactDir } = {}) {
+  const ownBrowser = !sharedBrowser;
+  const browser = sharedBrowser || await launchBrowser();
+  const { context, page, errors, noOverflow, artifactDir: outDir } = await createExtensionPage(browser, {
+    viewport: { width: 1100, height: 850 },
+    artifactDir
+  });
+  let checks = 0;
+
+  try {
+    // Seed initial Settings & Sync History on http://localhost origin before testing options.html
+    await page.goto('http://localhost/options.html');
+    await page.evaluate(() => {
+      localStorage.setItem('settings', JSON.stringify({
+        schemaVersion: 5,
+        language: 'en',
+        automaticTimetable: false,
+        upcomingOnly: false,
+        showRoomHelper: true,
+        freshnessDays: 7,
+        skippedSessions: ['2099-12-09|501042|1|3', '2099-12-10|502044|4|6']
+      }));
+      localStorage.setItem('syncHistory', JSON.stringify([
+        { id: 'h-1', ts: Date.now() - 300000, kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 4, updated: 1, unchanged: 2, deleted: 0 }, state: 'done', error: '' },
+        { id: 'h-2', ts: Date.now() - 3600000, kind: 'all', action: 'purge', calendarId: 'primary', counts: { created: 0, updated: 0, unchanged: 0, deleted: 2 }, state: 'done', error: '' }
+      ]));
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!document.querySelector('#redirect').value);
+
+    // 1. 6-section IA scrollspy + Schema v6 preferences save cleanly
+    assert.deepEqual(
+      await page.locator('.settings-nav a').evaluateAll(els => els.map(el => el.getAttribute('href'))),
+      ['#appearance', '#colors', '#portal', '#classes', '#calendar', '#backup-section']
+    );
+    assert.equal(await page.locator('.settings-nav [aria-current=location]').getAttribute('href'), '#appearance');
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#backup-section');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#appearance');
+
+    await page.locator('#titleFormat').selectOption('code-vi');
+    await page.locator('#classReminder').selectOption('15');
+    await page.locator('#examReminder').selectOption('60');
+    await page.locator('#defaultViewMode').selectOption('grid');
+    await page.locator('#pngTheme').selectOption('light');
+    await page.locator('#subjects select.subject-reminder').first().selectOption('30');
+    await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
+    await page.locator('#automaticTimetable').check();
+    await page.locator('#weeksToCollect').fill('16');
+    await page.locator('#weeksToCollect').dispatchEvent('input');
+    await page.locator('#showRoomHelper').uncheck();
+    await page.locator('#freshnessDays').selectOption('3');
+    await page.waitForTimeout(450);
+    const savedV5 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
+    assert.equal(savedV5.schemaVersion, 6);
+    assert.equal(savedV5.titleFormat, 'code-vi');
+    assert.equal(savedV5.classReminder, '15');
+    assert.equal(savedV5.examReminder, '60');
+    assert.equal(savedV5.defaultViewMode, 'grid');
+    assert.equal(savedV5.pngTheme, 'light');
+    assert.equal(savedV5.weeksToCollect, 16);
+    assert.equal(savedV5.showRoomHelper, false);
+    assert.equal(savedV5.freshnessDays, 3);
+    const firstCodeKey = Object.keys(savedV5.subjects)[0];
+    assert.equal(savedV5.subjects[firstCodeKey].reminder, '30');
+    assert.equal(savedV5.subjects[firstCodeKey].note, 'Dr. Minh · Lab seat 12');
+    await page.locator('#showRoomHelper').check();
+    await page.locator('#freshnessDays').selectOption('7');
+    checks++;
+
+    // 2. Autosave must not drop focus while typing in #subjects
+    const firstNameInput = page.locator('#subjects input.name').first();
+    await firstNameInput.focus();
+    await firstNameInput.fill('');
+    await firstNameInput.type('Updated Note');
+    await page.waitForTimeout(500);
+    assert.equal(await firstNameInput.evaluate(el => el === document.activeElement), true, 'autosave must preserve active input focus');
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeKey].name, 'Updated Note');
+    checks++;
+
+    // 3. Auto-assign colors & Palette preset preserve subject notes & reminders
+    await page.locator('#autoAssignColorsBtn').click();
+    await page.locator('#palettePreset').selectOption('calm');
+    await page.locator('#applyPresetBtn').click();
+    await page.waitForTimeout(450);
+    const afterPreset = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
+    assert.equal(afterPreset.subjects[firstCodeKey].color, 'sage');
+    assert.equal(afterPreset.subjects[firstCodeKey].reminder, '30');
+    assert.equal(afterPreset.subjects[firstCodeKey].note, 'Dr. Minh · Lab seat 12');
+    checks++;
+
+    // 4. Skipped sessions expandable block: per-item restore & restore all
+    await page.locator('#skippedSessionsBlock').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#skippedSessionsCount').innerText(), /2/);
+    assert.equal(await page.locator('#skippedSessionsList li').count(), 2);
+    assert.match(await page.locator('#skippedSessionsList li').first().innerText(), /2099-12-09 · 501042 · P1–3/);
+    await page.locator('#skippedSessionsList li button').first().click();
+    await page.waitForFunction(() => document.querySelectorAll('#skippedSessionsList li').length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions),
+      ['2099-12-10|502044|4|6']
+    );
+    await page.locator('#restoreAllSkippedBtn').click();
+    await page.waitForFunction(() => document.querySelector('#skippedSessionsBlock').hidden === true);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions), []);
+    checks++;
+
+    // 5. Sync History panel rendering & Clear History
+    await page.locator('#syncHistoryPanel summary').click();
+    assert.equal(await page.locator('#syncHistoryPanel').evaluate(el => el.open), true);
+    assert.equal(await page.locator('#historyCountBadge').innerText(), '2');
+    assert.equal(await page.locator('#syncHistoryList .history-item').count(), 2);
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await noOverflow();
+      await page.screenshot({ path: path.join(outDir, `options-v5-en-${width}.png`), fullPage: true });
+    }
+    await page.locator('#clearHistoryBtn').click();
+    await page.waitForFunction(() => document.querySelector('#historyCountBadge').textContent === '0');
+    assert.equal(await page.locator('#syncHistoryList .history-item').count(), 0);
+    checks++;
+
+    // 6. Case-insensitive duplicate code warning & no silent overwrite of earlier row
+    const inputs = page.locator('#subjects input.code');
+    const firstCodeVal = await inputs.first().inputValue();
+    const firstColorBeforeDup = JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color;
+    await inputs.nth(1).fill(firstCodeVal.toLowerCase());
+    assert(await page.locator('#duplicateCodes').isVisible());
+    assert.equal(await inputs.first().evaluate(el => el.style.borderColor), '');
+    await page.waitForTimeout(500);
+    assert.equal(
+      JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color,
+      firstColorBeforeDup,
+      'duplicate subject code must not overwrite earlier row color'
+    );
+    await inputs.nth(1).fill('UNIQUE99');
+    assert(!(await page.locator('#duplicateCodes').isVisible()));
+    await page.waitForTimeout(500);
+    const afterUnique = JSON.parse(await page.evaluate(() => localStorage.getItem('settings')));
+    assert.equal(afterUnique.subjects[firstCodeVal].color, firstColorBeforeDup);
+    assert.equal(afterUnique.subjects.UNIQUE99.color, 'peacock');
+    checks++;
+
+    // 7. Import subjects from cached schedule + live subject search (>4 subjects)
+    assert.equal(await page.locator('#subjectSearchInput').isVisible(), false);
+    await page.evaluate(() => {
+      localStorage.setItem('cachedSchedule', JSON.stringify({
+        updatedAt: Date.now(),
+        classes: [
+          { name: 'Software Engineering', code: '503001', room: 'C201', dayOfWeek: 2, periodStart: 1, periodEnd: 3, exactDate: '2099-12-10' }
+        ],
+        exams: [
+          { key: '136|final|503002||1', name: 'Computer Networks', code: '503002', room: 'F102', start: '2099-12-20T08:00:00', end: '2099-12-20T09:30:00' }
+        ]
+      }));
+    });
+    await page.locator('#importCachedSubjectsBtn').click();
+    await page.waitForFunction(() => /Imported 2 subject/.test(document.querySelector('#saved')?.textContent || ''));
+    const afterCachedImport = JSON.parse(await page.evaluate(() => localStorage.getItem('settings')));
+    assert.equal(afterCachedImport.subjects['503001']?.name, 'Software Engineering');
+    assert.ok(afterCachedImport.subjects['503001']?.color);
+    assert.equal(afterCachedImport.subjects['503002']?.name, 'Computer Networks');
+    await page.locator('#subjectSearchInput').waitFor({ state: 'visible' });
+    await page.locator('#subjectSearchInput').fill('503001');
+    assert.equal(await page.locator('#subjects .row:visible').count(), 1);
+    assert.equal(Object.keys(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects).length, 5);
+    await page.locator('#subjectSearchInput').fill('');
+    assert.equal(await page.locator('#subjects .row:visible').count(), 5);
+    await page.locator('#importCachedSubjectsBtn').click();
+    await page.waitForFunction(() => /No new subjects/.test(document.querySelector('#saved')?.textContent || ''));
+    checks++;
+
+    // 8. Client ID + opt-in Browse calendars picker for main & exam calendars + create dedicated calendar
+    await page.locator('#clientId').fill('invalid');
+    assert.equal(await page.locator('#clientId').getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.locator('#clientIdHint').isVisible(), true);
+    assert.equal(await page.locator('#clientIdHint').evaluate(el => el.style.display), '');
+    await page.locator('#clientId').fill('12345-demo.apps.googleusercontent.com');
+    assert.equal(await page.locator('#clientIdHint').isVisible(), false);
+    await page.locator('#browseCalendars').click();
+    await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });
+    await page.locator('#calendarPicker').selectOption('tdtu-cal@group.calendar.google.com');
+    assert.equal(await page.locator('#calendarId').inputValue(), 'tdtu-cal@group.calendar.google.com');
+    await page.locator('#browseExamCalendars').click();
+    await page.locator('#examCalendarPickerRow').waitFor({ state: 'visible' });
+    await page.locator('#examCalendarPicker').selectOption('tdtu-exams@group.calendar.google.com');
+    assert.equal(await page.locator('#examCalendarId').inputValue(), 'tdtu-exams@group.calendar.google.com');
+    await page.locator('#createCalendarBtn').click();
+    await page.waitForFunction(() => document.querySelector('#calendarId')?.value === 'created-tdtu@group.calendar.google.com');
+    assert.equal(await page.evaluate(() => window.lastCreateCalendarMsg?.type), 'calendar:create');
+    assert.match(await page.locator('#saved').innerText(), /Created “TDTU Schedule” calendar/);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'created-tdtu@group.calendar.google.com');
+    checks++;
+
+    // 9. Two-step Manage synced events (Scan -> Remove synced events)
+    page.once('dialog', d => d.accept());
+    await page.locator('#scanPurgeBtn').click();
+    await page.locator('#executePurgeBtn').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#executePurgeBtn').innerText(), /Remove 4 synced events/);
+    await page.locator('#executePurgeBtn').click();
+    await page.locator('#purgeStatus').filter({ hasText: 'Removed 4 synced event(s)' }).waitFor();
+    assert.equal(await page.locator('#executePurgeBtn').isVisible(), false);
+    checks++;
+
+    // 10. Settings JSON Export (v6, excludes clientId) & Import
+    const exportWait = page.waitForEvent('download', { timeout: 10000 });
+    await page.locator('#exportSettingsBtn').click();
+    const exportDl = await exportWait;
+    const exportedJson = JSON.parse(fs.readFileSync(await exportDl.path(), 'utf8'));
+    assert.equal(exportedJson.version, 6);
+    assert.equal('clientId' in exportedJson.settings, false);
+    exportedJson.settings.weeksToCollect = 12;
+    const importPath = path.join(outDir, 'test-import-v5.json');
+    fs.writeFileSync(importPath, JSON.stringify(exportedJson));
+    await page.locator('#importSettingsFile').setInputFiles(importPath);
+    await page.waitForFunction(() => document.querySelector('#weeksToCollect').value === '12');
+    assert.match(await page.locator('#saved').innerText(), /Imported \d+ subject\(s\) and \d+ filter rule\(s\)/);
+    assert.match(await page.locator('#backup-section .hint').innerText(), /Portal login/);
+    assert.equal(await page.locator('#clientId').inputValue(), '12345-demo.apps.googleusercontent.com');
+    checks++;
+
+    // 11-14. EN + VI responsive screenshots (320px, 1100px)
+    for (const language of ['en', 'vi']) {
+      await page.locator('#language').selectOption(language);
+      for (const width of [320, 1100]) {
+        await page.setViewportSize({ width, height: 850 });
+        await noOverflow();
+        await page.screenshot({ path: path.join(outDir, `settings-${language}-${width}.png`), fullPage: true });
+        checks++;
+      }
+    }
+
+    // 15. CSP & Accessibility sanity + #togglePortalPassword EN/VI label toggle
+    await page.locator('#language').selectOption('en');
+    await page.setViewportSize({ width: 1100, height: 850 });
+    assert.equal(fs.readFileSync(path.join(ROOT, 'options.html'), 'utf8').includes(' style="'), false);
+    assert.equal(await page.locator('#portalVaultStatus').getAttribute('aria-live'), 'polite');
+    assert.equal(await page.locator('#copyRedirect').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#reset').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#addRow').getAttribute('type'), 'button');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Show password');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Hide password');
+    await page.locator('#language').selectOption('vi');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Ẩn mật khẩu');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Hiện mật khẩu');
+    await page.locator('#language').selectOption('en');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Show password');
+    checks++;
+
+    // 16. Portal Vault (Real Web Crypto PIN/Device modes, lock, delete, resume, reveal, restore defaults)
+    await page.locator('#portalStudentId').fill('52200123');
+    await page.locator('#portalPassword').fill('MyTdtuSecret#99');
+    await page.locator('#portalPin').fill('4829');
+    await page.locator('#savePortalLoginBtn').click();
+    await page.waitForFunction(() => /PIN unlocked/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
+    assert.equal(await page.locator('#portalPassword').inputValue(), '');
+    assert.equal(await page.locator('#portalPin').inputValue(), '');
+    assert.equal(await page.locator('#autoPortalLogin').isChecked(), true);
+    const storedPinVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
+    assert(storedPinVaultStr.includes('"mode":"pin"'));
+    assert.equal(storedPinVaultStr.includes('52200123'), false);
+    assert.equal(storedPinVaultStr.includes('MyTdtuSecret#99'), false);
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await noOverflow();
+      await page.screenshot({ path: path.join(outDir, `options-portal-vault-${width}.png`), fullPage: true });
+    }
+    await page.locator('#lockPortalVaultBtn').click();
+    await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    page.once('dialog', d => d.accept());
+    await page.locator('#clearPortalLoginBtn').click();
+    await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    await page.locator('#calendarId').fill('tdtu-race@group.calendar.google.com');
+    await page.locator('#portalStudentId').fill('52200123');
+    await page.locator('#portalPassword').fill('MyTdtuSecret#99');
+    await page.locator('#portalPin').fill('');
+    await page.locator('#savePortalLoginBtn').click();
+    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
+    await page.waitForTimeout(450);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'tdtu-race@group.calendar.google.com');
+    assert.match(await page.locator('#saved').innerText(), /Student Portal login saved securely/);
+    const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
+    assert(storedDevVaultStr.includes('"mode":"device"'));
+    assert.equal(storedDevVaultStr.includes('52200123'), false);
+    assert.equal(storedDevVaultStr.includes('MyTdtuSecret#99'), false);
+    assert.equal(await page.locator('#resumePortalLoginBtn').isVisible(), false);
+    await page.evaluate(() => {
+      const vault = JSON.parse(localStorage.getItem('portalVault'));
+      vault.failed = true;
+      return chrome.storage.local.set({ portalVault: vault });
+    });
+    await page.locator('#resumePortalLoginBtn').waitFor({ state: 'visible' });
+    await page.locator('#resumePortalLoginBtn').click();
+    await page.waitForFunction(() => document.querySelector('#resumePortalLoginBtn').hidden === true);
+    await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    const resumedVault = JSON.parse(await page.evaluate(() => localStorage.getItem('portalVault')));
+    assert.equal(resumedVault.failed, false);
+    assert.ok(resumedVault.ct);
+    assert.match(await page.locator('#saved').innerText(), /Auto sign-in resumed/);
+    await page.locator('#toggleClientId').click();
+    assert.equal(await page.locator('#clientId').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'true');
+    await page.locator('#togglePortalPassword').click();
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'text');
+    page.once('dialog', d => d.accept());
+    await page.locator('#reset').click();
+    await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
+    assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    assert.equal(await page.locator('#autoPortalLogin').isChecked(), false);
+    assert.equal(await page.locator('#clientId').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');
+    assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'false');
+    checks++;
+
+    // 17. Custom Event Title & Description Template Editor + token chips + live preview
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.reload();
+    await page.locator('#titleFormat').selectOption('custom');
+    await page.locator('#titleTemplate').waitFor({ state: 'visible', timeout: 2500 });
+    await page.locator('#titleTemplate').fill('{code} · {name} ({room})');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.includes('501042 · Phương pháp lập trình (F307)'));
+    assert.match(await page.locator('#templatePreviewExamTitle').innerText(), /Thi: 501042 · Phương pháp lập trình/);
+    await page.locator('#titleTemplate').fill('{code}');
+    await page.locator('#titleTokenBar button[data-token="{name}"]').click();
+    assert.equal(await page.locator('#titleTemplate').inputValue(), '{code} {name}');
+    await page.locator('#titleTemplate').fill('{code} · {name} ({room})');
+    await page.locator('#titleTokenBar button[data-token="{group}"]').click();
+    assert.equal(await page.locator('#titleTemplate').inputValue(), '{code} · {name} ({room}) {group}');
+    await page.locator('#descriptionTemplate').fill('{roomHelper} · {periods}');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewDesc')?.textContent?.includes('Bldg F · Fl 3 · P1–P3'));
+    await page.waitForTimeout(450);
+    const savedT3 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
+    assert.equal(savedT3.titleFormat, 'custom');
+    assert.match(savedT3.titleTemplate, /\{group\}/);
+    assert.equal(savedT3.descriptionTemplate, '{roomHelper} · {periods}');
+    await page.locator('#titleTemplate').fill('');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.trim() === 'Phương pháp lập trình');
+    await page.locator('#titleFormat').selectOption('vi');
+    await page.locator('#descriptionTemplate').fill('');
+    checks++;
+
+    // 18. Guided Google OAuth Wizard & Live Connection Test
+    await page.locator('#clientId').fill('12345-wizard.apps.googleusercontent.com');
+    await page.waitForFunction(() => document.querySelector('#wizardStep3')?.classList.contains('is-done'));
+    await page.evaluate(() => { const w = document.querySelector('#oauthWizard'); if (w) w.open = true; });
+    await page.locator('#testCalendarConnBtn').click();
+    await page.locator('#calendarConnStatus').filter({ hasText: /Connected to “TDTU Schedule” \(Asia\/Ho_Chi_Minh\)/ }).waitFor();
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true);
+    checks++;
+
+    // 19. Auto-Recheck Controls in Options
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.reload();
+    await page.locator('#autoRecheckHours').selectOption('12');
+    await page.locator('#recheckNowBtn').click();
+    await page.locator('#autoRecheckStatus').filter({ hasText: /1 room change/ }).waitFor();
+    const savedRecheck = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
+    assert.equal(savedRecheck.autoRecheckHours, 12);
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    checks++;
+
+    // 20. Omitted autoRecheckNotify, recheck:now busy toast, & wizard Step 4 picker/create reset
+    await page.setViewportSize({ width: 1100, height: 850 });
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      delete s.autoRecheckNotify;
+      s.clientId = '12345-wizard.apps.googleusercontent.com';
+      s.calendarId = 'primary';
+      localStorage.setItem('settings', JSON.stringify(s));
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!document.querySelector('#redirect').value);
+    assert.equal(await page.locator('#autoRecheckNotify').isChecked(), false, 'omitted autoRecheckNotify must render unchecked');
+
+    await page.evaluate(() => { window.mockRecheckResponse = { status: 'skipped', reason: 'busy' }; });
+    await page.locator('#recheckNowBtn').click();
+    await page.locator('#saved').filter({ hasText: /already running/i }).waitFor();
+    await page.evaluate(() => { window.mockRecheckResponse = null; });
+
+    await page.evaluate(() => { const w = document.querySelector('#oauthWizard'); if (w) w.open = true; });
+    await page.locator('#testCalendarConnBtn').click();
+    await page.waitForFunction(() => document.querySelector('#wizardStep4')?.classList.contains('is-done'));
+    await page.evaluate(async () => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: s.uiTheme === 'light' ? 'dark' : 'light' } });
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true, 'unrelated external settings update must preserve connectionVerified');
+
+    await page.locator('#browseCalendars').click();
+    await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });
+    await page.locator('#calendarPicker').selectOption('tdtu-cal@group.calendar.google.com');
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), false, '#calendarPicker selection must reset #wizardStep4.is-done');
+    assert.equal(await page.locator('#calendarConnStatus').isVisible(), false);
+
+    await page.locator('#testCalendarConnBtn').click();
+    await page.waitForFunction(() => document.querySelector('#wizardStep4')?.classList.contains('is-done'));
+    await page.locator('#createCalendarBtn').click();
+    await page.waitForFunction(() => document.querySelector('#calendarId')?.value === 'created-tdtu@group.calendar.google.com');
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), false, '#createCalendarBtn must reset #wizardStep4.is-done');
+    assert.equal(await page.locator('#calendarConnStatus').isVisible(), false);
+    checks++;
+
+    assert.deepEqual(errors, []);
+    return { checks, errors, artifactDir: outDir };
+  } finally {
+    await context.close();
+    if (ownBrowser) await browser.close();
+  }
+}
+
+if (require.main === module) {
+  run()
+    .then(({ checks, artifactDir }) => {
+      console.log(`PASS: options E2E (${checks} checks, 0 page errors, 0 overflow). Artifacts: ${artifactDir}`);
+    })
+    .catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = { run };
