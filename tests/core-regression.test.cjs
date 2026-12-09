@@ -3859,3 +3859,596 @@ test('v7 Final Fix I4 & I5: silent mode isolates existing login tab, tracks spaw
     mockChrome.storage.local.set = prevSet;
   }
 });
+
+test('v8 Task 1: syncFreshnessAlarm & syncAutoRecheckAlarm skip recreate when period matches and recreate on period change', async () => {
+  const { bg } = await modPromise;
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const prevGet = mockChrome.storage.local.get;
+  const prevAlarms = mockChrome.alarms;
+
+  const existingAlarms = new Map();
+  const created = [];
+  const cleared = [];
+  let settingsObj = { freshnessDays: 7, autoRecheckHours: 6 };
+
+  try {
+    mockChrome.storage.local.get = async () => ({ settings: settingsObj });
+    mockChrome.alarms = {
+      get: async name => existingAlarms.get(name),
+      create: async (name, info) => {
+        created.push({ name, info });
+        existingAlarms.set(name, { name, periodInMinutes: info.periodInMinutes });
+      },
+      clear: async name => {
+        cleared.push(name);
+        existingAlarms.delete(name);
+        return true;
+      },
+      onAlarm: prevAlarms.onAlarm
+    };
+
+    // First call creates both alarms
+    await bg.syncFreshnessAlarm();
+    await bgRecheck.syncAutoRecheckAlarm();
+    assert.equal(created.length, 2);
+
+    // Repeating with identical periodInMinutes must NOT recreate either alarm
+    created.length = 0;
+    await bg.syncFreshnessAlarm();
+    await bgRecheck.syncAutoRecheckAlarm();
+    assert.equal(created.length, 0, 'Alarms with identical periodInMinutes must not be recreated');
+
+    // Changing freshness alarm period triggers recreate
+    existingAlarms.set('tdtu-freshness-check', { name: 'tdtu-freshness-check', periodInMinutes: 120 });
+    await bg.syncFreshnessAlarm();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].name, 'tdtu-freshness-check');
+    assert.equal(created[0].info.periodInMinutes, 360);
+
+    // Changing autoRecheckHours from 6 -> 12 triggers recreate with 720
+    created.length = 0;
+    settingsObj = { freshnessDays: 7, autoRecheckHours: 12 };
+    await bgRecheck.syncAutoRecheckAlarm();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].name, bgRecheck.AUTO_RECHECK_ALARM_NAME);
+    assert.equal(created[0].info.periodInMinutes, 720);
+  } finally {
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.alarms = prevAlarms;
+  }
+});
+
+test('v8 Task 1: sync:start, sync:preview, sync:purge, and sync:purgePreview reject when isRecheckInFlight() is true; options.html can cancel purge', async () => {
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const { shared } = await modPromise;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevFetch = globalThis.fetch;
+
+  assert.equal(typeof bgRecheck.isRecheckInFlight, 'function');
+  assert.equal(bgRecheck.isRecheckInFlight(), false);
+
+  let releaseRecheck = null;
+  const recheckGate = new Promise(resolve => { releaseRecheck = resolve; });
+  const store = {
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      calendarId: 'primary',
+      autoPortalLogin: false,
+      autoRecheckHours: 6,
+      weeksToCollect: 1,
+      language: 'en'
+    }
+  };
+  shared.applyRawSettings(store.settings);
+
+  try {
+    mockChrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      return Object.fromEntries(list.map(k => [k, store[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(store, obj); };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => {
+        await recheckGate;
+        return null;
+      },
+      get: async () => null,
+      update: async () => null,
+      remove: async () => {}
+    };
+    mockChrome.scripting = { executeScript: async () => [{ result: null }] };
+
+    const recheckPromise = bgRecheck.runSilentRecheck({ force: true, isBusy: () => false });
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(bgRecheck.isRecheckInFlight(), true);
+
+    const sendMsg = (msg, page) => new Promise(resolve => {
+      messageListener(msg, { id: 'ext1', url: `chrome-extension://ext1/${page}` }, resolve);
+    });
+
+    const startRes = await sendMsg({ type: 'sync:start', kind: 'classes', weeks: [] }, 'collection.html');
+    assert.deepEqual(startRes, { started: false, reason: 'busy' });
+
+    const previewRes = await sendMsg({ type: 'sync:preview', kind: 'classes', weeks: [] }, 'collection.html');
+    assert.match(previewRes.error, /already running|đang chạy/i);
+
+    const purgeRes = await sendMsg({ type: 'sync:purge', scope: 'upcoming', kind: 'all' }, 'options.html');
+    assert.match(purgeRes.error, /already running|đang chạy/i);
+
+    const purgePreviewRes = await sendMsg({ type: 'sync:purgePreview', scope: 'upcoming', kind: 'all' }, 'options.html');
+    assert.match(purgePreviewRes.error, /already running|đang chạy/i);
+
+    releaseRecheck();
+    await recheckPromise;
+    assert.equal(bgRecheck.isRecheckInFlight(), false);
+
+    // options.html can cancel an in-flight sync:purge via sync:cancel
+    mockChrome.storage.session.get = async () => ({
+      cachedAuth: {
+        token: 'tok-purge',
+        expiresAt: Date.now() + 600_000,
+        clientId: '12345-test.apps.googleusercontent.com',
+        scopes: ['https://www.googleapis.com/auth/calendar.events']
+      }
+    });
+    globalThis.fetch = (_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal?.addEventListener('abort', () => {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      }, { once: true });
+    });
+
+    const purgeJobPromise = sendMsg({ type: 'sync:purge', scope: 'all', kind: 'all' }, 'options.html');
+    await new Promise(r => setTimeout(r, 15));
+    const cancelRes = await sendMsg({ type: 'sync:cancel' }, 'options.html');
+    assert.equal(cancelRes.cancelled, true);
+    const purgedAfterCancel = await purgeJobPromise;
+    assert(purgedAfterCancel.error, 'Cancelled purge should finish with error/abort');
+  } finally {
+    if (releaseRecheck) releaseRecheck();
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.session.get = prevSessionGet;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('v8 Task 1: runSilentRecheck clears stale changes alert on 0 changes and bindNotificationClickHandler clears ! badge with onClearAlert=null', async () => {
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const { scrapers, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevWindows = mockChrome.windows;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevNotif = mockChrome.notifications;
+
+  const mondayIso = (await import('../lib/dates.mjs')).mondayOfIso(shared.vietnamDate());
+  const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+  const localStore = {
+    settings: { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: false, weeksToCollect: 1 },
+    cachedSchedule: {
+      updatedAt: Date.now() - 3600_000,
+      classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      exams: []
+    },
+    scheduleAlert: { kind: 'changes', total: 2, summary: '2 room changes', ts: Date.now() - 60_000 }
+  };
+  const focusedWindows = [];
+  let notifClickListener = null;
+
+  try {
+    mockChrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      return Object.fromEntries(list.map(k => [k, localStore[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(localStore, obj); };
+    mockChrome.storage.local.remove = async keys => { for (const k of [keys].flat()) delete localStore[k]; };
+    const schedTab = { id: 95, windowId: 7, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async q => (q?.url?.includes('collection.html') ? [{ id: 96, windowId: 42 }] : []),
+      create: async () => schedTab,
+      get: async () => schedTab,
+      update: async () => ({ id: 96, windowId: 42 }),
+      remove: async () => {}
+    };
+    mockChrome.windows = {
+      update: async (id, opts) => { focusedWindows.push({ id, opts }); }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{
+            result: {
+              from: mondayIso,
+              last: sundayIso,
+              classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+            }
+          }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    // 1) Clean run (0 changes) clears prior scheduleAlert (kind: 'changes') and '!' badge
+    currentBadgeText = '!';
+    const res = await bgRecheck.runSilentRecheck({ force: true, isBusy: () => false });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.changesCount, 0);
+    assert.equal(localStore.scheduleAlert, undefined);
+    assert.equal(currentBadgeText, '');
+
+    // 2) bindNotificationClickHandler(null) clears '!' badge, removes alert, and focuses window
+    localStore.scheduleAlert = { kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() };
+    currentBadgeText = '!';
+    mockChrome.notifications = {
+      clear: async () => true,
+      onClicked: { addListener(fn) { notifClickListener = fn; } }
+    };
+    const bound = bgRecheck.bindNotificationClickHandler(null);
+    assert.equal(bound, true);
+    assert.equal(typeof notifClickListener, 'function');
+    await notifClickListener(bgRecheck.AUTO_RECHECK_NOTIF_ID);
+    assert.equal(localStore.scheduleAlert, undefined);
+    assert.equal(currentBadgeText, '');
+    assert.deepEqual(focusedWindows, [{ id: 42, opts: { focused: true } }]);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.windows = prevWindows;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.notifications = prevNotif;
+  }
+});
+
+test('v8 Task 1: collectAllExamTabs resolves cleanly on AJAX/UpdatePanel update even if pendingTerm remains set', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let examTerm = '136';
+    let pollsAfterSwitch = 0;
+    const examTab = { id: 97, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => examTab,
+      get: async () => examTab,
+      update: async () => examTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeExamSchedule) {
+          if (examTerm === '137') pollsAfterSwitch++;
+          const ajaxUpdated = pollsAfterSwitch >= 2;
+          return [{
+            result: {
+              termId: examTerm,
+              termName: ajaxUpdated ? 'HK2/2026-2027' : 'HK1/2026-2027',
+              pendingTerm: examTerm === '137' ? '137' : '',
+              kind: 'midterm',
+              availableTabs: ['0'],
+              exams: ajaxUpdated
+                ? [{ name: 'Operating Systems', engName: 'OS', code: '503044', room: 'C202', group: 'Nhóm 2', start: '2027-03-15T08:00:00', duration: 60 }]
+                : [{ name: 'Algorithms', engName: 'Algo', code: '502044', room: 'A707', group: 'Nhóm 1', start: '2026-11-10T08:00:00', duration: 60 }]
+            }
+          }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          return [{ result: { terms: [{ value: '136', label: 'HK1', selected: false }, { value: '137', label: 'HK2', selected: true }], weeks: [] } }];
+        }
+        if (func === scrapers.useExamTermControl) {
+          examTerm = args[0];
+          return [{ result: 'changed' }];
+        }
+        if (func === scrapers.useExamTabControl) return [{ result: 'active' }];
+        return [{ result: null }];
+      }
+    };
+
+    const ac = new AbortController();
+    const guard = setTimeout(() => ac.abort(), 3000);
+    try {
+      const exams = await collector.collectAllExamTabs({
+        termId: '137',
+        onProgress: () => {},
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+      assert.equal(exams.length, 1);
+      assert.equal(exams[0].termId, '137');
+      assert.equal(exams[0].exams[0].code, '503044');
+    } finally {
+      clearTimeout(guard);
+    }
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});
+
+test('v8 Task 1: renderTemplate truncates Unicode code points cleanly and testCalendarConnection rejects missing/empty accessRole', async () => {
+  const templates = await import('../lib/templates.mjs');
+  const { bg, config } = await modPromise;
+
+  // Safe Unicode code-point truncation (no broken UTF-16 surrogate half)
+  assert.equal(templates.renderTemplate('{name}', { name: 'A😀B' }, { maxLen: 2 }), 'A😀');
+  assert.equal(templates.renderTemplate('{name}\n{room}', { name: 'A😀', room: 'B' }, { maxLen: 2, multiline: true }), 'A😀');
+
+  // testCalendarConnection rejects missing or empty accessRole
+  const prevFetch = globalThis.fetch;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevSessionSet = mockChrome.storage.session.set;
+  try {
+    mockChrome.storage.local.get = async () => ({
+      settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary' }
+    });
+    mockChrome.storage.session.get = async () => ({
+      cachedAuth: {
+        token: 'tok-conn',
+        expiresAt: Date.now() + 600_000,
+        clientId: '12345-test.apps.googleusercontent.com',
+        scopes: [config.SCOPE]
+      }
+    });
+    mockChrome.storage.session.set = async () => {};
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ summary: 'Calendar Without Role', timeZone: 'Asia/Ho_Chi_Minh' })
+    });
+    await assert.rejects(() => bg.testCalendarConnection('primary'), /read-only|write/i);
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ summary: 'Calendar Empty Role', timeZone: 'Asia/Ho_Chi_Minh', accessRole: '' })
+    });
+    await assert.rejects(() => bg.testCalendarConnection('primary'), /read-only|write/i);
+  } finally {
+    globalThis.fetch = prevFetch;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.storage.session.set = prevSessionSet;
+  }
+});
+
+test('v8 Task 1: runSyncJob awaits terminal storage.local.set for syncStatus and syncJob before resolving', async () => {
+  const { bg } = await modPromise;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevFetch = globalThis.fetch;
+
+  const store = {
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      calendarId: 'primary',
+      upcomingOnly: false,
+      language: 'en'
+    }
+  };
+  let terminalStatusSettled = false;
+  let terminalJobSettled = false;
+
+  try {
+    mockChrome.storage.local.get = async key => ({ [key]: store[key] });
+    mockChrome.storage.local.set = async obj => {
+      if (obj.syncStatus?.state === 'done' || obj.syncJob?.state === 'done') {
+        await new Promise(r => setTimeout(r, 60));
+        if (obj.syncStatus?.state === 'done') terminalStatusSettled = true;
+        if (obj.syncJob?.state === 'done') terminalJobSettled = true;
+      }
+      Object.assign(store, obj);
+    };
+    mockChrome.storage.session.get = async () => ({
+      cachedAuth: {
+        token: 'tok-await',
+        expiresAt: Date.now() + 600_000,
+        clientId: '12345-test.apps.googleusercontent.com',
+        scopes: ['https://www.googleapis.com/auth/calendar.events']
+      }
+    });
+    globalThis.fetch = async (_url, opts) => {
+      if (opts.method === 'GET') {
+        return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+      }
+      return { ok: true, status: 200, headers: new Map(), json: async () => ({ id: 'gcal_await_1' }) };
+    };
+
+    const res = await bg.runSyncJob('await-terminal-1', {
+      kind: 'classWeek',
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      events: [{
+        key: '501042|PPLT|Nhóm 1|2026-11-09T06:50:00|2026-11-09T09:20:00',
+        subjectKey: '501042|PPLT|Nhóm 1',
+        body: {
+          summary: 'PPLT', location: 'F307', colorId: '1',
+          start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' }
+        }
+      }]
+    });
+    assert.equal(res.created, 1);
+    assert.equal(terminalStatusSettled, true, 'runSyncJob must await terminal syncStatus storage.local.set');
+    assert.equal(terminalJobSettled, true, 'runSyncJob must await terminal syncJob storage.local.set');
+  } finally {
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.session.get = prevSessionGet;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('v8 Task 1: collector retries null probe inspectTab during deadline and bounds isPortalRootUrl post-login stall', async () => {
+  const { collector, scrapers, vault, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevSessionSet = mockChrome.storage.session.set;
+  const prevSessionRemove = mockChrome.storage.session.remove;
+
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+
+  try {
+    mockChrome.storage.local = {
+      get: async key => ({ [key]: localData[key] }),
+      set: async obj => Object.assign(localData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+    };
+    mockChrome.storage.session = {
+      get: async key => ({ [key]: sessionData[key] }),
+      set: async obj => Object.assign(sessionData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+    };
+    vault.setVaultKeyStoreForTests({
+      get: async id => keyMap.get(id) ?? null,
+      set: async (id, val) => { keyMap.set(id, val); },
+      del: async id => { keyMap.delete(id); }
+    });
+
+    // 1) Probe tab returns inspectTab === null on first poll, then valid schedule on second poll
+    let probeInspects = 0;
+    const probeTab = { id: 201, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    let removedProbe = false;
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => probeTab,
+      get: async () => probeTab,
+      update: async () => probeTab,
+      remove: async () => { removedProbe = true; }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          probeInspects++;
+          return [{ result: probeInspects >= 2 ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+    shared.applyRawSettings({ autoPortalLogin: false });
+    const landed = await collector.openTargetTab({
+      targetPath: '/tkb2.aspx',
+      targetPageKind: 'schedule',
+      probeFn: scrapers.scrapeWeeklyCalendar,
+      probeArgs: [true],
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set(),
+      silent: true
+    });
+    assert.equal(landed.id, 201);
+    assert.equal(probeInspects, 2);
+    assert.equal(removedProbe, false);
+
+    // 2) Post-login stall on isPortalRootUrl('/') is bounded by autoLoginSilentTimeoutMs
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+    const loginProbeTab = { id: 202, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const portalTab = { id: 203, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    let createdPortal = false;
+    mockChrome.tabs = {
+      query: async () => (createdPortal ? [portalTab] : []),
+      create: async ({ url }) => {
+        if (url.includes('/tkb2.aspx')) return loginProbeTab;
+        createdPortal = true;
+        return portalTab;
+      },
+      get: async id => (id === loginProbeTab.id ? loginProbeTab : portalTab),
+      update: async () => portalTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.useTimetableControl && args[0] === 'signIn') {
+          return [{ result: true }]; // Stays stuck requiring sign-in even on '/'
+        }
+        if (func === scrapers.fillAndSubmitPortalLogin) {
+          portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+          return [{ result: { status: 'submitted' } }];
+        }
+        return [{ result: null }];
+      }
+    };
+    const ac = new AbortController();
+    const guard = setTimeout(() => ac.abort(), 1500);
+    try {
+      await assert.rejects(
+        () => collector.openTargetTab({
+          targetPath: '/tkb2.aspx',
+          targetPageKind: 'schedule',
+          probeFn: scrapers.scrapeWeeklyCalendar,
+          probeArgs: [true],
+          onStatus: () => {},
+          showSurvey: () => {},
+          signal: ac.signal,
+          createdTabIds: new Set(),
+          autoLoginSilentTimeoutMs: 40,
+          silent: true
+        }),
+        err => err && err.code === 'SILENT_AUTH_REQUIRED'
+      );
+    } finally {
+      clearTimeout(guard);
+    }
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.storage.session.set = prevSessionSet;
+    mockChrome.storage.session.remove = prevSessionRemove;
+  }
+});
+
+test('v8 Task 1: withAuthRetry reads session cache once and dead executeExamSync is removed from sync-engine', async () => {
+  const googleAuth = await import('../lib/google-auth.mjs');
+  const { sync, config, shared } = await modPromise;
+  assert.equal('executeExamSync' in sync, false, 'Dead executeExamSync must be removed from lib/sync-engine.mjs');
+
+  const prevSessionGet = mockChrome.storage.session.get;
+  let sessionGetCalls = 0;
+  try {
+    shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com' });
+    mockChrome.storage.session.get = async () => {
+      sessionGetCalls++;
+      return {
+        cachedAuth: {
+          token: 'single-read-tok',
+          expiresAt: Date.now() + 600_000,
+          clientId: '12345-test.apps.googleusercontent.com',
+          scopes: [config.SCOPE]
+        }
+      };
+    };
+    const usedTok = await googleAuth.withAuthRetry(async tok => tok, { silent: true });
+    assert.equal(usedTok, 'single-read-tok');
+    assert.equal(sessionGetCalls, 1, 'withAuthRetry should only read cached auth once per attempt');
+  } finally {
+    mockChrome.storage.session.get = prevSessionGet;
+  }
+});
