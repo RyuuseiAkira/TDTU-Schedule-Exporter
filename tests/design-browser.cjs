@@ -124,6 +124,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
               return { ok: true, id: msg.calendarId || 'primary', summary: 'TDTU Schedule', timeZone: 'Asia/Ho_Chi_Minh', accessRole: 'owner' };
             }
             if (msg?.type === 'recheck:now') {
+              if (window.mockRecheckResponse) return window.mockRecheckResponse;
               const rec = { ts: Date.now(), status: 'ok', changesCount: 1, summary: '1 room change' };
               localStorage.setItem('lastAutoRecheck', JSON.stringify(rec));
               listeners.forEach(fn => fn({ lastAutoRecheck: { newValue: rec } }, 'local'));
@@ -1707,6 +1708,114 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.setViewportSize({ width: 320, height: 640 });
     await assertContrast('.review-week-item', 'rgb(255, 255, 255)');
     await page.evaluate(() => sessionStorage.removeItem('collectionUiTheme'));
+    checks++;
+
+    // ─── 12. v8 Task 2: UI state races, scope reset, wizard reset, recheck busy, Shift+G & live theme ──
+    // 12a) options.html: omitted autoRecheckNotify renders unchecked; recheck:now busy shows distinct busy toast;
+    //      #calendarPicker and #createCalendarBtn reset #wizardStep4.is-done after #testCalendarConnBtn
+    await page.setViewportSize({ width: 1100, height: 850 });
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      delete s.autoRecheckNotify;
+      s.clientId = '12345-wizard.apps.googleusercontent.com';
+      s.calendarId = 'primary';
+      localStorage.setItem('settings', JSON.stringify(s));
+    });
+    await page.goto('http://localhost/options.html');
+    await page.waitForFunction(() => !!document.querySelector('#redirect').value);
+    assert.equal(await page.locator('#autoRecheckNotify').isChecked(), false, 'omitted autoRecheckNotify must render unchecked');
+
+    // recheck:now returning { status: 'skipped', reason: 'busy' } shows distinct busy toast
+    await page.evaluate(() => { window.mockRecheckResponse = { status: 'skipped', reason: 'busy' }; });
+    await page.locator('#recheckNowBtn').click();
+    await page.locator('#saved').filter({ hasText: /already running/i }).waitFor();
+    await page.evaluate(() => { window.mockRecheckResponse = null; });
+
+    // Verify connection -> #wizardStep4.is-done becomes true -> unrelated external settings update preserves it
+    await page.evaluate(() => { const w = document.querySelector('#oauthWizard'); if (w) w.open = true; });
+    await page.locator('#testCalendarConnBtn').click();
+    await page.waitForFunction(() => document.querySelector('#wizardStep4')?.classList.contains('is-done'));
+    await page.evaluate(async () => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: s.uiTheme === 'light' ? 'dark' : 'light' } });
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true, 'unrelated external settings update must preserve connectionVerified');
+
+    // Selecting via #calendarPicker resets #wizardStep4.is-done to false
+    await page.locator('#browseCalendars').click();
+    await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });
+    await page.locator('#calendarPicker').selectOption('tdtu-cal@group.calendar.google.com');
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), false, '#calendarPicker selection must reset #wizardStep4.is-done');
+    assert.equal(await page.locator('#calendarConnStatus').isVisible(), false);
+
+    // Re-verify -> #createCalendarBtn resets #wizardStep4.is-done to false
+    await page.locator('#testCalendarConnBtn').click();
+    await page.waitForFunction(() => document.querySelector('#wizardStep4')?.classList.contains('is-done'));
+    await page.locator('#createCalendarBtn').click();
+    await page.waitForFunction(() => document.querySelector('#calendarId')?.value === 'created-tdtu@group.calendar.google.com');
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), false, '#createCalendarBtn must reset #wizardStep4.is-done');
+    assert.equal(await page.locator('#calendarConnStatus').isVisible(), false);
+    checks++;
+
+    // 12b) collection.html: changing #termSelect immediately resets #startWeekSelect.value to '';
+    //      Shift+G toggles Grid view; live uiTheme applies immediately (even while syncing)
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.setItem('collectionUiTheme', 'dark');
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] }],
+        examTabs: [],
+        scope: {
+          portalOptions: {
+            classes: {
+              terms: [
+                { value: '20261', label: 'HK1/2026-2027', selected: true },
+                { value: '20262', label: 'HK2/2026-2027', selected: false }
+              ],
+              weeks: [
+                { value: '1', label: 'Week 1 (09/11/2026)', fromIso: '2026-11-09', selected: true },
+                { value: '2', label: 'Week 2 (16/11/2026)', fromIso: '2026-11-16', selected: false }
+              ]
+            },
+            exams: { terms: [] }
+          },
+          selectedTermId: { classes: '20261', exams: '' },
+          selectedStartIso: '2026-11-16',
+          scopeWeeksCount: 4
+        },
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.locator('#scopeControls').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#startWeekSelect').inputValue(), '2026-11-16');
+    await page.locator('#termSelect').selectOption('20262');
+    assert.equal(await page.locator('#startWeekSelect').inputValue(), '', 'changing #termSelect must immediately reset #startWeekSelect.value to empty');
+
+    // Shift+G toggles Grid view cleanly
+    await page.locator('#viewAgendaBtn').click();
+    await page.locator('#review-title').click();
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Shift+G');
+    assert.equal(await page.locator('#viewGridBtn').getAttribute('aria-pressed'), 'true', 'Shift+G must toggle to Grid view');
+    await page.keyboard.press('Shift+G');
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true', 'Shift+G must toggle back to Agenda view');
+
+    // Live uiTheme change applies immediately even while syncing
+    await page.evaluate(() => { window.holdSyncForCancel = true; });
+    await page.locator('#syncAllBtn').click();
+    await page.locator('#cancelSyncBtn').waitFor({ state: 'visible' });
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, uiTheme: 'light', minimalMode: true }));
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+    await page.locator('#cancelSyncBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Sync cancelled.' }).waitFor();
+    await page.evaluate(() => {
+      window.holdSyncForCancel = false;
+      sessionStorage.removeItem('collectionUiTheme');
+    });
     checks++;
 
     assert.deepEqual(errors, []);

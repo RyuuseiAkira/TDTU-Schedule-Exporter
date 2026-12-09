@@ -1,7 +1,7 @@
 // options.js — Settings page coordinator (decomposed section controllers, atomic autosave, a11y, and CSP compliance).
 import { DEFAULTS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
 import {
-  ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
+  applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
 import { clearPortalCredentials, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
@@ -175,7 +175,7 @@ function save() {
   }, 350);
 }
 
-function loadIntoUI(s, { skipVaultStatus = false } = {}) {
+function loadIntoUI(s, { skipVaultStatus = false, resetVerification = false } = {}) {
   SETTINGS.animateMascot = s.animateMascot !== false;
   $('animateMascot').checked = SETTINGS.animateMascot;
   applyLanguage(s.language, SETTINGS.animateMascot);
@@ -190,7 +190,7 @@ function loadIntoUI(s, { skipVaultStatus = false } = {}) {
   subjectsCtrl.load(s);
   filtersCtrl.load(s);
   portalCtrl.load(s);
-  calendarCtrl.load(s);
+  calendarCtrl.load(s, { resetVerification });
   render({ skipVaultStatus });
 }
 
@@ -249,11 +249,12 @@ $('reset').addEventListener('click', async () => {
   await saveChain;
   cancelPendingSave();
   const defaults = JSON.parse(JSON.stringify(DEFAULTS));
+  applyRawSettings(defaults);
   lastSavedSnapshot = snapshotSettings(defaults);
   portalCtrl.resetFields();
   clientIdReveal.mask();
   portalPassReveal.mask();
-  loadIntoUI(defaults, { skipVaultStatus: true });
+  loadIntoUI(defaults, { skipVaultStatus: true, resetVerification: true });
   await ext.storage.local.remove('settings');
   await clearPortalCredentials().catch(() => {});
   await portalCtrl.renderStatus();

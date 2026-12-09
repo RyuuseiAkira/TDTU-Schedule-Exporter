@@ -4510,3 +4510,179 @@ test('v8 Task 1: getAlarmCompat falls back to callback form on Chrome 105-110 fo
     mockChrome.alarms = prevAlarms;
   }
 });
+
+test('v8 Task 2: formatScheduleDiffDetails in analytics.mjs formats room, period, absent, makeup, added, and removed', async () => {
+  const { analytics, i18n } = await modPromise;
+  assert.equal(typeof analytics.formatScheduleDiffDetails, 'function', 'analytics.mjs must export pure DOM-free formatScheduleDiffDetails');
+  i18n.setCurrentLanguage('en');
+
+  const diff = {
+    roomChanges: [{ name: 'A' }, { name: 'B' }],
+    periodChanges: [{ name: 'C' }],
+    newlyAbsent: [{ name: 'D' }],
+    newlyMakeup: [{ name: 'E' }],
+    added: [{ name: 'F' }, { name: 'G' }],
+    removed: [{ name: 'H' }],
+    totalChanges: 8
+  };
+  const summary = analytics.formatScheduleDiffDetails(diff, i18n.tr);
+  assert.match(summary, /2 room changes/);
+  assert.match(summary, /1 time change/);
+  assert.match(summary, /1 cancelled/);
+  assert.match(summary, /1 makeup/);
+  assert.match(summary, /2 added/);
+  assert.match(summary, /1 removed/);
+
+  // Only periodChanges + added + removed (previously dropped by collection-views)
+  const partial = {
+    roomChanges: [],
+    periodChanges: [{ name: 'P' }],
+    newlyAbsent: [],
+    newlyMakeup: [],
+    added: [{ name: 'N' }],
+    removed: [{ name: 'R' }],
+    totalChanges: 3
+  };
+  const partialSummary = analytics.formatScheduleDiffDetails(partial, i18n.tr);
+  assert.match(partialSummary, /1 time change/);
+  assert.match(partialSummary, /1 added/);
+  assert.match(partialSummary, /1 removed/);
+  assert.equal(analytics.formatScheduleDiffDetails({ totalChanges: 0 }, i18n.tr), '');
+});
+
+test('v8 Task 2: attachFloatingPopover clamps bottom viewport (top + height <= vh - 10) and cleans up listeners', async () => {
+  const { scheduleUi } = await modPromise;
+  assert.equal(typeof scheduleUi.attachFloatingPopover, 'function', 'schedule-ui.mjs must export attachFloatingPopover');
+  assert.equal(typeof scheduleUi.recoverExpiredSyncJob, 'function', 'schedule-ui.mjs must export recoverExpiredSyncJob');
+  assert.equal(typeof scheduleUi.newJobId, 'function', 'schedule-ui.mjs must export newJobId');
+
+  const id1 = scheduleUi.newJobId('job');
+  const id2 = scheduleUi.newJobId('job');
+  assert.match(id1, /^job-/);
+  assert.notEqual(id1, id2, 'newJobId must produce unique IDs even within the same millisecond');
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const docListeners = {};
+  const winListeners = {};
+  globalThis.document = {
+    addEventListener(type, fn, capture) { (docListeners[type] ||= []).push({ fn, capture: Boolean(capture) }); },
+    removeEventListener(type, fn, capture) {
+      docListeners[type] = (docListeners[type] || []).filter(e => e.fn !== fn || e.capture !== Boolean(capture));
+    }
+  };
+  globalThis.window = {
+    innerWidth: 400,
+    innerHeight: 500,
+    scrollX: 0,
+    scrollY: 0,
+    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn); }
+  };
+
+  try {
+    let closedCount = 0;
+    const popover = {
+      hidden: false,
+      offsetWidth: 260,
+      offsetHeight: 160,
+      style: { left: '', top: '' },
+      contains: () => false
+    };
+    const fp = scheduleUi.attachFloatingPopover({
+      popover,
+      onClose: () => { closedCount++; popover.hidden = true; }
+    });
+
+    // Anchor near bottom where neither below nor flipped above would fit without clamping
+    const anchorBelow = {
+      getBoundingClientRect: () => ({ left: 300, top: 480, bottom: 520, right: 360 }),
+      contains: () => false
+    };
+    fp.arm();
+    fp.position(anchorBelow);
+    const top1 = Number.parseFloat(popover.style.top);
+    const left1 = Number.parseFloat(popover.style.left);
+    assert(top1 >= 10, `Expected top >= 10, got ${top1}`);
+    assert(top1 + popover.offsetHeight <= 500 - 10, `Expected top (${top1}) + height (${popover.offsetHeight}) <= 490`);
+    assert(left1 + popover.offsetWidth <= 400 - 10, `Expected left (${left1}) + width (${popover.offsetWidth}) <= 390`);
+
+    // Anchor far off bottom (rect.top = 700 > vh) — must still clamp top + height <= vh - 10
+    const anchorOffscreen = {
+      getBoundingClientRect: () => ({ left: 20, top: 700, bottom: 730, right: 80 }),
+      contains: () => false
+    };
+    fp.position(anchorOffscreen);
+    const top2 = Number.parseFloat(popover.style.top);
+    assert(top2 >= 10 && top2 + popover.offsetHeight <= 500 - 10, `Expected clamped top (${top2}) + height <= 490`);
+
+    // Escape closes popover
+    for (const { fn } of (docListeners.keydown || [])) fn({ key: 'Escape', preventDefault() {} });
+    assert.equal(closedCount, 1);
+
+    fp.destroy();
+    assert.equal((docListeners.click || []).length, 0);
+    assert.equal((docListeners.keydown || []).length, 0);
+    assert.equal((docListeners.scroll || []).length, 0);
+    assert.equal((winListeners.resize || []).length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});
+
+test('v8 Task 2: recoverExpiredSyncJob returns boolean, collection-scope resets startWeek on term change & syncs weeksToCollect', async () => {
+  const { scheduleUi } = await modPromise;
+  const { createCollectionScopeController } = await import('../lib/collection-scope.mjs');
+  const prevSet = mockChrome.storage.local.set;
+  const written = [];
+  try {
+    mockChrome.storage.local.set = async obj => { written.push(obj); };
+    assert.equal(scheduleUi.recoverExpiredSyncJob(null), false);
+    assert.equal(scheduleUi.recoverExpiredSyncJob({ state: 'running', leaseUntil: Date.now() + 60000 }), false);
+    assert.equal(scheduleUi.recoverExpiredSyncJob({ jobId: 'j1', state: 'running', leaseUntil: Date.now() - 1000 }), true);
+    assert.equal(written.length, 1);
+    assert.equal(written[0].syncJob.state, 'error');
+    assert.equal(written[0].syncJob.leaseUntil, 0);
+  } finally {
+    mockChrome.storage.local.set = prevSet;
+  }
+
+  const listeners = {};
+  const makeSelect = value => ({
+    value,
+    dataset: {},
+    disabled: false,
+    hidden: false,
+    addEventListener(type, fn) { (listeners[type] ||= []).push({ target: this, fn }); },
+    replaceChildren() {}
+  });
+  const termSelect = makeSelect('20261');
+  const startWeekSelect = makeSelect('2026-11-16');
+  const scopeWeeksInput = { value: '2', disabled: false, hidden: false };
+  const settingsObj = { weeksToCollect: 3 };
+  const scopeCtrl = createCollectionScopeController({
+    els: { termSelect, startWeekSelect, scopeWeeksInput },
+    getMode: () => 'classes',
+    getSettings: () => settingsObj,
+    isBusy: () => false
+  });
+  assert.equal(scopeWeeksInput.value, '3');
+
+  scopeCtrl.hydrateSnapshot({ selectedTermId: { classes: '20261', exams: '' }, selectedStartIso: '2026-11-16', scopeWeeksCount: 5 });
+  assert.equal(scopeWeeksInput.value, '5');
+
+  // Changing termSelect immediately clears startWeekSelect.value to ''
+  termSelect.value = '20262';
+  for (const l of (listeners.change || [])) {
+    if (l.target === termSelect) l.fn();
+  }
+  assert.equal(startWeekSelect.value, '');
+  assert.equal(scopeCtrl.getRequestScope('classes').startIso, null);
+  assert.equal(scopeCtrl.getRequestScope('classes').termId, '20262');
+
+  // syncWeeksFromSettings updates input from SETTINGS.weeksToCollect
+  settingsObj.weeksToCollect = 8;
+  scopeCtrl.syncWeeksFromSettings();
+  assert.equal(scopeWeeksInput.value, '8');
+});

@@ -71,7 +71,15 @@ function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (clearChanges && scheduleAlert?.kind === 'changes') {
     scheduleAlert = null;
     ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
-    ext.action?.setBadgeText?.({ text: '' });
+    if (ext.action?.setBadgeText) {
+      if (typeof ext.action.getBadgeText === 'function') {
+        Promise.resolve(ext.action.getBadgeText({})).then(cur => {
+          if (cur === '!') ext.action.setBadgeText({ text: '' });
+        }).catch(() => {});
+      } else {
+        ext.action.setBadgeText({ text: '' });
+      }
+    }
     return;
   }
   if (scheduleAlert?.kind !== 'stale') return;
@@ -80,6 +88,15 @@ function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (cache?.updatedAt > 0 && (freshnessDays <= 0 || (Date.now() - cache.updatedAt) < thresholdMs)) {
     scheduleAlert = null;
     ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
+    if (ext.action?.setBadgeText) {
+      if (typeof ext.action.getBadgeText === 'function') {
+        Promise.resolve(ext.action.getBadgeText({})).then(cur => {
+          if (cur === '•') ext.action.setBadgeText({ text: '' });
+        }).catch(() => {});
+      } else {
+        ext.action.setBadgeText({ text: '' });
+      }
+    }
   }
 }
 
@@ -236,7 +253,12 @@ function updateWorkflow(stage) {
     hint.textContent = tr(ready ? 'exam.hintReview' : 'exam.hintSelect');
   } else {
     title.textContent = ready
-      ? (() => { const r = weekRange(scheduleData); return tr('popup.weekTitle', { from: fmtShortIso(r.from), to: fmtShortIso(offsetCalendarDate(r.to, -1)) }); })()
+      ? (() => {
+          const r = weekRange(scheduleData);
+          return r
+            ? tr('popup.weekTitle', { from: fmtShortIso(r.from), to: fmtShortIso(offsetCalendarDate(r.to, -1)) })
+            : tr('popup.scheduleLabel');
+        })()
       : stage === 'outside' ? tr('popup.openScheduleTitle')
       : stage === 'portal' ? tr('popup.portalTitle') : tr('popup.weeklyTitle');
     hint.textContent = ready
@@ -276,14 +298,15 @@ function updateWorkflow(stage) {
 
 function setReadingState(reading) {
   isReadingSchedule = reading;
+  const busy = reading || syncCtrl.isRunning();
   document.querySelectorAll('.week-day, #allDaysBtn').forEach(button => { button.disabled = reading; });
   document.querySelector('.timetable-panel').setAttribute('aria-busy', String(reading));
-  els.fetchBtn.disabled = reading;
-  els.staleCacheRefreshBtn.disabled = reading;
+  els.fetchBtn.disabled = busy;
+  els.staleCacheRefreshBtn.disabled = busy;
   syncModeToggleUI();
   const isExam = examSchedule !== null;
   const hasExportable = isExam ? visibleExams().length > 0 : visibleData().length > 0;
-  els.syncGoogleBtn.disabled = reading || (isExam && !visibleExams().length);
+  els.syncGoogleBtn.disabled = busy || (isExam && !visibleExams().length);
   els.exportICS.disabled = reading || !hasExportable;
   els.exportExcel.disabled = reading || !hasExportable;
   els.exportPNG.hidden = isExam;
@@ -388,7 +411,7 @@ async function handleFetchClick() {
     if (rawData && rawData.view === 'general') {
       clearScheduleView();
       $('workflowTitle').textContent = tr('popup.switchWeeklyTitle');
-      $('workflowHint').textContent = 'Xem thời khóa biểu theo tuần | See the weekly schedule';
+      $('workflowHint').textContent = tr('popup.switchWeeklyHint');
       setStatus('idle', tr('popup.switchWeeklyStatus'));
       els.fetchBtn.textContent = tr('popup.retryBtn');
       return;
