@@ -1,0 +1,416 @@
+// tests/unit/analytics-cache.test.cjs — Up Next, workload/free slots, exam countdown, grid blocks, formatScheduleDiffDetails, schedule cache serialization & diffs.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { installChromeMock } = require('../helpers/chrome-mock.cjs');
+
+const { mockChrome } = installChromeMock();
+
+const modPromise = (async () => {
+  const config = await import('../../lib/config.mjs');
+  const settings = await import('../../lib/settings.mjs');
+  const i18n = await import('../../lib/i18n.mjs');
+  const analytics = await import('../../lib/analytics.mjs');
+  const png = await import('../../lib/timetable-png.mjs');
+  const bg = await import('../../background.js');
+  return { config, settings, i18n, analytics, png, bg };
+})();
+
+test('v4: analytics Up Next, weekly workload summary, and exam-vs-class overlap detection', async () => {
+  const { analytics } = await modPromise;
+  const cache = {
+    classes: [
+      { name: 'Morning Class', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+      { name: 'Afternoon Class', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' },
+      { name: 'Tue Class', code: '302053', room: 'C305', dayOfWeek: 2, periodStart: 1, periodEnd: 2, exactDate: '2026-11-10' }
+    ],
+    exams: [
+      { name: 'Algorithms Midterm', code: '502044', room: 'A707', start: '2026-11-09T08:00:00', end: '2026-11-09T09:30:00' }
+    ]
+  };
+
+  // Happening now at 07:30 +07:00 -> Morning Class (06:50-09:20)
+  const nowSession = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T07:30:00+07:00'));
+  assert.equal(nowSession.state, 'now');
+  assert.equal(nowSession.name, 'Morning Class');
+  assert.equal(nowSession.minutesLeft, 110);
+
+  // Upcoming at 06:20 +07:00 -> Morning Class in 30m
+  const upSession = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T06:20:00+07:00'));
+  assert.equal(upSession.state, 'upcoming');
+  assert.equal(upSession.minutesUntil, 30);
+  assert.equal(upSession.isToday, true);
+
+  // Weekly load summary: 3 sessions, 8 periods, 2 active days, Mon busiest (6p), 1 long break (09:20 -> 12:45 = 205m)
+  const summary = analytics.computeWeekSummary(cache.classes);
+  assert.equal(summary.sessionCount, 3);
+  assert.equal(summary.totalPeriods, 8);
+  assert.equal(summary.activeDays, 2);
+  assert.equal(summary.busiestDay.dayOfWeek, 1);
+  assert.equal(summary.busiestDay.periods, 6);
+  assert.equal(summary.breakCount, 1);
+
+  // Exam 08:00-09:30 overlaps Morning Class 06:50-09:20 on 2026-11-09 from 08:00 to 09:20
+  const clashes = analytics.findExamClassOverlaps(cache.exams, cache.classes);
+  assert.equal(clashes.length, 1);
+  assert.equal(clashes[0].fromHM, '08:00');
+  assert.equal(clashes[0].toHM, '09:20');
+
+  // Active overlapping exam takes precedence over an active regular class at 08:15 +07:00
+  const overlapNow = analytics.findNextUpcomingSession(cache, {}, new Date('2026-11-09T08:15:00+07:00'));
+  assert.equal(overlapNow.kind, 'exam');
+  assert.equal(overlapNow.name, 'Algorithms Midterm');
+  assert.equal(overlapNow.state, 'now');
+
+  // Cancelled (GV báo vắng) or blacklisted classes do not trigger false exam-vs-class clashes
+  const absentCache = [
+    { ...cache.classes[0], absent: true }
+  ];
+  assert.equal(
+    analytics.findExamClassOverlaps(cache.exams, absentCache, { ignoreAbsent: true, blacklist: [] }, '').length,
+    0
+  );
+});
+
+test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range and purge invalidates session snapshot', async () => {
+  const { analytics, bg } = await modPromise;
+  const localData = {};
+  const sessionData = { lastCollection: { ts: Date.now(), weeks: [] } };
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+
+  const now = new Date('2026-11-09T06:00:00+07:00');
+  await analytics.saveCachedSchedule({
+    classes: [
+      { name: 'Dropped Class', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+      { name: 'Next Week Class', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }
+    ],
+    exams: [
+      { key: '136|midterm|501042||1', name: 'Old Midterm', code: '501042', start: '2026-11-12T08:00:00', end: '2026-11-12T09:00:00', examKind: 'midterm' },
+      { key: '136|final|502044||1', name: 'Keep Final', code: '502044', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+    ],
+    now
+  });
+
+  // Re-collecting Week 1 (2026-11-09..16) with empty classes drops 'Dropped Class' while preserving Week 2!
+  // Re-collecting midterm exams drops 'Old Midterm' while preserving 'Keep Final'!
+  await analytics.saveCachedSchedule({
+    classes: [],
+    replaceRanges: [{ from: '2026-11-09', to: '2026-11-16' }],
+    exams: [],
+    replaceExamKinds: ['midterm'],
+    now
+  });
+  const after = await analytics.loadCachedSchedule();
+  assert.deepEqual(after.classes.map(c => c.name), ['Next Week Class']);
+  assert.deepEqual(after.exams.map(e => e.name), ['Keep Final']);
+
+  // Purge clears storage.session.lastCollection and sets purgeEpoch in storage.local
+  localData.settings = { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en' };
+  sessionData.cachedAuth = {
+    token: 'p_tok',
+    expiresAt: Date.now() + 600_000,
+    clientId: '12345-test.apps.googleusercontent.com',
+    scopes: ['https://www.googleapis.com/auth/calendar.events']
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts) => {
+    if (opts.method === 'GET') {
+      return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+    }
+    return { ok: true, status: 204, headers: new Map(), json: async () => null };
+  };
+  try {
+    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    assert.equal('lastCollection' in sessionData, false);
+    assert.equal(typeof localData.purgeEpoch, 'number');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('v5: computeFreeSlots finds free days & >=90m windows; computeExamCountdown calculates Today/Tomorrow/D-N', async () => {
+  const { analytics, settings } = await modPromise;
+  // Week 2026-11-09 (Mon) .. 2026-11-16 (next Mon, half-open)
+  // Mon: P1-P3 (06:50-09:20) and P10-P12 (15:25-17:55) -> gap 09:20-15:25 (365m >= 90m)
+  // Tue: P1-P3 (06:50-09:20) and P4-P5 (09:30-11:10) -> gap 10m (<90m ignored), afternoon 11:10-17:55 (405m >= 90m)
+  // Wed..Sat: completely free (4 free days); Sun ignored
+  const classes = [
+    { name: 'A', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'B', code: '502044', dayOfWeek: 1, periodStart: 10, periodEnd: 12, exactDate: '2026-11-09' },
+    { name: 'C', code: '302053', dayOfWeek: 2, periodStart: 1, periodEnd: 3, exactDate: '2026-11-10' },
+    { name: 'D', code: '302054', dayOfWeek: 2, periodStart: 4, periodEnd: 5, exactDate: '2026-11-10' }
+  ];
+  const free = analytics.computeFreeSlots(classes, { from: '2026-11-09', to: '2026-11-16' });
+  assert.equal(free.freeDays, 4);
+  assert.equal(free.slots.length, 2);
+  assert.deepEqual(free.slots[0], { dateIso: '2026-11-09', dayOfWeek: 1, fromHM: '09:20', toHM: '15:25', minutes: 365 });
+  assert.deepEqual(free.slots[1], { dateIso: '2026-11-10', dayOfWeek: 2, fromHM: '11:10', toHM: '17:55', minutes: 405 });
+  assert.equal(free.longestSlot.minutes, 405);
+
+  // computeExamCountdown at 2026-11-10 07:00 +07:00
+  const now = new Date('2026-11-10T07:00:00+07:00');
+  const s = settings.sanitizeSettings({ blacklist: [{ type: 'code', match: 'SKIP01' }] });
+  const exams = [
+    { key: 'past', name: 'Past Exam', code: '000001', start: '2026-11-09T08:00:00', end: '2026-11-09T09:30:00' },
+    { key: 'hidden', name: 'Blacklisted', code: 'SKIP01', start: '2026-11-10T08:00:00', end: '2026-11-10T09:00:00' },
+    { key: 'today', name: 'Today Exam', code: '501042', start: '2026-11-10T09:00:00', end: '2026-11-10T10:30:00' },
+    { key: 'tomorrow', name: 'Tomorrow Exam', code: '502044', start: '2026-11-11T08:00:00', end: '2026-11-11T09:30:00' },
+    { key: 'later', name: 'Final Exam', code: '302053', start: '2026-11-17T13:30:00', end: '2026-11-17T15:00:00' }
+  ];
+  const cd = analytics.computeExamCountdown(exams, s, now);
+  assert.equal(cd.nextExam.key, 'today');
+  assert.equal(cd.nextExam.daysUntil, 0);
+  assert.equal(cd.byKey.get('today'), 0);
+  assert.equal(cd.byKey.get('tomorrow'), 1);
+  assert.equal(cd.byKey.get('later'), 7);
+  assert.equal(cd.byKey.has('past'), false);
+  assert.equal(cd.byKey.has('hidden'), false);
+});
+
+test('v5: diffCachedSchedules detects room change, newly absent (GV báo vắng), and newly makeup (GV dạy bù)', async () => {
+  const { analytics } = await modPromise;
+  const prev = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Old Only Week', code: '999001', room: 'C101', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-02', absent: false, note: '' }
+  ];
+  const next = [
+    { name: 'PPLT', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09', absent: false, note: '' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09', absent: true, note: 'GV báo vắng' },
+    { name: 'DB Lab', code: '302053', room: 'A707', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09', absent: false, note: 'GV dạy bù' }
+  ];
+  const diff = analytics.diffCachedSchedules(prev, next);
+  assert.equal(diff.roomChanges.length, 1);
+  assert.equal(diff.roomChanges[0].fromRoom, 'F301');
+  assert.equal(diff.roomChanges[0].toRoom, 'F307');
+  assert.equal(diff.newlyAbsent.length, 1);
+  assert.equal(diff.newlyAbsent[0].code, '502044');
+  assert.equal(diff.newlyMakeup.length, 1);
+  assert.equal(diff.newlyMakeup[0].code, '302053');
+  assert.equal(diff.totalChanges, 3);
+});
+
+test('v5: computeGridBlocks splits overlapping blocks side-by-side & autoAssignSubjectColors presets preserve notes/reminders', async () => {
+  const { png, settings, config } = await modPromise;
+  const grid = png.computeGridBlocks([
+    { name: 'A', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'B', code: '502044', dayOfWeek: 1, periodStart: 2, periodEnd: 4, exactDate: '2026-11-09' },
+    { name: 'C', code: '302053', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' }, // reuses subCol 0!
+    { name: 'Evening', code: '404001', dayOfWeek: 3, periodStart: 13, periodEnd: 15, exactDate: '2026-11-11' },
+    { name: 'OutOfRange', code: '999999', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2026-11-16' }
+  ], { from: '2026-11-09', to: '2026-11-16' });
+
+  assert.equal(grid.days.length, 7);
+  assert.equal(grid.days[0], '2026-11-09');
+  assert.equal(grid.maxPeriod, 15);
+  assert.equal(grid.blocks.length, 4); // OutOfRange excluded
+  const byCode = Object.fromEntries(grid.blocks.map(b => [b.cls.code, b]));
+  assert.equal(byCode['501042'].subCols, 2);
+  assert.equal(byCode['502044'].subCols, 2);
+  assert.notEqual(byCode['501042'].subCol, byCode['502044'].subCol);
+  assert.equal(byCode['302053'].subCol, byCode['501042'].subCol); // optimal column reuse
+  assert.equal(byCode['404001'].dayIndex, 2);
+  assert.equal(byCode['404001'].subCols, 1);
+
+  // autoAssignSubjectColors: distinct / vibrant / calm presets preserve reminder & note
+  const s = settings.sanitizeSettings({
+    subjects: {
+      '501042': { color: 'tomato', name: 'PPLT', reminder: '30', note: 'Keep this note' }
+    }
+  });
+  const added = settings.autoAssignSubjectColors(s, [
+    { code: '501042', name: 'PPLT' },
+    { code: '502044', name: 'Algo' },
+    { code: '302053', name: 'DB' }
+  ], 'distinct');
+  assert.equal(added, 2);
+  assert.equal(s.subjects['501042'].color, 'tomato'); // untouched
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.distinct[1]); // peacock (tomato used)
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.distinct[2]); // basil
+
+  // recolorAll with calm & vibrant presets preserves note & reminder on 501042
+  // Note: JS Object.keys orders integer-like keys ascending: 302053 -> [0], 501042 -> [1], 502044 -> [2]
+  const recoloredCalm = settings.autoAssignSubjectColors(s, null, 'calm', { recolorAll: true });
+  assert.equal(recoloredCalm, 3);
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.calm[0]);
+  assert.equal(s.subjects['501042'].color, config.PALETTE_PRESETS.calm[1]);
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.calm[2]);
+  assert.equal(s.subjects['501042'].reminder, '30');
+  assert.equal(s.subjects['501042'].note, 'Keep this note');
+
+  const recoloredVibrant = settings.autoAssignSubjectColors(s, null, 'vibrant', { recolorAll: true });
+  assert.equal(recoloredVibrant, 3);
+  assert.equal(s.subjects['302053'].color, config.PALETTE_PRESETS.vibrant[0]);
+  assert.equal(s.subjects['501042'].color, config.PALETTE_PRESETS.vibrant[1]);
+  assert.equal(s.subjects['502044'].color, config.PALETTE_PRESETS.vibrant[2]);
+  assert.equal(s.subjects['501042'].reminder, '30');
+  assert.equal(s.subjects['501042'].note, 'Keep this note');
+});
+
+test('Task 1: computeWeekSummary ignores 45m lunch gap (P6 -> P7) and counts >= 60m gaps', async () => {
+  const { analytics } = await modPromise;
+  const lunchOnly = [
+    { name: 'Morning', code: '501042', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' },
+    { name: 'Afternoon', code: '502044', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' }
+  ];
+  const lunchSummary = analytics.computeWeekSummary(lunchOnly);
+  assert.equal(lunchSummary.breakCount, 0);
+  assert.equal(lunchSummary.breakMinutes, 0);
+
+  const hourGap = [
+    { name: 'Early', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'LateMorning', code: '502044', dayOfWeek: 1, periodStart: 5, periodEnd: 6, exactDate: '2026-11-09' }
+  ];
+  const gapSummary = analytics.computeWeekSummary(hourGap);
+  assert.equal(gapSummary.breakCount, 1);
+  assert.equal(gapSummary.breakMinutes, 60);
+});
+
+test('Task 3: concurrent saveCachedSchedule calls serialize cleanly without clobbering classes or exams', async () => {
+  const { analytics } = await modPromise;
+  const cacheMod = await import('../../lib/schedule-cache.mjs');
+  assert.equal(analytics.loadCachedSchedule, cacheMod.loadCachedSchedule);
+  assert.equal(analytics.saveCachedSchedule, cacheMod.saveCachedSchedule);
+
+  const prevLocal = mockChrome.storage.local;
+  const localData = {};
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  mockChrome.storage.local = {
+    get: async key => {
+      await delay(15);
+      return { [key]: localData[key] ? structuredClone(localData[key]) : undefined };
+    },
+    set: async obj => {
+      await delay(15);
+      Object.assign(localData, structuredClone(obj));
+    },
+    remove: async keys => {
+      for (const k of [keys].flat()) delete localData[k];
+    }
+  };
+
+  try {
+    const now = new Date('2026-11-09T07:00:00+07:00');
+    await Promise.all([
+      cacheMod.saveCachedSchedule({
+        classes: [
+          { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }
+        ],
+        now
+      }),
+      cacheMod.saveCachedSchedule({
+        exams: [
+          { key: '136|final|502044||1', name: 'Algorithms Final', code: '502044', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+        ],
+        now
+      })
+    ]);
+
+    const cached = await cacheMod.loadCachedSchedule();
+    assert.equal(cached.classes.length, 1);
+    assert.equal(cached.classes[0].code, '502044');
+    assert.equal(cached.exams.length, 1);
+    assert.equal(cached.exams[0].code, '502044');
+  } finally {
+    mockChrome.storage.local = prevLocal;
+  }
+});
+
+test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates and diffCachedExams detects room/time shifts', async () => {
+  const { analytics } = await modPromise;
+
+  const prevClasses = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 4, periodEnd: 6, exactDate: '2026-11-09' },
+    { name: 'Prior Week Class', code: '999001', room: 'C101', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-02' }
+  ];
+  const nextClasses = [
+    { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-11-09' },
+    { name: 'DB Systems', code: '302053', room: 'C305', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+    { name: 'Future Week Class', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }
+  ];
+
+  const classDiff = analytics.diffCachedSchedules(prevClasses, nextClasses);
+  assert.equal(classDiff.periodChanges.length, 1);
+  assert.equal(classDiff.periodChanges[0].code, '501042');
+  assert.equal(classDiff.periodChanges[0].fromPeriodStart, 1);
+  assert.equal(classDiff.periodChanges[0].toPeriodStart, 7);
+  assert.equal(classDiff.added.length, 1);
+  assert.equal(classDiff.added[0].code, '302053');
+  assert.equal(classDiff.removed.length, 1);
+  assert.equal(classDiff.removed[0].code, '502044');
+  assert.equal(classDiff.totalChanges, 3);
+
+  const prevExams = [
+    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A101', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T08:00:00', end: '2026-11-13T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|302053||1', name: 'Dropped Midterm', code: '302053', room: 'C301', start: '2026-11-14T08:00:00', end: '2026-11-14T09:30:00', examKind: 'midterm' }
+  ];
+  const nextExams = [
+    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A205', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
+    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T13:30:00', end: '2026-11-13T15:00:00', examKind: 'midterm' },
+    { key: '136|midterm|404001||1', name: 'Added Midterm', code: '404001', room: 'E0201', start: '2026-11-15T09:00:00', end: '2026-11-15T10:30:00', examKind: 'midterm' },
+    { key: '136|final|501042||1', name: 'PPLT Final', code: '501042', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+  ];
+
+  const examDiff = analytics.diffCachedExams(prevExams, nextExams);
+  assert.equal(examDiff.roomChanges.length, 1);
+  assert.equal(examDiff.roomChanges[0].fromRoom, 'A101');
+  assert.equal(examDiff.roomChanges[0].toRoom, 'A205');
+  assert.equal(examDiff.timeChanges.length, 1);
+  assert.equal(examDiff.timeChanges[0].fromStart, '2026-11-13T08:00:00');
+  assert.equal(examDiff.timeChanges[0].toStart, '2026-11-13T13:30:00');
+  assert.equal(examDiff.added.length, 1);
+  assert.equal(examDiff.added[0].code, '404001');
+  assert.equal(examDiff.removed.length, 1);
+  assert.equal(examDiff.removed[0].code, '302053');
+  assert.equal(examDiff.totalChanges, 4);
+});
+
+test('v8 Task 2: formatScheduleDiffDetails in analytics.mjs formats room, period, absent, makeup, added, and removed', async () => {
+  const { analytics, i18n } = await modPromise;
+  assert.equal(typeof analytics.formatScheduleDiffDetails, 'function', 'analytics.mjs must export pure DOM-free formatScheduleDiffDetails');
+  i18n.setCurrentLanguage('en');
+
+  const diff = {
+    roomChanges: [{ name: 'A' }, { name: 'B' }],
+    periodChanges: [{ name: 'C' }],
+    newlyAbsent: [{ name: 'D' }],
+    newlyMakeup: [{ name: 'E' }],
+    added: [{ name: 'F' }, { name: 'G' }],
+    removed: [{ name: 'H' }],
+    totalChanges: 8
+  };
+  const summary = analytics.formatScheduleDiffDetails(diff, i18n.tr);
+  assert.match(summary, /2 room changes/);
+  assert.match(summary, /1 time change/);
+  assert.match(summary, /1 cancelled/);
+  assert.match(summary, /1 makeup/);
+  assert.match(summary, /2 added/);
+  assert.match(summary, /1 removed/);
+
+  // Only periodChanges + added + removed (previously dropped by collection-views)
+  const partial = {
+    roomChanges: [],
+    periodChanges: [{ name: 'P' }],
+    newlyAbsent: [],
+    newlyMakeup: [],
+    added: [{ name: 'N' }],
+    removed: [{ name: 'R' }],
+    totalChanges: 3
+  };
+  const partialSummary = analytics.formatScheduleDiffDetails(partial, i18n.tr);
+  assert.match(partialSummary, /1 time change/);
+  assert.match(partialSummary, /1 added/);
+  assert.match(partialSummary, /1 removed/);
+  assert.equal(analytics.formatScheduleDiffDetails({ totalChanges: 0 }, i18n.tr), '');
+});

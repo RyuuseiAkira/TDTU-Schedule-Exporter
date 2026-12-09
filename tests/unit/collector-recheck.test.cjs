@@ -1,0 +1,1273 @@
+// tests/unit/collector-recheck.test.cjs — Auto-login collector, semester/startIso, ASP.NET postback wait, exam AJAX escape hatch, silent auto-recheck + mutex + notification click handler.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { installChromeMock } = require('../helpers/chrome-mock.cjs');
+
+const { mockChrome, getListeners, getBadgeText, setBadgeText } = installChromeMock();
+
+const modPromise = (async () => {
+  const collector = await import('../../lib/collector.mjs');
+  const scrapers = await import('../../lib/scrapers.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const shared = await import('../../lib/shared.mjs');
+  const bg = await import('../../background.js');
+  return { collector, scrapers, vault, shared, bg };
+})();
+
+test('auto-login collector: allFrames:false happy path, CAPTCHA focus without fuse trip, failed login single-attempt fuse', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  async function runScenario(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let fillCalls = [];
+    let focusedTabs = [];
+    let statuses = [];
+
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async (id, opts) => {
+        if (opts?.active) focusedTabs.push(id);
+        return portalTab;
+      },
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const ac = new AbortController();
+    mockChrome.scripting = {
+      executeScript: async ({ target, func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') return [{ result: !loggedIn }];
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls.push({ allFrames: target.allFrames, tabId: target.tabId });
+          if (mode === 'happy') {
+            loggedIn = true;
+            portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+            return [{ result: { status: 'submitted' } }];
+          }
+          if (mode === 'captcha') {
+            setTimeout(() => ac.abort(), 30);
+            return [{ result: { status: 'captcha_or_mfa' } }];
+          }
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'detectPortalLoginError') {
+          setTimeout(() => ac.abort(), 30);
+          return [{ result: mode === 'fail' }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, focusedTabs, statuses, status };
+  }
+
+  try {
+    // 1) Happy path: allFrames === false, single fill call, returns schedule tab, fuse stays false
+    const happy = await runScenario('happy');
+    assert.equal(happy.tab?.id, 20);
+    assert.equal(happy.fillCalls.length, 1);
+    assert.equal(happy.fillCalls[0].allFrames, false);
+    assert.equal(happy.status.failed, false);
+
+    // 2) CAPTCHA bail-out: focuses portal tab, single fill call, does NOT trip failed fuse
+    const captcha = await runScenario('captcha');
+    assert.equal(captcha.fillCalls.length, 1);
+    assert.equal(captcha.fillCalls[0].allFrames, false);
+    assert.equal(captcha.focusedTabs.includes(10), true);
+    assert.equal(captcha.status.failed, false);
+    assert(captcha.statuses.some(s => /Verification required/i.test(s.msg)));
+
+    // 3) Failed login: trips anti-lockout fuse after 1 attempt, focuses portal tab, NEVER retries
+    const failed = await runScenario('fail');
+    assert.equal(failed.fillCalls.length, 1);
+    assert.equal(failed.fillCalls[0].allFrames, false);
+    assert.equal(failed.focusedTabs.includes(10), true);
+    assert.equal(failed.status.failed, true);
+    assert(failed.statuses.some(s => s.type === 'error' && /Auto sign-in failed/i.test(s.msg)));
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
+});
+
+test('auto-login review fixes: IndexedDB onblocked rejects cleanly, 10s silent timeout tolerates slow POST, blown fuse shows paused status', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  // 1) IndexedDB onblocked rejects instead of hanging
+  const prevIndexedDB = globalThis.indexedDB;
+  vault.setVaultKeyStoreForTests(null);
+  globalThis.indexedDB = {
+    open() {
+      const req = {};
+      queueMicrotask(() => req.onblocked?.());
+      return req;
+    }
+  };
+  try {
+    await assert.rejects(
+      () => vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' }),
+      /Vault IndexedDB upgrade blocked/
+    );
+    // Device-mode read also settles cleanly instead of hanging when IndexedDB upgrade is blocked
+    localData[vault.VAULT_STORAGE_KEY] = {
+      v: 1, mode: 'device', iv: 'AAAAAAAAAAAAAAAA', ct: 'AAAAAAAAAAAAAAAAAAAAAA==', studentIdMask: '522•••23', updatedAt: Date.now(), failed: false
+    };
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'key_missing' });
+    assert.equal((await vault.getPortalVaultStatus()).unlocked, false);
+  } finally {
+    globalThis.indexedDB = prevIndexedDB;
+    delete localData[vault.VAULT_STORAGE_KEY];
+  }
+
+  // 2) Slow TDTU POST (>3s, <10s) does NOT false-trip fuse; silent timeout (>10s) DOES trip fuse; blown fuse surfaces paused notice
+  assert.equal(collector.AUTO_LOGIN_SILENT_TIMEOUT_MS, 10000);
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const realDateNow = Date.now;
+
+  async function runTimeoutOrPausedScenario(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    if (mode === 'paused') await vault.markPortalLoginFailed(true);
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let portalCreatedActive = null;
+    let fillCalls = 0;
+    let detectCalls = 0;
+    let focusedTabs = [];
+    let statuses = [];
+    let nowOffset = 0;
+    Date.now = () => realDateNow() + nowOffset;
+
+    const ac = new AbortController();
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url, active }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        portalCreatedActive = active;
+        if (mode === 'paused') setTimeout(() => ac.abort(), 20);
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async (id, opts) => {
+        if (opts?.active) focusedTabs.push(id);
+        return portalTab;
+      },
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const wakeLoop = () => setTimeout(() => {
+      for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete' });
+    }, 5);
+
+    mockChrome.scripting = {
+      executeScript: async ({ func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') return [{ result: !loggedIn }];
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls++;
+          wakeLoop();
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'detectPortalLoginError') {
+          detectCalls++;
+          if (mode === 'slow-success') {
+            if (detectCalls === 1) {
+              // 5s elapsed (>3s old threshold, <10s new threshold) — must NOT trip fuse
+              nowOffset += 5000;
+              wakeLoop();
+              return [{ result: false }];
+            }
+            // Backend finishes login at ~5.5s
+            loggedIn = true;
+            portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+            wakeLoop();
+            return [{ result: false }];
+          }
+          if (mode === 'silent-timeout') {
+            if (detectCalls === 1) {
+              // 6s elapsed -> still waiting silently, fuse NOT tripped yet
+              nowOffset += 6000;
+              wakeLoop();
+              return [{ result: false }];
+            }
+            // >10s elapsed -> silent timeout must trip fuse now
+            nowOffset += 5000;
+            setTimeout(() => ac.abort(), 20);
+            return [{ result: false }];
+          }
+          return [{ result: false }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    } finally {
+      Date.now = realDateNow;
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, detectCalls, portalCreatedActive, focusedTabs, statuses, status };
+  }
+
+  try {
+    // 2a) Slow TDTU login (5s POST) succeeds without tripping fuse
+    const slowOk = await runTimeoutOrPausedScenario('slow-success');
+    assert.equal(slowOk.tab?.id, 20);
+    assert.equal(slowOk.fillCalls, 1);
+    assert(slowOk.detectCalls >= 1);
+    assert.equal(slowOk.status.failed, false);
+    assert.equal(slowOk.statuses.some(s => s.type === 'error'), false);
+
+    // 2b) Silent no-navigation past 10s trips fuse and focuses portal tab
+    const silentFail = await runTimeoutOrPausedScenario('silent-timeout');
+    assert.equal(silentFail.fillCalls, 1);
+    assert.equal(silentFail.detectCalls, 2);
+    assert.equal(silentFail.focusedTabs.includes(10), true);
+    assert.equal(silentFail.status.failed, true);
+    assert(silentFail.statuses.some(s => s.type === 'error' && /Auto sign-in failed/i.test(s.msg)));
+
+    // 2c) Blown fuse opens portal in foreground with explicit autoLoginPaused notice and zero auto-fill attempts
+    const paused = await runTimeoutOrPausedScenario('paused');
+    assert.equal(paused.fillCalls, 0);
+    assert.equal(paused.portalCreatedActive, true);
+    assert.equal(paused.status.failed, true);
+    assert(paused.statuses.some(s => s.type === 'loading' && /Auto sign-in is paused/i.test(s.msg)));
+  } finally {
+    Date.now = realDateNow;
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
+});
+
+test('Task 1: collector waits on root portal URL, clears paused fuse on manual sign-in, and surfaces key_missing error', async () => {
+  const { collector, vault, shared } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  async function runCollectorCase(mode) {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    if (mode === 'manual-unpause') await vault.markPortalLoginFailed(true);
+    if (mode === 'key-missing') keyMap.delete(vault.IDB_KEY_ID);
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+
+    const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const updatedListeners = new Set();
+    let loggedIn = false;
+    let portalCreated = false;
+    let portalCreatedActive = null;
+    let signInChecks = 0;
+    let fillCalls = 0;
+    const statuses = [];
+
+    const wakeLoop = () => setTimeout(() => {
+      for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+    }, 5);
+
+    mockChrome.tabs = {
+      query: async () => [
+        ...(portalCreated ? [portalTab] : []),
+        ...(loggedIn ? [scheduleTab] : [])
+      ],
+      create: async ({ url, active }) => {
+        if (url.includes('/tkb2.aspx')) return probeTab;
+        portalCreated = true;
+        portalCreatedActive = active;
+        if (mode === 'manual-unpause') portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+        return portalTab;
+      },
+      get: async id => {
+        if (id === probeTab.id) return probeTab;
+        if (id === portalTab.id) return portalTab;
+        if (id === scheduleTab.id) return scheduleTab;
+        return null;
+      },
+      update: async () => portalTab,
+      remove: async () => {},
+      onUpdated: { addListener: fn => updatedListeners.add(fn), removeListener: fn => updatedListeners.delete(fn) },
+      onRemoved: { addListener() {}, removeListener() {} }
+    };
+
+    const ac = new AbortController();
+    const guardTimer = setTimeout(() => ac.abort(), 1500);
+    let scheduledTransition = false;
+    mockChrome.scripting = {
+      executeScript: async ({ func, args }) => {
+        if (func.name === 'useTimetableControl') {
+          if (args[0] === 'signIn') {
+            signInChecks++;
+            if (mode === 'root-redirect' && !scheduledTransition) {
+              scheduledTransition = true;
+              setTimeout(() => {
+                portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+                for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+              }, 10);
+              return [{ result: true }];
+            }
+            if ((mode === 'manual-unpause' || mode === 'key-missing') && !scheduledTransition) {
+              scheduledTransition = true;
+              setTimeout(() => {
+                loggedIn = true;
+                portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+                for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+              }, 10);
+              return [{ result: true }];
+            }
+            return [{ result: !loggedIn }];
+          }
+          if (args[0] === 'portal') {
+            loggedIn = true;
+            return [{ result: true }];
+          }
+          return [{ result: true }];
+        }
+        if (func.name === 'fillAndSubmitPortalLogin') {
+          fillCalls++;
+          loggedIn = true;
+          portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+          wakeLoop();
+          return [{ result: { status: 'submitted' } }];
+        }
+        if (func.name === 'scrapeWeeklyCalendar') {
+          return [{ result: loggedIn ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    let tab = null;
+    try {
+      tab = await collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: function scrapeWeeklyCalendar() {},
+        probeArgs: [true],
+        onStatus: (type, msg) => statuses.push({ type, msg }),
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err;
+    } finally {
+      clearTimeout(guardTimer);
+    }
+    const status = await vault.getPortalVaultStatus();
+    return { tab, fillCalls, portalCreatedActive, statuses, status };
+  }
+
+  try {
+    // 1) Root URL 'https://stdportal.tdtu.edu.vn/' waits for '/Login/Index' without aborting auto-login
+    const rootRes = await runCollectorCase('root-redirect');
+    assert.equal(rootRes.tab?.id, 20);
+    assert.equal(rootRes.fillCalls, 1);
+
+    // 2) Manual login when autoLoginPaused === true clears markPortalLoginFailed(false)
+    const unpausedRes = await runCollectorCase('manual-unpause');
+    assert.equal(unpausedRes.tab?.id, 20);
+    assert.equal(unpausedRes.fillCalls, 0);
+    assert.equal(unpausedRes.status.failed, false);
+
+    // 3) Missing device key reports error status before manual fallback
+    const keyMissingRes = await runCollectorCase('key-missing');
+    assert.equal(keyMissingRes.tab?.id, 20);
+    assert.equal(keyMissingRes.fillCalls, 0);
+    assert.equal(keyMissingRes.portalCreatedActive, true);
+    assert.equal(keyMissingRes.statuses[0]?.type, 'error');
+    assert.match(keyMissingRes.statuses[0]?.msg || '', /Auto sign-in failed/i);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+  }
+});
+
+test('v7 Task 5: collectWeeks switches semester without walking back to today and honors startIso; collectAllExamTabs switches termId', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let activeTerm = '20261';
+    let currentWeekFrom = '2026-11-09';
+    const nextCalls = [];
+    const seenPortalOpts = [];
+
+    const weekDataByFrom = {
+      '2026-11-09': { from: '2026-11-09', last: '2026-11-15', classes: [{ name: 'T1W1', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] },
+      '2026-11-16': { from: '2026-11-16', last: '2026-11-22', classes: [{ name: 'T1W2', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }] },
+      '2027-01-11': { from: '2027-01-11', last: '2027-01-17', classes: [{ name: 'T2W1', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2027-01-11' }] },
+      '2027-01-18': { from: '2027-01-18', last: '2027-01-24', classes: [{ name: 'T2W2', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2027-01-18' }] }
+    };
+
+    const scheduleTab = { id: 50, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => scheduleTab,
+      get: async () => scheduleTab,
+      update: async () => scheduleTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{ result: weekDataByFrom[currentWeekFrom] }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          return [{
+            result: {
+              terms: [
+                { value: '20261', label: 'HK1/2026-2027', selected: activeTerm === '20261' },
+                { value: '20262', label: 'HK2/2026-2027', selected: activeTerm === '20262' }
+              ],
+              weeks: activeTerm === '20262'
+                ? [{ value: '1', label: 'W1', fromIso: '2027-01-11', selected: currentWeekFrom === '2027-01-11' }]
+                : [
+                  { value: '1', label: 'W1', fromIso: '2026-11-09', selected: currentWeekFrom === '2026-11-09' },
+                  { value: '2', label: 'W2', fromIso: '2026-11-16', selected: currentWeekFrom === '2026-11-16' }
+                ]
+            }
+          }];
+        }
+        if (func === scrapers.useTimetableControl) {
+          const [action, val] = args;
+          if (action === 'selectTerm') {
+            if (activeTerm === val) return [{ result: 'active' }];
+            activeTerm = val;
+            currentWeekFrom = val === '20262' ? '2027-01-11' : '2026-11-09';
+            return [{ result: 'changed' }];
+          }
+          if (action === 'jump' && weekDataByFrom[val]) {
+            currentWeekFrom = val;
+            return [{ result: true }];
+          }
+          if (action === 'next') {
+            nextCalls.push(currentWeekFrom);
+            currentWeekFrom = currentWeekFrom === '2027-01-11' ? '2027-01-18' : '2026-11-16';
+            return [{ result: true }];
+          }
+          if (action === 'previous') throw new Error('Should not walk backwards across semesters!');
+        }
+        return [{ result: null }];
+      }
+    };
+
+    // 1) Switching to semester 20262 with startIso=null reads landed 2027-01-11 + 2027-01-18 without walking to today
+    const sem2Weeks = await collector.collectWeeks({
+      count: 2,
+      termId: '20262',
+      startIso: null,
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      onPortalOptions: o => seenPortalOpts.push(o),
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(sem2Weeks.length, 2);
+    assert.equal(sem2Weeks[0].range.from, '2027-01-11');
+    assert.equal(sem2Weeks[1].range.from, '2027-01-18');
+    assert(seenPortalOpts.length >= 1 && seenPortalOpts[seenPortalOpts.length - 1].terms.length === 2);
+
+    // 2) Explicit startIso jumps directly to 2026-11-16 in term 20261
+    activeTerm = '20261';
+    currentWeekFrom = '2026-11-09';
+    const jumpedWeeks = await collector.collectWeeks({
+      count: 1,
+      termId: '20261',
+      startIso: '2026-11-18', // Wednesday -> Monday 2026-11-16
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(jumpedWeeks.length, 1);
+    assert.equal(jumpedWeeks[0].range.from, '2026-11-16');
+
+    // 3) collectAllExamTabs switches to requested termId before reading exam tabs
+    let examTerm = '136';
+    const examTab = { id: 51, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+    mockChrome.tabs.create = async () => examTab;
+    mockChrome.tabs.get = async () => examTab;
+    mockChrome.scripting.executeScript = async ({ func, args = [] }) => {
+      if (func === scrapers.scrapeExamSchedule) {
+        return [{
+          result: {
+            termId: examTerm,
+            termName: examTerm === '137' ? 'HK2/2026-2027' : 'HK1/2026-2027',
+            kind: 'midterm',
+            availableTabs: ['0'],
+            exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', room: 'A707', group: 'Nhóm 1', start: '2027-03-10T08:00:00', duration: 60 }]
+          }
+        }];
+      }
+      if (func === scrapers.scrapePortalOptions) {
+        return [{ result: { terms: [{ value: '136', label: 'HK1', selected: examTerm === '136' }, { value: '137', label: 'HK2', selected: examTerm === '137' }], weeks: [] } }];
+      }
+      if (func === scrapers.useExamTermControl) {
+        if (examTerm === args[0]) return [{ result: 'active' }];
+        examTerm = args[0];
+        return [{ result: 'changed' }];
+      }
+      if (func === scrapers.useExamTabControl) return [{ result: 'active' }];
+      return [{ result: null }];
+    };
+    const exams = await collector.collectAllExamTabs({
+      termId: '137',
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(exams.length, 1);
+    assert.equal(exams[0].termId, '137');
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});
+
+test('v7 Task 6: silent auto-recheck aborts quietly on locked vault/CAPTCHA without activating tabs or tripping fuse, and alerts on changes', async () => {
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const { collector, scrapers, vault, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevNotif = mockChrome.notifications;
+
+  const localStore = {};
+  const createdNotifs = [];
+  const activatedTabs = [];
+  const removedTabs = [];
+  try {
+    mockChrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      return Object.fromEntries(list.map(k => [k, localStore[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(localStore, obj); };
+    mockChrome.storage.local.remove = async keys => { for (const k of [keys].flat()) delete localStore[k]; };
+    mockChrome.storage.session.get = async () => ({});
+    mockChrome.notifications = {
+      create: async (id, opts) => { createdNotifs.push({ id, opts }); return id; }
+    };
+
+    // 1) Locked PIN vault in silent mode -> SILENT_VAULT_LOCKED, no tab activation, failed stays false
+    localStore.settings = { autoPortalLogin: true, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 2 };
+    localStore[vault.VAULT_STORAGE_KEY] = { v: 1, mode: 'pin', iv: 'AA==', ct: 'AA==', salt: 'AA==', iterations: 310000, studentIdMask: '522•••23', updatedAt: Date.now(), failed: false };
+    shared.applyRawSettings(localStore.settings);
+    const probeTab = { id: 81, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async opts => { assert.equal(opts.active, false); return probeTab; },
+      get: async () => probeTab,
+      update: async (id, opts) => { if (opts?.active) activatedTabs.push(id); return probeTab; },
+      remove: async id => { removedTabs.push(id); }
+    };
+    mockChrome.scripting = { executeScript: async () => [{ result: null }] };
+
+    const created1 = new Set();
+    await assert.rejects(
+      () => collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: scrapers.scrapeWeeklyCalendar,
+        probeArgs: [true],
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: new AbortController().signal,
+        createdTabIds: created1,
+        silent: true
+      }),
+      err => err && err.code === 'SILENT_VAULT_LOCKED'
+    );
+    assert.deepEqual(activatedTabs, []);
+    assert.equal(localStore[vault.VAULT_STORAGE_KEY].failed, false);
+    assert(removedTabs.includes(81));
+
+    // 2) CAPTCHA encountered during silent auto-login -> SILENT_INTERACTION_REQUIRED, no activation, failed stays false
+    const surveyTab = { id: 82, url: 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx', status: 'complete' };
+    localStore.settings = { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 2 };
+    shared.applyRawSettings(localStore.settings);
+    mockChrome.tabs.create = async opts => { assert.equal(opts.active, false); return surveyTab; };
+    mockChrome.tabs.get = async () => surveyTab;
+    mockChrome.tabs.query = async () => [surveyTab];
+    await assert.rejects(
+      () => collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: scrapers.scrapeWeeklyCalendar,
+        probeArgs: [true],
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: new AbortController().signal,
+        createdTabIds: new Set(),
+        silent: true
+      }),
+      err => err && err.code === 'SILENT_INTERACTION_REQUIRED'
+    );
+    assert.deepEqual(activatedTabs, []);
+    assert.equal(localStore[vault.VAULT_STORAGE_KEY].failed, false);
+
+    // 3) runSilentRecheck detects room change (F307 -> C201), updates cache + scheduleAlert + badge + notification + cleans up tabs
+    const todayMon = shared.offsetCalendarDate(shared.vietnamDate(), 0);
+    const mondayIso = (await import('../../lib/dates.mjs')).mondayOfIso(todayMon);
+    const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+    localStore.settings = { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 1 };
+    localStore.cachedSchedule = {
+      updatedAt: Date.now() - 3600000,
+      classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      exams: []
+    };
+    const schedTab = { id: 83, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async opts => { assert.equal(opts.active, false); return schedTab; },
+      get: async () => schedTab,
+      update: async (id, opts) => { if (opts?.active) activatedTabs.push(id); return schedTab; },
+      remove: async id => { removedTabs.push(id); }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{
+            result: {
+              from: mondayIso,
+              last: sundayIso,
+              classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'C201', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+            }
+          }];
+        }
+        return [{ result: null }];
+      }
+    };
+    setBadgeText('');
+    const recheckRes = await bgRecheck.runSilentRecheck({ force: true, isBusy: () => false });
+    assert.equal(recheckRes.status, 'ok');
+    assert.equal(recheckRes.changesCount, 1);
+    assert.equal(localStore.scheduleAlert?.kind, 'changes');
+    assert.equal(localStore.scheduleAlert?.total, 1);
+    assert.equal(getBadgeText(), '!');
+    assert.equal(createdNotifs.length, 1);
+    assert.deepEqual(activatedTabs, []);
+    assert(removedTabs.includes(83));
+
+    // 4) Cooldown and busy guards skip cleanly when force=false
+    const busyRes = await bgRecheck.runSilentRecheck({ force: false, isBusy: () => true });
+    assert.equal(busyRes.status, 'skipped');
+    assert.equal(busyRes.reason, 'busy');
+    const coolRes = await bgRecheck.runSilentRecheck({ force: false, isBusy: () => false });
+    assert.equal(coolRes.status, 'skipped');
+    assert.equal(coolRes.reason, 'cooldown');
+
+    // 5) recheck:now rejects non-options sender
+    let rejectedRes;
+    const msgRet = getListeners().messageListener(
+      { type: 'recheck:now' },
+      { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+      r => { rejectedRes = r; }
+    );
+    assert.equal(msgRet, false);
+    assert.equal(rejectedRes, undefined);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.notifications = prevNotif;
+  }
+});
+
+test('v7 Final Fix C1: collectWeeks & collectAllExamTabs wait for ASP.NET postback commit instead of reading pre-postback DOM', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let postbackPolls = 0;
+    let reloaded = false;
+    const scheduleTab = { id: 90, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => scheduleTab,
+      get: async () => scheduleTab,
+      update: async () => scheduleTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          if (!reloaded) {
+            return [{ result: { from: '2026-11-09', last: '2026-11-15', classes: [{ name: 'OLD_SEM', code: '100001', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2026-11-09' }] } }];
+          }
+          return [{ result: { from: '2027-01-11', last: '2027-01-17', classes: [{ name: 'NEW_SEM', code: '200002', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2027-01-11' }] } }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          if (postbackPolls > 0 && !reloaded) {
+            postbackPolls++;
+            if (postbackPolls >= 3) reloaded = true;
+          }
+          return [{
+            result: {
+              pendingTerm: reloaded ? '' : (postbackPolls > 0 ? '20262' : ''),
+              terms: [
+                { value: '20261', label: 'HK1', selected: !postbackPolls },
+                { value: '20262', label: 'HK2', selected: postbackPolls > 0 }
+              ],
+              weeks: reloaded
+                ? [{ value: '1', label: 'W1', fromIso: '2027-01-11', selected: true }]
+                : [{ value: '1', label: 'W1', fromIso: '2026-11-09', selected: true }]
+            }
+          }];
+        }
+        if (func === scrapers.useTimetableControl && args[0] === 'selectTerm') {
+          postbackPolls = 1; // Simulates select.value mutated synchronously BEFORE postback reload completes
+          return [{ result: 'changed' }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    const weeks = await collector.collectWeeks({
+      count: 1,
+      termId: '20262',
+      startIso: null,
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(weeks[0].range.from, '2027-01-11');
+    assert.equal(weeks[0].classes[0].name, 'NEW_SEM');
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});
+
+test('v7 Final Fix I4 & I5: silent mode isolates existing login tab, tracks spawned child tab, and runSilentRecheck mutex blocks concurrent calls', async () => {
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const { collector, scrapers, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+
+  try {
+    // I4a: Silent mode ignores existing user login tab and tracks newly spawned child candidate tab in createdTabIds
+    const userLoginTab = { id: 101, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const childSchedTab = { id: 103, openerTabId: 102, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    const createdTabIds = new Set();
+    let createdBgTab = false;
+    shared.applyRawSettings({ autoPortalLogin: false });
+    mockChrome.tabs = {
+      query: async () => [userLoginTab, childSchedTab],
+      create: async opts => {
+        createdBgTab = true;
+        assert.equal(opts.active, false);
+        return childSchedTab;
+      },
+      get: async () => childSchedTab,
+      update: async () => { throw new Error('Should never activate tab in silent mode'); },
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{ result: { from: '2026-11-09', last: '2026-11-15', classes: [] } }];
+        }
+        return [{ result: null }];
+      }
+    };
+    const landed = await collector.openTargetTab({
+      targetPath: '/tkb2.aspx',
+      targetPageKind: 'schedule',
+      probeFn: scrapers.scrapeWeeklyCalendar,
+      probeArgs: [true],
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds,
+      silent: true
+    });
+    assert.equal(createdBgTab, true);
+    assert.equal(landed.id, 103);
+    assert(createdTabIds.has(103), 'Returned background tab must be tracked in createdTabIds');
+
+    // I5: Two concurrent runSilentRecheck({ force: true }) calls — second must immediately skip as busy (no TOCTOU race)
+    const store = { settings: { autoRecheckHours: 6, weeksToCollect: 1, autoPortalLogin: false } };
+    mockChrome.storage.local.get = async keys => {
+      await new Promise(r => setTimeout(r, 20));
+      return Object.fromEntries([keys].flat().map(k => [k, store[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(store, obj); };
+    const mondayIso = (await import('../../lib/dates.mjs')).mondayOfIso(shared.vietnamDate());
+    const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+    mockChrome.scripting.executeScript = async ({ func }) => {
+      if (func === scrapers.scrapeWeeklyCalendar) {
+        return [{ result: { from: mondayIso, last: sundayIso, classes: [] } }];
+      }
+      return [{ result: null }];
+    };
+    const [r1, r2] = await Promise.all([
+      bgRecheck.runSilentRecheck({ force: true, isBusy: () => false }),
+      bgRecheck.runSilentRecheck({ force: true, isBusy: () => false })
+    ]);
+    assert.equal(r1.status, 'ok');
+    assert.deepEqual(r2, { status: 'skipped', reason: 'busy' });
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+  }
+});
+
+test('v8 Task 1: runSilentRecheck clears stale changes alert on 0 changes and bindNotificationClickHandler clears ! badge with onClearAlert=null', async () => {
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const { scrapers, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevWindows = mockChrome.windows;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevNotif = mockChrome.notifications;
+
+  const mondayIso = (await import('../../lib/dates.mjs')).mondayOfIso(shared.vietnamDate());
+  const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+  const localStore = {
+    settings: { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: false, weeksToCollect: 1 },
+    cachedSchedule: {
+      updatedAt: Date.now() - 3600_000,
+      classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      exams: []
+    },
+    scheduleAlert: { kind: 'changes', total: 2, summary: '2 room changes', ts: Date.now() - 60_000 }
+  };
+  const focusedWindows = [];
+  let notifClickListener = null;
+
+  try {
+    mockChrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      return Object.fromEntries(list.map(k => [k, localStore[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(localStore, obj); };
+    mockChrome.storage.local.remove = async keys => { for (const k of [keys].flat()) delete localStore[k]; };
+    const schedTab = { id: 95, windowId: 7, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async q => (q?.url?.includes('collection.html') ? [{ id: 96, windowId: 42 }] : []),
+      create: async () => schedTab,
+      get: async () => schedTab,
+      update: async () => ({ id: 96, windowId: 42 }),
+      remove: async () => {}
+    };
+    mockChrome.windows = {
+      update: async (id, opts) => { focusedWindows.push({ id, opts }); }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{
+            result: {
+              from: mondayIso,
+              last: sundayIso,
+              classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+            }
+          }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    // 1) Clean run (0 changes) clears prior scheduleAlert (kind: 'changes') and '!' badge
+    setBadgeText('!');
+    const res = await bgRecheck.runSilentRecheck({ force: true, isBusy: () => false });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.changesCount, 0);
+    assert.equal(localStore.scheduleAlert, undefined);
+    assert.equal(getBadgeText(), '');
+
+    // 2) bindNotificationClickHandler(null) clears '!' badge, removes alert, and focuses window
+    localStore.scheduleAlert = { kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() };
+    setBadgeText('!');
+    mockChrome.notifications = {
+      clear: async () => true,
+      onClicked: { addListener(fn) { notifClickListener = fn; } }
+    };
+    const bound = bgRecheck.bindNotificationClickHandler(null);
+    assert.equal(bound, true);
+    assert.equal(typeof notifClickListener, 'function');
+    await notifClickListener(bgRecheck.AUTO_RECHECK_NOTIF_ID);
+    assert.equal(localStore.scheduleAlert, undefined);
+    assert.equal(getBadgeText(), '');
+    assert.deepEqual(focusedWindows, [{ id: 42, opts: { focused: true } }]);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.windows = prevWindows;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.notifications = prevNotif;
+  }
+});
+
+test('v8 Task 1: collectAllExamTabs resolves cleanly on AJAX/UpdatePanel update even if pendingTerm remains set', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let examTerm = '136';
+    let pollsAfterSwitch = 0;
+    const examTab = { id: 97, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => examTab,
+      get: async () => examTab,
+      update: async () => examTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeExamSchedule) {
+          if (examTerm === '137') pollsAfterSwitch++;
+          const ajaxUpdated = pollsAfterSwitch >= 2;
+          return [{
+            result: {
+              termId: examTerm,
+              termName: ajaxUpdated ? 'HK2/2026-2027' : 'HK1/2026-2027',
+              pendingTerm: examTerm === '137' ? '137' : '',
+              kind: 'midterm',
+              availableTabs: ['0'],
+              exams: ajaxUpdated
+                ? [{ name: 'Operating Systems', engName: 'OS', code: '503044', room: 'C202', group: 'Nhóm 2', start: '2027-03-15T08:00:00', duration: 60 }]
+                : [{ name: 'Algorithms', engName: 'Algo', code: '502044', room: 'A707', group: 'Nhóm 1', start: '2026-11-10T08:00:00', duration: 60 }]
+            }
+          }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          return [{ result: { terms: [{ value: '136', label: 'HK1', selected: false }, { value: '137', label: 'HK2', selected: true }], weeks: [] } }];
+        }
+        if (func === scrapers.useExamTermControl) {
+          examTerm = args[0];
+          return [{ result: 'changed' }];
+        }
+        if (func === scrapers.useExamTabControl) return [{ result: 'active' }];
+        return [{ result: null }];
+      }
+    };
+
+    const ac = new AbortController();
+    const guard = setTimeout(() => ac.abort(), 3000);
+    try {
+      const exams = await collector.collectAllExamTabs({
+        termId: '137',
+        onProgress: () => {},
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: ac.signal,
+        createdTabIds: new Set()
+      });
+      assert.equal(exams.length, 1);
+      assert.equal(exams[0].termId, '137');
+      assert.equal(exams[0].exams[0].code, '503044');
+    } finally {
+      clearTimeout(guard);
+    }
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});
+
+test('v8 Task 1: collector retries null probe inspectTab during deadline and bounds isPortalRootUrl post-login stall', async () => {
+  const { collector, scrapers, vault, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevSessionSet = mockChrome.storage.session.set;
+  const prevSessionRemove = mockChrome.storage.session.remove;
+
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+
+  try {
+    mockChrome.storage.local = {
+      get: async key => ({ [key]: localData[key] }),
+      set: async obj => Object.assign(localData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+    };
+    mockChrome.storage.session = {
+      get: async key => ({ [key]: sessionData[key] }),
+      set: async obj => Object.assign(sessionData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+    };
+    vault.setVaultKeyStoreForTests({
+      get: async id => keyMap.get(id) ?? null,
+      set: async (id, val) => { keyMap.set(id, val); },
+      del: async id => { keyMap.delete(id); }
+    });
+
+    // 1) Probe tab returns inspectTab === null on first poll, then valid schedule on second poll
+    let probeInspects = 0;
+    const probeTab = { id: 201, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    let removedProbe = false;
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => probeTab,
+      get: async () => probeTab,
+      update: async () => probeTab,
+      remove: async () => { removedProbe = true; }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          probeInspects++;
+          return [{ result: probeInspects >= 2 ? { from: '2026-11-09', last: '2026-11-15', classes: [] } : null }];
+        }
+        return [{ result: null }];
+      }
+    };
+    shared.applyRawSettings({ autoPortalLogin: false });
+    const landed = await collector.openTargetTab({
+      targetPath: '/tkb2.aspx',
+      targetPageKind: 'schedule',
+      probeFn: scrapers.scrapeWeeklyCalendar,
+      probeArgs: [true],
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set(),
+      silent: true
+    });
+    assert.equal(landed.id, 201);
+    assert.equal(probeInspects, 2);
+    assert.equal(removedProbe, false);
+
+    // 2) Post-login stall on isPortalRootUrl('/') is bounded by autoLoginSilentTimeoutMs
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+    shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+    const loginProbeTab = { id: 202, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const portalTab = { id: 203, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    let createdPortal = false;
+    mockChrome.tabs = {
+      query: async () => (createdPortal ? [portalTab] : []),
+      create: async ({ url }) => {
+        if (url.includes('/tkb2.aspx')) return loginProbeTab;
+        createdPortal = true;
+        return portalTab;
+      },
+      get: async id => (id === loginProbeTab.id ? loginProbeTab : portalTab),
+      update: async () => portalTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.useTimetableControl && args[0] === 'signIn') {
+          return [{ result: true }]; // Stays stuck requiring sign-in even on '/'
+        }
+        if (func === scrapers.fillAndSubmitPortalLogin) {
+          portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+          return [{ result: { status: 'submitted' } }];
+        }
+        return [{ result: null }];
+      }
+    };
+    const ac = new AbortController();
+    const guard = setTimeout(() => ac.abort(), 1500);
+    try {
+      await assert.rejects(
+        () => collector.openTargetTab({
+          targetPath: '/tkb2.aspx',
+          targetPageKind: 'schedule',
+          probeFn: scrapers.scrapeWeeklyCalendar,
+          probeArgs: [true],
+          onStatus: () => {},
+          showSurvey: () => {},
+          signal: ac.signal,
+          createdTabIds: new Set(),
+          autoLoginSilentTimeoutMs: 40,
+          silent: true
+        }),
+        err => err && err.code === 'SILENT_AUTH_REQUIRED'
+      );
+    } finally {
+      clearTimeout(guard);
+    }
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.storage.session.set = prevSessionSet;
+    mockChrome.storage.session.remove = prevSessionRemove;
+  }
+});
