@@ -1,6 +1,6 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.0.0 / Schema v5)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.0 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, Schema v5 data model, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/test pipeline of **TDTU Schedule Exporter (`v2.0.0`)**.
+This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.0`)**.
 
 > **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'`), cross-browser compatibility for Chrome/Edge 105+ and Firefox 140+.
 
@@ -26,26 +26,29 @@ TDTU-Schedule-Exporter/
 │   ├── i18n.mjs                  # Semantic-key translator with cached DOM updates & {placeholder} interpolation
 │   ├── settings.mjs              # Schema v5 migration, sanitization, subject registry, skips, auto-palette, backup
 │   ├── scrapers.mjs              # Self-contained injectable TDTU DOM scrapers/controls/login + parseClassCell
-│   ├── shared.mjs                # Cross-browser ext Proxy, room helper, filters, overlaps, DOM helper h()
+│   ├── shared.mjs                # Cross-browser ext Proxy, filters, overlaps, DOM helper h(), template wiring
+│   ├── templates.mjs             # Pure single-pass event title/description template renderer & TDTU room parser
 │   ├── schedule-cache.mjs        # Serialized storage.local.cachedSchedule write queue (classes & exams)
 │   ├── portal-vault.mjs          # Web Crypto AES-GCM-256 vault (PBKDF2 PIN mode & IndexedDB non-extractable key)
 │   ├── analytics.mjs             # Up Next, weekly workload, free-slot finder, D-N countdown, diffs, clashes
 │   ├── export.mjs                # Unified CalendarItem model -> RFC 5545 ICS (+VTIMEZONE/+VALARM), CSV, Google
 │   ├── timetable-png.mjs         # Pure overlap sub-column grid solver & 2x HiDPI Canvas 2D Dark/Light PNG export
 │   ├── sync-engine.mjs           # Two-phase sync engine (prepare -> plan -> apply) + field diffs & safe purge
-│   ├── google-auth.mjs           # Session-cached OAuth tokens, 401 retry, calendar list & dedicated create
-│   ├── collector.mjs             # Event-driven TDTU tab/portal/survey automation + single-attempt auto-login
+│   ├── google-auth.mjs           # Session-cached OAuth tokens, 401 retry, calendar list, create & connection test
+│   ├── collector.mjs             # Event-driven TDTU portal/semester/week automation + silent mode & auto-login
+│   ├── bg-recheck.mjs            # Silent background auto-recheck runner, cooldown/mutex guards & change alerts
 │   ├── color-popover.mjs         # Reusable 11-color inline subject swatch popover (popup & collection)
-│   ├── schedule-ui.mjs           # Shared Intl formatters, export binder, version badges, 7-day strip, dialogs
+│   ├── schedule-ui.mjs           # Shared formatters, export binder, appearance/theme helper, dialogs
 │   ├── vault-unlock-dialog.mjs   # Accessible modal PIN unlock prompt (Tab focus trap, AbortSignal cleanup)
-│   ├── popup-cards.mjs           # Popup Up Next, Today's Remaining Classes, stale/D-1 alerts, class/exam cards
+│   ├── popup-cards.mjs           # Popup Up Next, Today's Remaining Classes, stale/D-1/changes alerts, cards
 │   ├── popup-sync.mjs            # Popup sync job hydration & start/cancel controller
 │   ├── collection-views.mjs      # Agenda/Grid preview factories, Grid Inspect Popover, search/filter, summaries
 │   ├── collection-sync.mjs       # Collection diff preview, re-entry guarded sync, 1h RAM snapshot persistence
+│   ├── options-appearance.mjs    # Settings UI theme (Dark/Light/System), Minimal mode & template editor/preview
 │   ├── options-subjects.mjs      # Settings subject palette, live search, cached-schedule import, notes/reminders
 │   ├── options-filters.mjs       # Settings schedule filters, skipped-session list/restore, blacklist composer
-│   ├── options-portal.mjs        # Settings collection weeks (1-20), freshness, secret reveal, portal vault UI
-│   └── options-calendar.mjs      # Settings OAuth/calendar pickers, create calendar, safe purge & sync history UI
+│   ├── options-portal.mjs        # Settings collection weeks (1-20), freshness, silent auto-recheck & portal vault UI
+│   └── options-calendar.mjs      # Settings OAuth wizard, connection test, calendar pickers, purge & sync history UI
 ├── styles/
 │   ├── tokens.css                # Shared CSS tokens, mascot, ambient notes, dialogs, color popover, motion
 │   ├── popup.css                 # 320px toolbar popup, Up Next, Today's Remaining, Auto/Manual toggle styles
@@ -78,9 +81,10 @@ Layer 6 (Entries)   : background.js · popup.js · collection.js · options.js
 
 ---
 
-## 2. Settings Schema v5 (`lib/config.mjs`, `lib/settings.mjs`)
+## 2. Settings Schema v6 (`lib/config.mjs`, `lib/settings.mjs`)
 
-All user preferences live under `chrome.storage.local.settings` using `SETTINGS_SCHEMA_VERSION = 5`:
+All user preferences live under `chrome.storage.local.settings` using `SETTINGS_SCHEMA_VERSION = 6` (automatically migrating v1–v5):
+- Added in v6: `uiTheme` (`'dark' | 'light' | 'system'`), `minimalMode` (`boolean`), `titleFormat` adds `'custom'`, `titleTemplate` (max 120 chars), `descriptionTemplate` (max 240 chars), `autoRecheckHours` (`0 | 6 | 12 | 24`), `autoRecheckNotify` (`boolean`).
 
 ```js
 {
@@ -202,6 +206,8 @@ Input Payload
 |---|---|---|
 | `calendar:list` | `options.html` | Requests `calendar.calendarlist.readonly` on demand and returns writable calendars. |
 | `calendar:create` | `options.html` | Requests `calendar.calendars` on demand, creates a dedicated TDTU calendar (`Asia/Ho_Chi_Minh`), returns `{ calendar: { id, summary } }`. |
+| `calendar:test` | `options.html` | Verifies OAuth sign-in & write access (`events.list` under `calendar.events`), returns `{ ok, id, summary, timeZone, accessRole }`. |
+| `recheck:now` | `options.html` | Triggers an immediate non-interactive background recheck (`runSilentRecheck({ force: true })`), returning status & change count. |
 | `history:clear` | `options.html` | Removes `storage.local.syncHistory` and returns `{ cleared: true }`. |
 | `sync:purgePreview` | `options.html` | Runs `scanSyncedEvents({ scope, kind })` under `previewInFlight` lock (zero deletions); returns `{ total, classes, exams, perCalendar }`. |
 | `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
@@ -256,11 +262,12 @@ Input Payload
 
 ## 8. Build, Verification & Local Testing
 
-### Build Packages
+### Build Packages & Store ZIPs
 ```powershell
-node build.js           # builds dist/chrome and dist/firefox
-node build.js chrome    # Chrome/Edge only
-node build.js firefox   # Firefox 140+ only
+node build.js             # builds dist/chrome and dist/firefox
+node build.js all --zip   # builds dist/chrome, dist/firefox + store-ready .zip bundles
+node build.js chrome      # Chrome/Edge only
+node build.js firefox     # Firefox 140+ only
 ```
 To set a custom Firefox add-on ID (which determines the Firefox OAuth Redirect URI):
 ```powershell

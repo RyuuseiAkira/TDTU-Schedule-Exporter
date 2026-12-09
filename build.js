@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// build.js — builds dist/chrome and dist/firefox with zero dependencies and verifies
-// every HTML, CSS, and ES-module import/asset reference + CSP compliance inside each bundle.
+// build.js — builds dist/chrome and dist/firefox with zero dependencies, verifies
+// every HTML, CSS, and ES-module import/asset reference + CSP compliance, and optionally
+// emits store-ready .zip archives via pure Node zlib (--zip).
 //
-//   node build.js            → dist/chrome và dist/firefox
-//   node build.js firefox    → chỉ dist/firefox
-//   node build.js chrome     → chỉ dist/chrome
+//   node build.js                  → dist/chrome and dist/firefox
+//   node build.js all --zip        → dist/chrome, dist/firefox + store .zip bundles
+//   node build.js chrome --zip     → dist/chrome + chrome .zip
+//   node build.js firefox --zip    → dist/firefox + firefox .zip
 
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const ROOT = __dirname;
 const DIST = path.join(ROOT, 'dist');
@@ -57,6 +60,97 @@ function walkFiles(dir, out = []) {
     else out.push(full);
   }
   return out;
+}
+
+const CRC_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// Pure-Node ZIP archive writer (deflate, forward-slash UTF-8 paths, deterministic DOS timestamp).
+function writeZipArchive(sourceDir, outZipPath) {
+  const files = walkFiles(sourceDir)
+    .map(full => ({ full, rel: path.relative(sourceDir, full).replace(/\\/g, '/') }))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
+
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const dosTime = 0;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
+
+  for (const { full, rel } of files) {
+    const raw = fs.readFileSync(full);
+    const deflated = zlib.deflateRawSync(raw, { level: 9 });
+    const useDeflate = deflated.length < raw.length;
+    const body = useDeflate ? deflated : raw;
+    const method = useDeflate ? 8 : 0;
+    const crc = crc32(raw);
+    const nameBuf = Buffer.from(rel, 'utf8');
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(body.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, body);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(body.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + body.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(outZipPath, Buffer.concat([...localParts, centralBuf, eocd]));
 }
 
 function verify(out, manifest) {
@@ -135,7 +229,7 @@ function verify(out, manifest) {
   }
 }
 
-function build(name) {
+function build(name, { emitZip = false } = {}) {
   const out = path.join(DIST, name);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
@@ -144,11 +238,22 @@ function build(name) {
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   verify(out, manifest);
   console.log('✓ dist/' + name);
+  if (emitZip) {
+    const zipName = `tdtu-schedule-exporter-${name}-v${manifest.version}.zip`;
+    const zipPath = path.join(DIST, zipName);
+    writeZipArchive(out, zipPath);
+    console.log('✓ dist/' + zipName);
+  }
 }
 
-const arg = process.argv[2] || 'all';
-const names = arg === 'all' ? Object.keys(targets) : [arg];
+const cliArgs = process.argv.slice(2);
+const emitZip = cliArgs.includes('--zip') || cliArgs.includes('zip');
+const targetArg = cliArgs.find(a => a !== '--zip' && a !== 'zip') || 'all';
+const names = targetArg === 'all' ? Object.keys(targets) : [targetArg];
 for (const n of names) {
-  if (!targets[n]) { console.error('Usage: node build.js [chrome|firefox|all]'); process.exit(1); }
-  build(n);
+  if (!targets[n]) {
+    console.error('Usage: node build.js [chrome|firefox|all] [--zip]');
+    process.exit(1);
+  }
+  build(n, { emitZip });
 }

@@ -33,10 +33,26 @@ const collectionSnapshot = {
   syncedExamPayloads: []
 };
 
+function resolveChromiumPath() {
+  if (process.env.CHROMIUM_PATH && fs.existsSync(process.env.CHROMIUM_PATH)) return process.env.CHROMIUM_PATH;
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/lib/chromium/chromium',
+    '/usr/bin/google-chrome'
+  ];
+  return candidates.find(p => fs.existsSync(p)) || undefined;
+}
+
 (async () => {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || '/usr/lib/chromium/chromium',
+    executablePath: resolveChromiumPath(),
     headless: true
   });
   try {
@@ -57,12 +73,23 @@ const collectionSnapshot = {
       });
       await page.addInitScript(({ language, fixtures, collectionSnapshot }) => {
         const settings = {
-          schemaVersion: 3,
+          schemaVersion: 6,
           language,
+          uiTheme: 'dark',
+          minimalMode: false,
           clientId: '123456789-preview.apps.googleusercontent.com',
           automaticTimetable: false,
           upcomingOnly: false,
           weeksToCollect: 2,
+          showRoomHelper: true,
+          freshnessDays: 7,
+          autoRecheckHours: 0,
+          autoRecheckNotify: true,
+          defaultViewMode: 'agenda',
+          pngTheme: 'dark',
+          titleFormat: 'vi',
+          titleTemplate: '',
+          descriptionTemplate: '',
           subjects: {
             '501042': { color: 'tomato', name: 'Phương pháp lập trình' },
             '502044': { color: 'peacock', name: 'Tổ chức máy tính' },

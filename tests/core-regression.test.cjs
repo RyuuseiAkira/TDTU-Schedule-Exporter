@@ -3634,3 +3634,67 @@ test('v7 Task 6: silent auto-recheck aborts quietly on locked vault/CAPTCHA with
     mockChrome.notifications = prevNotif;
   }
 });
+
+test('v7 Task 7: node build.js all --zip emits valid v2.1.0 Chrome & Firefox ZIP archives with forward slashes and target manifests', () => {
+  const { execFileSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const zlib = require('node:zlib');
+  const root = path.resolve(__dirname, '..');
+
+  execFileSync(process.execPath, [path.join(root, 'build.js'), 'all', '--zip'], { cwd: root, stdio: 'pipe' });
+
+  for (const target of ['chrome', 'firefox']) {
+    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-${target}-v2.1.0.zip`);
+    assert(fs.existsSync(zipPath), `Expected zip archive at ${zipPath}`);
+    const buf = fs.readFileSync(zipPath);
+    assert.equal(buf.readUInt32LE(0), 0x04034b50, 'ZIP must start with local file header');
+
+    // Locate EOCD signature 0x06054b50
+    let eocdOffset = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 1024); i--) {
+      if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
+    }
+    assert(eocdOffset >= 0, 'ZIP must end with EOCD record');
+    const entryCount = buf.readUInt16LE(eocdOffset + 10);
+    const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+    assert(entryCount >= 30, `Expected >= 30 entries in ${target} zip, got ${entryCount}`);
+
+    // Walk central directory and verify forward-slash paths + inflate manifest.json
+    const names = [];
+    let manifestJson = null;
+    let ptr = cdOffset;
+    for (let i = 0; i < entryCount; i++) {
+      assert.equal(buf.readUInt32LE(ptr), 0x02014b50, 'Invalid central directory header');
+      const method = buf.readUInt16LE(ptr + 10);
+      const compSize = buf.readUInt32LE(ptr + 20);
+      const nameLen = buf.readUInt16LE(ptr + 28);
+      const extraLen = buf.readUInt16LE(ptr + 30);
+      const commentLen = buf.readUInt16LE(ptr + 32);
+      const localOffset = buf.readUInt32LE(ptr + 42);
+      const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+      assert(!name.includes('\\'), `ZIP entry must use forward slashes only: ${name}`);
+      names.push(name);
+
+      if (name === 'manifest.json') {
+        const lNameLen = buf.readUInt16LE(localOffset + 26);
+        const lExtraLen = buf.readUInt16LE(localOffset + 28);
+        const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+        const compressed = buf.subarray(dataStart, dataStart + compSize);
+        const raw = method === 8 ? zlib.inflateRawSync(compressed) : compressed;
+        manifestJson = JSON.parse(raw.toString('utf8'));
+      }
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+
+    assert(names.includes('manifest.json'), `${target} zip missing manifest.json`);
+    assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
+    assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
+    assert.equal(manifestJson.version, '2.1.0');
+    if (target === 'chrome') {
+      assert.equal(manifestJson.background.service_worker, 'background.js');
+    } else {
+      assert(manifestJson.browser_specific_settings?.gecko?.id);
+    }
+  }
+});

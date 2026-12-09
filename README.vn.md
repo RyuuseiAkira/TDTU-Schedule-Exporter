@@ -6,7 +6,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.0.0**). Xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng theo môn, nhắc nhở thông minh và cảnh báo trùng lịch.
+Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.0**). Xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
 
 [Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
 
@@ -61,7 +61,10 @@ Dùng nút chuyển chế độ **Tự động / Thủ công** ngay trên popup 
 Khi chọn **Tự động**, bấm **Bắt đầu** (hoặc nhấn `Alt+Shift+S`) để mở tab **Lấy lịch tự động** chuyên biệt. Nếu bạn đã đăng nhập sẵn trên TDTU, tiện ích sẽ đọc lịch nền ngay lập tức; nếu chưa, tiện ích mở Student Portal để bạn đăng nhập (hoặc tự động đăng nhập bằng khoá mã hoá nếu bạn đã bật) và tiếp tục tự động sau đó, kể cả khi gặp trang khảo sát chất lượng giảng dạy.
 
 Trong giao diện này, bạn có thể:
-- Chuyển nhanh giữa **Lịch học** (**1–20 tuần liên tiếp**, hỗ trợ trọn cả học kỳ) và **Lịch thi tự động** (Giữa kỳ, Cuối kỳ, Cuối kỳ lần 2).
+- Chuyển nhanh giữa **Lịch học** (**1–20 tuần liên tiếp**, hỗ trợ trọn cả học kỳ) và **Lịch thi tự động** (Giữa kỳ, Cuối kỳ, Cuối kỳ lần 2), kèm bộ chọn **Học kỳ & Tuần bắt đầu** ngay trên thanh công cụ bên trái.
+- Bật tuỳ chọn **Tự động kiểm tra lịch ngầm** (mỗi 6 / 12 / 24 giờ) trong **Cài đặt → Thu thập & Cổng SV** để phát hiện đổi phòng, GV báo vắng hoặc dạy bù âm thầm mà không làm gián đoạn tab đang xem.
+- Tuỳ chỉnh giao diện **Tối / Sáng / Theo hệ thống**, **Chế độ tối giản** (ẩn linh vật và hiệu ứng nền), cùng **Mẫu tiêu đề & mô tả sự kiện tuỳ chỉnh** có xem trước trực tiếp trong **Cài đặt → Giao diện**.
+- Dùng trình hướng dẫn 4 bước **Kết nối Google Calendar** kèm nút **Kiểm tra kết nối** để xác minh quyền ghi trước khi đồng bộ lần đầu.
 - Chuyển đổi giữa chế độ xem **Danh sách** và **Lưới tuần** (phím tắt `G`, hoặc `[` / `]` để chuyển giữa các tuần).
 - **Bấm vào bất kỳ ô lớp nào trong chế độ Lưới tuần** để mở **hộp chi tiết** xem giờ học, tiết, phòng và gợi ý toà nhà/tầng TDTU, nhóm, ghi chú cá nhân, nhãn trùng lịch/chênh lệch, cùng nút **Đổi màu** và **Bỏ qua buổi này** tại chỗ.
 - Tìm nhanh bằng thanh **Lọc theo môn, mã môn hoặc phòng…**, lọc **Chỉ xem trùng lịch**, hoặc nhảy thẳng về tuần hiện tại bằng nút **Hôm nay**.

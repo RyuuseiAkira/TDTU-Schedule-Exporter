@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.0.0**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, smart reminders, and conflict detection.
+A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.0**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
@@ -61,7 +61,10 @@ Use the **Auto / Manual** mode toggle right inside the popup (or press **`Alt+Sh
 With **Auto** selected, choose **Start** (or press `Alt+Shift+S`) to open the full-tab **Automatic Collection** workspace. If you already have an active TDTU session, the extension reads your schedule in the background right away; otherwise it opens the Student Portal for sign-in (or uses optional encrypted auto sign-in if configured) and continues automatically afterward, including waiting cleanly if a TDTU teaching-quality survey appears.
 
 From the workspace you can:
-- Switch between **Classes** (**1–20 consecutive weeks**, covering a full semester) and **Exam schedule** (Midterms, Finals, Second finals).
+- Switch between **Classes** (**1–20 consecutive weeks**, covering a full semester) and **Exam schedule** (Midterms, Finals, Second finals), with a **Semester & Start-Week Picker** right in the rail.
+- Enable optional **Silent background auto-recheck** (every 6 / 12 / 24 hours) under **Settings → Collection & Portal** to detect room moves, cancellations, and makeup classes quietly without interrupting your active tab.
+- Customize **Dark / Light / Follow system** themes, **Minimal mode** (hide mascot & decorative accents), and **Custom event title/description templates** with live preview under **Settings → Appearance**.
+- Use the interactive 4-step **Google OAuth setup wizard** and **Test connection** button under **Settings → Google Calendar** to verify write access before your first sync.
 - Toggle between **Agenda** and **Grid** timetable views (shortcut `G`, or `[` / `]` to step between weeks).
 - **Click any block in Grid view** to open the **Inspect Popover** with full class times, periods, room & TDTU building/floor hint, group, personal subject note, conflict/diff chips, and inline **Change color** or **Skip this session** actions.
 - Filter instantly with **Quick Search** (by subject name, English name, code, or room), **Conflicts only**, or jump straight to the current week with **Today**.
