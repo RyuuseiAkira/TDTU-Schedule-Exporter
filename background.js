@@ -18,7 +18,7 @@ import {
   purgeOwnedEvents, scanOwnedEvents, validRange
 } from './lib/sync-engine.mjs';
 import {
-  AUTO_RECHECK_ALARM_NAME, AUTO_RECHECK_NOTIF_ID, runSilentRecheck, syncAutoRecheckAlarm
+  AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, runSilentRecheck, syncAutoRecheckAlarm
 } from './lib/bg-recheck.mjs';
 
 export {
@@ -180,19 +180,11 @@ ext.alarms?.onAlarm?.addListener(alarm => {
   }
 });
 
-ext.notifications?.onClicked?.addListener(async notifId => {
-  if (notifId !== AUTO_RECHECK_NOTIF_ID) return;
-  try {
-    await ext.notifications?.clear?.(notifId);
-    await clearScheduleAlert();
-    const baseUrl = ext.runtime.getURL('collection.html');
-    const existing = await ext.tabs.query({ url: baseUrl + '*' }).catch(() => []);
-    if (existing && existing.length) {
-      await ext.tabs.update(existing[0].id, { active: true });
-    } else {
-      await ext.tabs.create({ url: baseUrl });
-    }
-  } catch {}
+bindNotificationClickHandler(clearScheduleAlert);
+ext.permissions?.onAdded?.addListener(perms => {
+  if (perms?.permissions?.includes('notifications')) {
+    bindNotificationClickHandler(clearScheduleAlert);
+  }
 });
 
 ext.storage?.onChanged?.addListener((changes, areaName) => {

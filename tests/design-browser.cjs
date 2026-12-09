@@ -1546,9 +1546,13 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#titleTemplate').fill('{code} · {name} ({room})');
     await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.includes('501042 · Phương pháp lập trình (F307)'));
     assert.match(await page.locator('#templatePreviewExamTitle').innerText(), /Thi: 501042 · Phương pháp lập trình/);
-    // Clicking token chip appends/inserts token
+    // Clicking token chip appends/inserts token with proper space separator (Final Fix I2)
+    await page.locator('#titleTemplate').fill('{code}');
+    await page.locator('#titleTokenBar button[data-token="{name}"]').click();
+    assert.equal(await page.locator('#titleTemplate').inputValue(), '{code} {name}');
+    await page.locator('#titleTemplate').fill('{code} · {name} ({room})');
     await page.locator('#titleTokenBar button[data-token="{group}"]').click();
-    assert.match(await page.locator('#titleTemplate').inputValue(), /\{group\}/);
+    assert.equal(await page.locator('#titleTemplate').inputValue(), '{code} · {name} ({room}) {group}');
     // Custom description template updates live preview
     await page.locator('#descriptionTemplate').fill('{roomHelper} · {periods}');
     await page.waitForFunction(() => document.querySelector('#templatePreviewDesc')?.textContent?.includes('Bldg F · Fl 3 · P1–P3'));
@@ -1633,6 +1637,76 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.match(await page.locator('#staleCacheText').innerText(), /1 room change/);
     assert.match(await page.locator('#staleCacheRefreshBtn').innerText(), /View schedule/);
     await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
+    checks++;
+
+    // ─── 11. v7 Final Fix I1: Light theme WCAG AA contrast (>= 4.5:1) across Options, Popup & Collection ──
+    const assertContrast = async (selector, bgFallback, minRatio = 4.5) => {
+      const info = await page.evaluate(({ sel, fallback }) => {
+        const el = document.querySelector(sel);
+        if (!el) return { missing: true };
+        const parseRgb = str => {
+          const m = String(str || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+          if (!m) return null;
+          return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+        };
+        const lum = ({ r, g, b }) => [r, g, b].map(v => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const fg = parseRgb(getComputedStyle(el).color);
+        let cur = el;
+        let bg = null;
+        while (cur) {
+          const parsed = parseRgb(getComputedStyle(cur).backgroundColor);
+          if (parsed && parsed.a > 0.5) { bg = parsed; break; }
+          cur = cur.parentElement;
+        }
+        if (!bg) bg = parseRgb(fallback);
+        const l1 = Math.max(lum(fg), lum(bg));
+        const l2 = Math.min(lum(fg), lum(bg));
+        return { ratio: (l1 + 0.05) / (l2 + 0.05), fg: getComputedStyle(el).color, bg: `rgb(${bg.r},${bg.g},${bg.b})` };
+      }, { sel: selector, fallback: bgFallback });
+      assert(!info.missing, `Contrast target missing: ${selector}`);
+      assert(info.ratio >= minRatio, `Contrast failure on ${selector}: ${info.ratio.toFixed(2)}:1 < ${minRatio}:1 (fg=${info.fg}, bg=${info.bg})`);
+    };
+
+    // Options light contrast
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...s, uiTheme: 'light', minimalMode: false }));
+      localStorage.setItem('syncHistory', JSON.stringify([{ id: 'h1', ts: Date.now(), kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 2, updated: 0, deleted: 0 }, state: 'done', error: '' }]));
+    });
+    await page.goto('http://localhost/options.html');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.evaluate(() => {
+      document.getElementById('oauthWizard').open = true;
+      document.getElementById('syncHistoryPanel').open = true;
+    });
+    await assertContrast('#syncHistoryPanel summary', 'rgb(255, 255, 255)');
+    await assertContrast('.history-counts', 'rgb(245, 250, 249)');
+    await assertContrast('#oauthWizard summary', 'rgb(255, 255, 255)');
+    await assertContrast('#wizardStep1 .wizard-step-body', 'rgb(245, 250, 249)');
+    await assertContrast('.filter-modes legend', 'rgb(255, 255, 255)');
+
+    // Collection light contrast (desktop & 320px mobile)
+    await page.evaluate(() => {
+      sessionStorage.setItem('collectionUiTheme', 'light');
+      sessionStorage.setItem('collectionMinimalMode', '0');
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await assertContrast('.review-heading h2', 'rgb(242, 247, 247)');
+    await assertContrast('.agenda-day h3', 'rgb(242, 247, 247)');
+    await assertContrast('.agenda-class .class-name', 'rgb(255, 255, 255)');
+    await assertContrast('.agenda-time', 'rgb(255, 255, 255)');
+    await page.locator('#viewGridBtn').click();
+    await page.locator('.grid-period-tag').first().waitFor({ state: 'visible' });
+    await assertContrast('.grid-period-tag', 'rgb(237, 246, 246)');
+    await assertContrast('.grid-period-time', 'rgb(237, 246, 246)');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await assertContrast('.review-week-item', 'rgb(255, 255, 255)');
+    await page.evaluate(() => sessionStorage.removeItem('collectionUiTheme'));
     checks++;
 
     assert.deepEqual(errors, []);

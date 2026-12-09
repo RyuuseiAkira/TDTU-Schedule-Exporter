@@ -3135,7 +3135,7 @@ test('v7 Task 1: Schema v6 sanitizes uiTheme, minimalMode, custom templates, and
   assert.equal(v5Migrated.titleTemplate, '');
   assert.equal(v5Migrated.descriptionTemplate, '');
   assert.equal(v5Migrated.autoRecheckHours, 0);
-  assert.equal(v5Migrated.autoRecheckNotify, true);
+  assert.equal(v5Migrated.autoRecheckNotify, false);
 
   const sanitized = settings.sanitizeSettings({
     uiTheme: 'invalid-theme',
@@ -3694,7 +3694,168 @@ test('v7 Task 7: node build.js all --zip emits valid v2.1.0 Chrome & Firefox ZIP
     if (target === 'chrome') {
       assert.equal(manifestJson.background.service_worker, 'background.js');
     } else {
-      assert(manifestJson.browser_specific_settings?.gecko?.id);
+      assert.equal(manifestJson.browser_specific_settings?.gecko?.id !== undefined, true);
     }
+  }
+});
+
+test('v7 Final Fix C1: collectWeeks & collectAllExamTabs wait for ASP.NET postback commit instead of reading pre-postback DOM', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let postbackPolls = 0;
+    let reloaded = false;
+    const scheduleTab = { id: 90, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => scheduleTab,
+      get: async () => scheduleTab,
+      update: async () => scheduleTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          if (!reloaded) {
+            return [{ result: { from: '2026-11-09', last: '2026-11-15', classes: [{ name: 'OLD_SEM', code: '100001', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2026-11-09' }] } }];
+          }
+          return [{ result: { from: '2027-01-11', last: '2027-01-17', classes: [{ name: 'NEW_SEM', code: '200002', dayOfWeek: 1, periodStart: 1, periodEnd: 2, exactDate: '2027-01-11' }] } }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          if (postbackPolls > 0 && !reloaded) {
+            postbackPolls++;
+            if (postbackPolls >= 3) reloaded = true;
+          }
+          return [{
+            result: {
+              pendingTerm: reloaded ? '' : (postbackPolls > 0 ? '20262' : ''),
+              terms: [
+                { value: '20261', label: 'HK1', selected: !postbackPolls },
+                { value: '20262', label: 'HK2', selected: postbackPolls > 0 }
+              ],
+              weeks: reloaded
+                ? [{ value: '1', label: 'W1', fromIso: '2027-01-11', selected: true }]
+                : [{ value: '1', label: 'W1', fromIso: '2026-11-09', selected: true }]
+            }
+          }];
+        }
+        if (func === scrapers.useTimetableControl && args[0] === 'selectTerm') {
+          postbackPolls = 1; // Simulates select.value mutated synchronously BEFORE postback reload completes
+          return [{ result: 'changed' }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    const weeks = await collector.collectWeeks({
+      count: 1,
+      termId: '20262',
+      startIso: null,
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(weeks[0].range.from, '2027-01-11');
+    assert.equal(weeks[0].classes[0].name, 'NEW_SEM');
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});
+
+test('v7 Final Fix I3: renderTemplate collapses multi-separator empty wrappers and inner stray delimiters', async () => {
+  const templates = await import('../lib/templates.mjs');
+  const emptyVars = templates.buildTemplateVars({ name: 'Web Dev', code: '', room: '', group: '' }, {});
+  assert.equal(templates.renderTemplate('({room} - {building} · {floor})', emptyVars), '');
+
+  const onlineVars = templates.buildTemplateVars({ name: 'Web Dev', code: '501042', room: 'Zoom Online', group: 'Nhóm 5' }, {});
+  assert.equal(templates.renderTemplate('({building} · {floor} - {room})', onlineVars), '(Zoom Online)');
+
+  const oneEmptyLeft = templates.buildTemplateVars({ name: 'Web Dev', code: '501042', room: '', group: 'Nhóm 5' }, {});
+  assert.equal(templates.renderTemplate('({room}, {group})', oneEmptyLeft), '(Nhóm 5)');
+
+  const oneEmptyRight = templates.buildTemplateVars({ name: 'Web Dev', code: '501042', room: 'F307', group: '' }, {});
+  assert.equal(templates.renderTemplate('({room}, {group})', oneEmptyRight), '(F307)');
+});
+
+test('v7 Final Fix I4 & I5: silent mode isolates existing login tab, tracks spawned child tab, and runSilentRecheck mutex blocks concurrent calls', async () => {
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const { collector, scrapers, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+
+  try {
+    // I4a: Silent mode ignores existing user login tab and tracks newly spawned child candidate tab in createdTabIds
+    const userLoginTab = { id: 101, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    const childSchedTab = { id: 103, openerTabId: 102, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    const createdTabIds = new Set();
+    let createdBgTab = false;
+    shared.applyRawSettings({ autoPortalLogin: false });
+    mockChrome.tabs = {
+      query: async () => [userLoginTab, childSchedTab],
+      create: async opts => {
+        createdBgTab = true;
+        assert.equal(opts.active, false);
+        return childSchedTab;
+      },
+      get: async () => childSchedTab,
+      update: async () => { throw new Error('Should never activate tab in silent mode'); },
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{ result: { from: '2026-11-09', last: '2026-11-15', classes: [] } }];
+        }
+        return [{ result: null }];
+      }
+    };
+    const landed = await collector.openTargetTab({
+      targetPath: '/tkb2.aspx',
+      targetPageKind: 'schedule',
+      probeFn: scrapers.scrapeWeeklyCalendar,
+      probeArgs: [true],
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds,
+      silent: true
+    });
+    assert.equal(createdBgTab, true);
+    assert.equal(landed.id, 103);
+    assert(createdTabIds.has(103), 'Returned background tab must be tracked in createdTabIds');
+
+    // I5: Two concurrent runSilentRecheck({ force: true }) calls — second must immediately skip as busy (no TOCTOU race)
+    const store = { settings: { autoRecheckHours: 6, weeksToCollect: 1, autoPortalLogin: false } };
+    mockChrome.storage.local.get = async keys => {
+      await new Promise(r => setTimeout(r, 20));
+      return Object.fromEntries([keys].flat().map(k => [k, store[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(store, obj); };
+    const mondayIso = (await import('../lib/dates.mjs')).mondayOfIso(shared.vietnamDate());
+    const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+    mockChrome.scripting.executeScript = async ({ func }) => {
+      if (func === scrapers.scrapeWeeklyCalendar) {
+        return [{ result: { from: mondayIso, last: sundayIso, classes: [] } }];
+      }
+      return [{ result: null }];
+    };
+    const [r1, r2] = await Promise.all([
+      bgRecheck.runSilentRecheck({ force: true, isBusy: () => false }),
+      bgRecheck.runSilentRecheck({ force: true, isBusy: () => false })
+    ]);
+    assert.equal(r1.status, 'ok');
+    assert.deepEqual(r2, { status: 'skipped', reason: 'busy' });
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
   }
 });

@@ -782,6 +782,13 @@ async function startWorkspace() {
           const nextClasses = weeks.flatMap(w => w.classes);
           const scheduleDiff = diffCachedSchedules(prevClasses, nextClasses);
           await saveCachedSchedule({ classes: nextClasses, replaceRanges: weeks.map(w => w.range) });
+          try {
+            const st = await ext.storage?.local?.get?.('scheduleAlert');
+            if (st?.scheduleAlert?.kind === 'changes' || st?.scheduleAlert?.kind === 'stale') {
+              await ext.storage?.local?.remove?.('scheduleAlert');
+              ext.action?.setBadgeText?.({ text: '' });
+            }
+          } catch {}
           if (!isCurrent()) return;
           cachedSchedule = await loadCachedSchedule();
           if (!isCurrent()) return;

@@ -67,7 +67,13 @@ const els = {
 const renderUpNext = () => renderUpNextCard({ els, cachedSchedule, settings: SETTINGS, actionApi: ext.action });
 const renderStale = () => renderStaleNotice({ els, cachedSchedule, scheduleAlert, settings: SETTINGS });
 
-function clearStaleAlertIfFresh(cache) {
+function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
+  if (clearChanges && scheduleAlert?.kind === 'changes') {
+    scheduleAlert = null;
+    ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
+    ext.action?.setBadgeText?.({ text: '' });
+    return;
+  }
   if (scheduleAlert?.kind !== 'stale') return;
   const freshnessDays = Number(SETTINGS.freshnessDays) || 0;
   const thresholdMs = freshnessDays * 86400000;
@@ -367,7 +373,7 @@ async function handleFetchClick() {
       examSchedule = exams;
       saveCachedSchedule({ exams: exams.exams, replaceExamKinds: [exams.kind] }).then(async () => {
         cachedSchedule = await loadCachedSchedule();
-        clearStaleAlertIfFresh(cachedSchedule);
+        clearStaleAlertIfFresh(cachedSchedule, { clearChanges: true });
         renderUpNext();
         renderStale();
       });
@@ -401,7 +407,7 @@ async function handleFetchClick() {
     const scrapedRange = weekRange(data);
     saveCachedSchedule({ classes: data, replaceRanges: scrapedRange ? [scrapedRange] : null }).then(async () => {
       cachedSchedule = await loadCachedSchedule();
-      clearStaleAlertIfFresh(cachedSchedule);
+      clearStaleAlertIfFresh(cachedSchedule, { clearChanges: true });
       renderUpNext();
       renderStale();
     });

@@ -230,8 +230,14 @@ html[data-theme="light"] .popup-page .btn-primary{background:#0b7a75;border-colo
 html[data-theme="light"] .popup-page .btn-primary:hover:not(:disabled){background:#096561}
 html[data-theme="light"] .popup-page .btn-secondary{background:#f2f8f8;border-color:#b8d1d4;color:#0f2b30}
 html[data-theme="light"] .popup-page .btn-secondary:hover:not(:disabled){background:#e2f1f0;border-color:#0b7a75}
-html[data-theme="light"] .popup-page .class-item{background:#f7fbfb;border-color:#cfe1e3;color:#0f2b30}
-html[data-theme="light"] .popup-page .class-meta{color:#3d5f66}
+html[data-theme="light"] .popup-page .class-card{background:#f7fbfb;border-color:#cfe1e3;color:#0f2b30}
+html[data-theme="light"] .popup-page .class-meta,
+html[data-theme="light"] .popup-page .day-view-tools>span,
+html[data-theme="light"] .popup-page .day-view-hint,
+html[data-theme="light"] .popup-page .destination-description,
+html[data-theme="light"] .popup-page .export-divider{color:#355960}
+html[data-theme="light"] .popup-page .section-label{color:#0f383f}
+html[data-theme="light"] .popup-page #colorHint{color:#6d4508}
 html[data-theme="light"] .popup-page .sync-status.running,
 html[data-theme="light"] .popup-page .status-banner.loading{background:#eaf6f8;color:#114652;border-color:#5ba5b5}
 html.minimal-mode .timetable-panel:after,
