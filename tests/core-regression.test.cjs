@@ -4452,3 +4452,61 @@ test('v8 Task 1: withAuthRetry reads session cache once and dead executeExamSync
     mockChrome.storage.session.get = prevSessionGet;
   }
 });
+
+test('v8 Task 1: getAlarmCompat falls back to callback form on Chrome 105-110 for syncFreshnessAlarm and syncAutoRecheckAlarm', async () => {
+  const { bg } = await modPromise;
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const prevGet = mockChrome.storage.local.get;
+  const prevAlarms = mockChrome.alarms;
+
+  const existingAlarms = new Map();
+  const created = [];
+  let settingsObj = { freshnessDays: 7, autoRecheckHours: 6 };
+
+  try {
+    mockChrome.storage.local.get = async () => ({ settings: settingsObj });
+    // Simulate Chrome 105-110 chrome.alarms.get(name, callback) that throws synchronously if callback is omitted
+    mockChrome.alarms = {
+      get(name, cb) {
+        if (typeof cb !== 'function') {
+          throw new TypeError("Invocation of form alarms.get(string) doesn't match definition alarms.get(string, function)");
+        }
+        queueMicrotask(() => cb(existingAlarms.get(name)));
+      },
+      create(name, info) {
+        created.push({ name, info });
+        existingAlarms.set(name, { name, periodInMinutes: info.periodInMinutes });
+      },
+      clear(name, cb) {
+        existingAlarms.delete(name);
+        if (typeof cb === 'function') queueMicrotask(() => cb(true));
+      },
+      onAlarm: prevAlarms.onAlarm
+    };
+
+    // 1) Initial calls succeed via callback fallback and create alarms
+    const freshRes1 = await bg.syncFreshnessAlarm();
+    const recheckRes1 = await bgRecheck.syncAutoRecheckAlarm();
+    assert.deepEqual(freshRes1, { scheduled: true, periodInMinutes: 360 });
+    assert.deepEqual(recheckRes1, { scheduled: true, periodInMinutes: 360 });
+    assert.equal(created.length, 2);
+
+    // 2) Subsequent calls see existing alarms via callback fallback and skip redundant alarms.create()
+    created.length = 0;
+    const freshRes2 = await bg.syncFreshnessAlarm();
+    const recheckRes2 = await bgRecheck.syncAutoRecheckAlarm();
+    assert.equal(freshRes2.scheduled, true);
+    assert.equal(recheckRes2.scheduled, true);
+    assert.equal(created.length, 0, 'Matching alarms fetched via callback fallback must not be recreated');
+
+    // 3) Changed period triggers recreate
+    settingsObj = { freshnessDays: 7, autoRecheckHours: 12 };
+    const recheckRes3 = await bgRecheck.syncAutoRecheckAlarm();
+    assert.deepEqual(recheckRes3, { scheduled: true, periodInMinutes: 720 });
+    assert.equal(created.length, 1);
+    assert.equal(created[0].info.periodInMinutes, 720);
+  } finally {
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.alarms = prevAlarms;
+  }
+});
