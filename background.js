@@ -10,7 +10,7 @@ import { tr } from './lib/i18n.mjs';
 import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
 import {
   clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
-  readCachedAuth, withAuthRetry, writeCachedAuth
+  readCachedAuth, testCalendarConnection, withAuthRetry, writeCachedAuth
 } from './lib/google-auth.mjs';
 import {
   applySyncPlan, calendarRequest, emptyBreakdown, formatSyncSummary, mergeContiguousWeeks,
@@ -20,7 +20,7 @@ import {
 
 export {
   readCachedAuth, writeCachedAuth, clearCachedToken, getToken,
-  listWritableCalendars, createDedicatedCalendar
+  listWritableCalendars, createDedicatedCalendar, testCalendarConnection
 };
 
 const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
@@ -211,6 +211,14 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     if (!isAllowedSender(sender, ['options.html'])) return false;
     createDedicatedCalendar(message.summary)
       .then(calendar => sendResponse({ calendar }))
+      .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
+
+  if (message?.type === 'calendar:test') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    testCalendarConnection(message.calendarId)
+      .then(result => sendResponse(result))
       .catch(error => sendResponse({ error: error.message }));
     return true;
   }

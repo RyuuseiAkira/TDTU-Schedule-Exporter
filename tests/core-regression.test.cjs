@@ -3258,3 +3258,77 @@ test('v7 Task 1: applyAppearancePrefs and bindSystemThemeListener resolve dark/l
     globalThis.matchMedia = prevMatchMedia;
   }
 });
+
+test('v7 Task 4: testCalendarConnection verifies writable calendar via events.list and calendar:test rejects non-options senders', async () => {
+  const { bg, config } = await modPromise;
+  const prevFetch = globalThis.fetch;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevSessionSet = mockChrome.storage.session.set;
+  const prevAuth = mockChrome.identity.launchWebAuthFlow;
+  let fetchedUrl = '';
+  let authCalled = false;
+  let sessionObj = {};
+
+  try {
+    mockChrome.storage.session.get = async k => ({ [k]: sessionObj[k] });
+    mockChrome.storage.session.set = async o => { Object.assign(sessionObj, o); };
+    mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+      authCalled = true;
+      const state = new URL(url).searchParams.get('state');
+      return `https://demo.chromiumapp.org/#access_token=tok-test&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+    };
+
+    // 1) Rejects invalid clientId before OAuth
+    mockChrome.storage.local.get = async () => ({ settings: { clientId: 'bad-id', calendarId: 'primary' } });
+    await assert.rejects(() => bg.testCalendarConnection('primary'), /Client ID/);
+    assert.equal(authCalled, false);
+
+    // 2) Rejects non-options sender for calendar:test
+    let nonOptionsRes = undefined;
+    const ret = messageListener(
+      { type: 'calendar:test' },
+      { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+      r => { nonOptionsRes = r; }
+    );
+    assert.equal(ret, false);
+    assert.equal(nonOptionsRes, undefined);
+
+    // 3) Happy path: returns { ok: true, id, summary, timeZone, accessRole }
+    mockChrome.storage.local.get = async () => ({
+      settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary' }
+    });
+    globalThis.fetch = async url => {
+      fetchedUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ summary: 'Student Calendar', timeZone: 'Asia/Ho_Chi_Minh', accessRole: 'owner' })
+      };
+    };
+    const res = await bg.testCalendarConnection('primary');
+    assert.equal(authCalled, true);
+    assert(fetchedUrl.includes('/calendar/v3/calendars/primary/events?maxResults=1'), `Unexpected URL: ${fetchedUrl}`);
+    assert.deepEqual(res, {
+      ok: true,
+      id: 'primary',
+      summary: 'Student Calendar',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      accessRole: 'owner'
+    });
+
+    // 4) Rejects read-only calendar
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ summary: 'Holidays', timeZone: 'Asia/Ho_Chi_Minh', accessRole: 'reader' })
+    });
+    await assert.rejects(() => bg.testCalendarConnection('holidays@group.calendar.google.com'), /read-only|write/i);
+  } finally {
+    globalThis.fetch = prevFetch;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.storage.session.set = prevSessionSet;
+    mockChrome.identity.launchWebAuthFlow = prevAuth;
+  }
+});

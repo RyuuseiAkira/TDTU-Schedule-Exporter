@@ -282,13 +282,40 @@
       <input type="text" class="full" id="redirect" readonly>
       <button type="button" class="btn" id="copyRedirect" data-i18n="common.copy">Copy</button>
     </div>
-    <details class="setup-help"><summary><span data-i18n="settings.setupSummary">Get a Google OAuth Client ID</span> <span><span data-i18n="settings.setupOneTime">One-time setup</span></span></summary>
-    <ol>
-      <li><span data-i18n="settings.setupStep1a">Open</span> <a href="https://console.cloud.google.com" target="_blank" rel="noopener noreferrer">console.cloud.google.com</a> <span data-i18n="settings.setupStep1b">→ create a project.</span></li>
-      <li><span data-i18n="settings.setupStep2">APIs &amp; Services → Library → enable</span> <b>Google Calendar API</b>.</li>
-      <li><span data-i18n="settings.setupStep3">OAuth consent screen → External → add your email to</span> <b>Test users</b>.</li>
-      <li><span data-i18n="settings.setupStep4a">Credentials → Create → OAuth client ID → select</span> <b>Web application</b> <span data-i18n="settings.setupStep4b">→ paste the Redirect URI above.</span></li>
-      <li><span data-i18n="settings.setupStep5">Copy your Client ID and paste it into the field above.</span></li>
+    <details id="oauthWizard" class="setup-help oauth-wizard"><summary><span data-i18n="settings.setupSummary">Get a Google OAuth Client ID</span> <span id="oauthWizardBadge"><span data-i18n="settings.setupOneTime">One-time setup</span></span></summary>
+    <ol class="wizard-steps">
+      <li id="wizardStep1" class="wizard-step">
+        <span class="wizard-step-num" aria-hidden="true">1</span>
+        <div class="wizard-step-body">
+          <span data-i18n="settings.wizardStep1">Copy the Redirect URI above so you can paste it into Google Cloud.</span>
+          <button type="button" class="btn wizard-inline-btn" id="wizardCopyRedirectBtn" data-i18n="settings.wizardCopyUriBtn">Copy Redirect URI</button>
+        </div>
+      </li>
+      <li id="wizardStep2" class="wizard-step">
+        <span class="wizard-step-num" aria-hidden="true">2</span>
+        <div class="wizard-step-body">
+          <span data-i18n="settings.setupStep1a">Open</span> <a href="https://console.cloud.google.com" target="_blank" rel="noopener noreferrer">console.cloud.google.com</a> <span data-i18n="settings.setupStep1b">→ create a project.</span>
+          <span data-i18n="settings.setupStep2">APIs &amp; Services → Library → enable</span> <b>Google Calendar API</b>.
+          <span data-i18n="settings.setupStep3">OAuth consent screen → External → add your email to</span> <b>Test users</b>.
+          <span data-i18n="settings.setupStep4a">Credentials → Create → OAuth client ID → select</span> <b>Web application</b> <span data-i18n="settings.setupStep4b">→ paste the Redirect URI above.</span>
+        </div>
+      </li>
+      <li id="wizardStep3" class="wizard-step">
+        <span class="wizard-step-num" aria-hidden="true">3</span>
+        <div class="wizard-step-body">
+          <span data-i18n="settings.setupStep5">Copy your Client ID and paste it into the field above.</span>
+        </div>
+      </li>
+      <li id="wizardStep4" class="wizard-step">
+        <span class="wizard-step-num" aria-hidden="true">4</span>
+        <div class="wizard-step-body">
+          <span data-i18n="settings.wizardStep4">Verify OAuth sign-in and write access to your selected calendar.</span>
+          <div class="wizard-test-row">
+            <button type="button" class="btn wizard-inline-btn" id="testCalendarConnBtn" data-i18n="settings.testConnBtn">Test connection</button>
+            <span id="calendarConnStatus" class="conn-status" role="status" aria-live="polite" hidden></span>
+          </div>
+        </div>
+      </li>
     </ol></details>
 
     <div id="purgePanel" class="purge-panel">

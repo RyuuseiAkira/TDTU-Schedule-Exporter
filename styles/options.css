@@ -41,6 +41,17 @@
 .settings-page .reminder-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,260px));gap:12px 20px;margin-top:4px}
 .settings-page .reminder-grid select{max-width:none}
 .settings-page .appearance-toggle{margin-top:8px}
+.oauth-wizard .wizard-steps{list-style:none;padding:0;margin:12px 0 0;display:flex;flex-direction:column;gap:10px}
+.wizard-step{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:8px;border:1px solid #2b525a;background:#0e272e}
+.wizard-step.is-done{border-color:#357c6c;background:#11312f}
+.wizard-step-num{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;background:#1c454e;color:#c9f2ec}
+.wizard-step.is-done .wizard-step-num{background:#2d7d66;color:#edfff9}
+.wizard-step-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.55}
+.wizard-inline-btn{align-self:flex-start;min-height:34px!important;padding:6px 11px!important}
+.wizard-test-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.conn-status{font-size:12px;font-weight:600;color:#a5d4cf;overflow-wrap:anywhere}
+.conn-status.is-ok{color:var(--ok)}
+.conn-status.is-error{color:var(--err)}
 .template-panel{margin:14px 0 8px;padding:14px 16px;border:1px solid #2f575f;border-radius:10px;background:#102b32;display:flex;flex-direction:column;gap:12px}
 .template-field label{margin-top:0}
 .token-bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -389,6 +400,11 @@ html[data-theme="light"] .template-preview-kind{background:#dff2f0;color:#095955
 html[data-theme="light"] .template-preview-kind.is-exam{background:#fce2ef;color:#9d174d}
 html[data-theme="light"] .template-preview-copy strong{color:#0f2b30}
 html[data-theme="light"] .template-preview-copy small{color:#3d5f66}
+html[data-theme="light"] .wizard-step{background:#f5faf9;border-color:#c4dadb}
+html[data-theme="light"] .wizard-step.is-done{background:#eefaf4;border-color:#68b896}
+html[data-theme="light"] .wizard-step-num{background:#dff0ef;color:#0f4c49}
+html[data-theme="light"] .wizard-step.is-done .wizard-step-num{background:#166534;color:#ffffff}
+html[data-theme="light"] .conn-status{color:#3d5f66}
 html[data-theme="light"] .settings-page .filter-toggle input{background:#c5dadc;border-color:#a5c2c6}
 html[data-theme="light"] .settings-page .filter-toggle input:checked{background:#0b7a75;border-color:#0b7a75}
 html[data-theme="light"] .settings-count{background:#e6f4f3;border-color:#bfd5d8;color:#0e4442}

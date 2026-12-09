@@ -120,6 +120,9 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
                 calendar: { id: 'created-tdtu@group.calendar.google.com', summary: msg.summary || 'TDTU Schedule' }
               };
             }
+            if (msg?.type === 'calendar:test') {
+              return { ok: true, id: msg.calendarId || 'primary', summary: 'TDTU Schedule', timeZone: 'Asia/Ho_Chi_Minh', accessRole: 'owner' };
+            }
             if (msg?.type === 'sync:purgePreview') {
               window.lastPurgePreview = msg;
               return { total: 4, classes: 3, exams: 1 };
@@ -1553,6 +1556,15 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.trim() === 'Phương pháp lập trình');
     await page.locator('#titleFormat').selectOption('vi');
     await page.locator('#descriptionTemplate').fill('');
+    checks++;
+
+    // ─── 8. v7 Task 4: Guided Google OAuth Wizard & Live Connection Test ─────
+    await page.locator('#clientId').fill('12345-wizard.apps.googleusercontent.com');
+    await page.waitForFunction(() => document.querySelector('#wizardStep3')?.classList.contains('is-done'));
+    await page.evaluate(() => { const w = document.querySelector('#oauthWizard'); if (w) w.open = true; });
+    await page.locator('#testCalendarConnBtn').click();
+    await page.locator('#calendarConnStatus').filter({ hasText: /Connected to “TDTU Schedule” \(Asia\/Ho_Chi_Minh\)/ }).waitFor();
+    assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true);
     checks++;
 
     assert.deepEqual(errors, []);
