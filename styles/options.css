@@ -310,3 +310,67 @@ code{font-size:11px;background:#21424a;color:#d0e8e8;border-radius:4px;padding:2
   .settings-page .filter-toggle input{appearance:auto}
   .settings-page .filter-toggle input:before{display:none}
 }
+
+/* Light theme overrides for Settings */
+html[data-theme="light"] .settings-page{background-color:#f2f7f7;background-image:linear-gradient(135deg,#f6fbfb 0%,#eaf3f4 100%);color:#0f2b30}
+html[data-theme="light"] .settings-page:before{opacity:.22}
+html[data-theme="light"] .settings-header{border-bottom-color:#c6dbdd}
+html[data-theme="light"] .settings-header .mascot-head:before{background:#d7efed}
+html[data-theme="light"] .settings-header .eyebrow,
+html[data-theme="light"] .sub,
+html[data-theme="light"] .settings-header .autosave,
+html[data-theme="light"] .settings-page .hint,
+html[data-theme="light"] .settings-page label,
+html[data-theme="light"] .settings-page .subject-field,
+html[data-theme="light"] .settings-page .subject-palette,
+html[data-theme="light"] .settings-page .subject-reminder-wrap,
+html[data-theme="light"] .settings-page .filter-toggle small,
+html[data-theme="light"] .settings-page .filter-setting small,
+html[data-theme="light"] .settings-page .filter-scope,
+html[data-theme="light"] .settings-ambience{color:#3d5f66}
+html[data-theme="light"] .save-dot{background:#0b7a75}
+html[data-theme="light"] .settings-page .settings-nav a{color:#355960}
+html[data-theme="light"] .settings-nav a:hover,
+html[data-theme="light"] .settings-nav a:focus-visible{color:#0f2b30;background:#e3f1f1}
+html[data-theme="light"] .settings-nav .ui-icon{color:#3f6c72}
+html[data-theme="light"] .settings-nav a[aria-current=location]{background:#d7efed;color:#083d3b;box-shadow:inset 2px 0 #0b7a75}
+html[data-theme="light"] .settings-nav a[aria-current=location] .ui-icon{color:#0b7a75}
+html[data-theme="light"] .settings-page section{border-bottom-color:#c6dbdd}
+html[data-theme="light"] .settings-page h2 .ui-icon{color:#0b7a75}
+html[data-theme="light"] .settings-page input[type=text],
+html[data-theme="light"] .settings-page input[type=password],
+html[data-theme="light"] .settings-page input[type=search],
+html[data-theme="light"] .settings-page input[type=number],
+html[data-theme="light"] .settings-page select,
+html[data-theme="light"] .settings-page select.subject-reminder{background:#ffffff;border-color:#b7cfd2;color:#0f2b30}
+html[data-theme="light"] .settings-page input::placeholder{color:#5a7a80}
+html[data-theme="light"] .settings-page input:focus,
+html[data-theme="light"] .settings-page select:focus{border-color:#0b7a75}
+html[data-theme="light"] .settings-page #subjects .row{border-bottom-color:#cde0e2}
+html[data-theme="light"] .settings-page .dot.sel{border-color:#0f2b30;box-shadow:0 0 0 3px #ffffff inset,0 0 0 1px #0b7a75}
+html[data-theme="light"] .settings-page .btn{background:#ffffff;border-color:#acc8cc;color:#0f2b30}
+html[data-theme="light"] .settings-page .btn:hover:not(:disabled){background:#e4f3f2;border-color:#0b7a75;color:#083836}
+html[data-theme="light"] .settings-page .btn-danger{background:#fff1f7;border-color:#d46d9d;color:#9d174d}
+html[data-theme="light"] .settings-page .btn-danger:hover:not(:disabled){background:#fce2ef;border-color:#b31d6b}
+html[data-theme="light"] .settings-page .subject-action,
+html[data-theme="light"] .settings-page .icon-action,
+html[data-theme="light"] .settings-page .stepper-btn,
+html[data-theme="light"] .settings-page .reveal{background:#ffffff;border-color:#b9d1d4;color:#234d54}
+html[data-theme="light"] .settings-page .subject-action:hover:not(:disabled),
+html[data-theme="light"] .settings-page .stepper-btn:hover:not(:disabled),
+html[data-theme="light"] .settings-page .reveal:hover{background:#e4f3f2;border-color:#0b7a75;color:#0f2b30}
+html[data-theme="light"] .settings-page .filter-toggle,
+html[data-theme="light"] .settings-page .filter-setting,
+html[data-theme="light"] .portal-login-panel,
+html[data-theme="light"] .purge-panel,
+html[data-theme="light"] .sync-history-panel,
+html[data-theme="light"] .skipped-sessions-block,
+html[data-theme="light"] .filter-composer,
+html[data-theme="light"] .setup-help{background:#ffffff;border-color:#c4dadb;color:#0f2b30}
+html[data-theme="light"] .settings-page .filter-toggle input{background:#c5dadc;border-color:#a5c2c6}
+html[data-theme="light"] .settings-page .filter-toggle input:checked{background:#0b7a75;border-color:#0b7a75}
+html[data-theme="light"] .settings-count{background:#e6f4f3;border-color:#bfd5d8;color:#0e4442}
+html[data-theme="light"] .history-item,
+html[data-theme="light"] .skipped-session-item{background:#f5faf9;border-color:#cfe1e3}
+html[data-theme="light"] #saved{background:#0f2b30;color:#ffffff;border-color:#0b7a75}
+html[data-theme="light"] #saved.error{background:#9d174d;color:#ffffff;border-color:#c93d80}

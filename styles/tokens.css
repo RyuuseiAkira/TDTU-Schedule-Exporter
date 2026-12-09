@@ -94,3 +94,44 @@ html:has(.format-dialog[open]){overflow:hidden}
 @media(forced-colors:active){
   body:before{display:none}
 }
+
+/* Light theme tokens & shared dialogs/popovers */
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f2f7f7;--surface:#ffffff;--surface2:#e6f1f1;--border:#bfd5d8;
+  --accent:#0b7a75;--accent2:#085f5b;--text:#0f2b30;--text-dim:#3d5f66;--dim:#3d5f66;
+  --success:#166534;--ok:#166534;--error:#a91d63;--err:#a91d63;
+  scrollbar-color:#8cb2b8 #e6f1f1;
+}
+html[data-theme="light"] input{caret-color:#0b7a75}
+html[data-theme="light"] ::selection{background:#c94284;color:#fff}
+html[data-theme="light"] button:focus-visible,
+html[data-theme="light"] a:focus-visible,
+html[data-theme="light"] input:focus-visible,
+html[data-theme="light"] summary:focus-visible,
+html[data-theme="light"] select:focus-visible{outline:2px solid #0b7a75;outline-offset:3px}
+html[data-theme="light"] .spinner{border-color:#0b7a7533;border-top-color:#0b7a75}
+html[data-theme="light"] .format-dialog{background:#ffffff;color:#0f2b30;border-color:#78b7b3;box-shadow:0 16px 40px #00000024}
+html[data-theme="light"] .format-dialog::backdrop{background:#0b232859}
+html[data-theme="light"] .format-dialog>p{color:#3d5f66}
+html[data-theme="light"] .format-option{background:#f5faf9;border-color:#bfd5d8;color:#0f2b30}
+html[data-theme="light"] .format-option:hover:not(:disabled){background:#e6f4f2;border-color:#0b7a75}
+html[data-theme="light"] .format-option small{color:#3f6269}
+html[data-theme="light"] .format-option>span:last-child{color:#0b7a75}
+html[data-theme="light"] .format-badge{background:#d7f1ee;color:#095d59}
+html[data-theme="light"] .format-badge.csv{background:#fce2ef;color:#9d174d}
+html[data-theme="light"] .format-badge.png{background:#dcf0fb;color:#0c537a}
+html[data-theme="light"] .format-cancel{color:#2d5057}
+html[data-theme="light"] .format-cancel:hover{background:#0f2b3010}
+html[data-theme="light"] .color-popover{background:#ffffff;border-color:#98c4c7;box-shadow:0 12px 30px #00000024}
+html[data-theme="light"] .color-popover-head{color:#0f2b30}
+html[data-theme="light"] .color-popover-close{color:#41656c}
+html[data-theme="light"] .color-popover-close:hover{background:#e4f1f1;color:#0f2b30}
+html[data-theme="light"] .color-swatch[aria-pressed=true]{border-color:#0f2b30;box-shadow:0 0 0 3px #ffffff inset,0 0 0 1px #0b7a75}
+
+/* Minimal academic mode */
+html.minimal-mode .mascot-head,
+html.minimal-mode .ambient-notes,
+html.minimal-mode body:before{display:none!important}
+html.minimal-mode .app-brand h1{text-shadow:none!important}
+html.minimal-mode .app-brand h1 small{display:none}

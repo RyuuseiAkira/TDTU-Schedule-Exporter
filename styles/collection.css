@@ -336,3 +336,74 @@ button.week-day[aria-pressed=true]{background:#224a53;border-color:#ef9cc8;box-s
   .agenda-status-col{grid-column:1;justify-content:flex-start}
   .badge.conflict{white-space:normal}
 }
+
+/* Light theme overrides for Collection Workspace */
+html[data-theme="light"] .collection-page{background-color:#f2f7f7;background-image:linear-gradient(135deg,#f6fbfb 0%,#ebf3f4 100%);color:#0f2b30}
+html[data-theme="light"] .collection-page:before{opacity:.22}
+html[data-theme="light"] .collection-page .app-header{background:#ffffff;border-bottom-color:#c6dbdd}
+html[data-theme="light"] .collection-page .app-brand h1{color:#0f2b30}
+html[data-theme="light"] .collection-page .app-brand h1 small{color:#0b7a75}
+html[data-theme="light"] .collection-page .app-brand>span{color:#3d5f66}
+html[data-theme="light"] .collection-page .mode-switch,
+html[data-theme="light"] .view-switch,
+html[data-theme="light"] .png-theme-toggle{background:#eaf3f4;border-color:#c2d8da}
+html[data-theme="light"] .collection-page .mode-tab,
+html[data-theme="light"] .view-tab,
+html[data-theme="light"] .png-theme-btn{color:#365a61}
+html[data-theme="light"] .collection-page .mode-tab:hover:not(:disabled),
+html[data-theme="light"] .view-tab:hover:not(:disabled),
+html[data-theme="light"] .png-theme-btn:hover:not(:disabled){color:#0f2b30}
+html[data-theme="light"] .collection-page .mode-tab[aria-pressed=true],
+html[data-theme="light"] .view-tab[aria-pressed=true],
+html[data-theme="light"] .png-theme-btn[aria-pressed=true]{background:#0b7a75;color:#ffffff}
+html[data-theme="light"] .collection-page .version{background:#fce8f2;border-color:#c93d80;color:#9d174d}
+html[data-theme="light"] .collection-page #settingsBtn{background:#f5faf9;border-color:#bfd5d8;color:#1e4d55}
+html[data-theme="light"] .collection-page #settingsBtn:hover{background:#e4f3f2;border-color:#0b7a75;color:#0f2b30}
+html[data-theme="light"] .review-status-card{background:#ffffff;border-color:#bfd5d8}
+html[data-theme="light"] .review-shell[data-phase=error] .review-status-card{background:#fff3f8;border-color:#d45b92}
+html[data-theme="light"] .review-shell[data-phase=synced] .review-status-card{background:#eefaf4;border-color:#4ba883}
+html[data-theme="light"] .collection-page .talk .mascot-head{background:#e4f3f2}
+html[data-theme="light"] .collection-page .status-banner{color:#0f2b30}
+html[data-theme="light"] .collection-page .status-banner.loading{color:#0d5666}
+html[data-theme="light"] .collection-page .status-banner.success{color:#166534}
+html[data-theme="light"] .collection-page .status-banner.error{color:#9d174d}
+html[data-theme="light"] .collection-page .btn-primary{background:#0b7a75;border-color:#096561;color:#ffffff;box-shadow:0 2px 8px #0000001f}
+html[data-theme="light"] .collection-page .btn-primary:hover:not(:disabled){background:#096561}
+html[data-theme="light"] .collection-page .btn-secondary{background:#ffffff;border-color:#b8d1d4;color:#0f2b30}
+html[data-theme="light"] .collection-page .btn-secondary:hover:not(:disabled){background:#e7f4f3;border-color:#0b7a75;color:#0a262b}
+html[data-theme="light"] .review-sync-hint,
+html[data-theme="light"] .review-week-info,
+html[data-theme="light"] .review-cutoff,
+html[data-theme="light"] .review-last-synced,
+html[data-theme="light"] .review-weeks-header{color:#3d5f66}
+html[data-theme="light"] .review-weeks-nav{border-top-color:#c8dcde}
+html[data-theme="light"] .review-weeks-total{background:#e8f4f3;border-color:#bfd5d8;color:#0e3e3d}
+html[data-theme="light"] .review-week-item{color:#2c5057}
+html[data-theme="light"] .review-week-item:hover{background:#e9f4f4;border-color:#bfd5d8;color:#0f2b30}
+html[data-theme="light"] .review-week-item.is-active{background:#dff2f0;border-color:#0b7a75;color:#0a2c31}
+html[data-theme="light"] .review-week-item-copy small{color:#41656c}
+html[data-theme="light"] .review-week-pill{background:#eaf4f4;border-color:#bfd5d8;color:#114247}
+html[data-theme="light"] .review-week-pill.conflict{background:#fce8f2;border-color:#d46d9d;color:#9d174d}
+html[data-theme="light"] .review-week-pill.synced{background:#e3f7ee;border-color:#68b896;color:#166534}
+html[data-theme="light"] .review-arrow{background:#ffffff;border-color:#bfd5d8;color:#154249}
+html[data-theme="light"] .review-arrow:hover:not(:disabled){background:#e5f3f2;border-color:#0b7a75}
+html[data-theme="light"] .schedule-filter-bar,
+html[data-theme="light"] .review-day-controls,
+html[data-theme="light"] .week-summary-chip{background:#ffffff;border-color:#c4dadb;color:#0f2b30}
+html[data-theme="light"] .schedule-filter-input{background:#ffffff;border-color:#bfd5d8;color:#0f2b30}
+html[data-theme="light"] .schedule-filter-chip{background:#f1f8f8;border-color:#bfd5d8;color:#1d4950}
+html[data-theme="light"] .schedule-filter-chip[aria-pressed="true"]{background:#fce8f2;border-color:#c93d80;color:#9d174d}
+html[data-theme="light"] .agenda-day-heading{color:#15444b;border-bottom-color:#c8dcde}
+html[data-theme="light"] .agenda-class{background:#ffffff;border-color:#c5dadc;color:#0f2b30}
+html[data-theme="light"] .agenda-class:hover{border-color:#7db9b5}
+html[data-theme="light"] .class-meta,
+html[data-theme="light"] .agenda-time-col{color:#3d5f66}
+html[data-theme="light"] .timetable-grid-wrap{background:#ffffff;border-color:#c4dadb}
+html[data-theme="light"] .grid-head-cell,
+html[data-theme="light"] .grid-period-cell{background:#edf6f6;color:#1b474e;border-color:#cde0e2}
+html[data-theme="light"] .grid-cell{border-color:#dceaea}
+html[data-theme="light"] .grid-inspect-popover{background:#ffffff;border-color:#8cbec0;color:#0f2b30;box-shadow:0 12px 30px #00000024}
+html[data-theme="light"] .grid-inspect-code,
+html[data-theme="light"] .grid-inspect-details{color:#3d5f66}
+html[data-theme="light"] .skipped-sessions-bar{background:#fef8e7;border-color:#d4a23d;color:#6d4508}
+html[data-theme="light"] .overlap-warning{background:#fff2f7;border-color:#d46d9d;color:#8e1751}

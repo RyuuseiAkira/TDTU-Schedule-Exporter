@@ -166,8 +166,10 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       if (!isCollectionEntry) return;
 
       window.collectionSettings = {
-        schemaVersion: 5,
+        schemaVersion: 6,
         language: sessionStorage.getItem('collectionLanguage') || 'en',
+        uiTheme: sessionStorage.getItem('collectionUiTheme') || 'dark',
+        minimalMode: sessionStorage.getItem('collectionMinimalMode') === '1',
         weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
         clientId: '12345-demo.apps.googleusercontent.com',
         upcomingOnly: false,
@@ -746,7 +748,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#freshnessDays').selectOption('3');
     await page.waitForTimeout(450);
     const savedV5 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
-    assert.equal(savedV5.schemaVersion, 5);
+    assert.equal(savedV5.schemaVersion, 6);
     assert.equal(savedV5.titleFormat, 'code-vi');
     assert.equal(savedV5.classReminder, '15');
     assert.equal(savedV5.examReminder, '60');
@@ -902,7 +904,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.locator('#exportSettingsBtn').click();
     const exportDl = await exportWait;
     const exportedJson = JSON.parse(fs.readFileSync(await exportDl.path(), 'utf8'));
-    assert.equal(exportedJson.version, 5);
+    assert.equal(exportedJson.version, 6);
     assert.equal('clientId' in exportedJson.settings, false);
     exportedJson.settings.weeksToCollect = 12;
     const importPath = path.join(artifactDir, 'test-import-v5.json');
@@ -1461,6 +1463,70 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
     await page.locator('#workspace[data-phase="ready"]').waitFor();
     assert.equal(await page.locator('#retryBtn').isVisible(), false);
+    checks++;
+
+    // ─── 6. v7 Task 2: Light/System Theme & Minimal Mode across all 3 pages ───
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.locator('#uiTheme').waitFor({ timeout: 2500 });
+    await page.locator('#uiTheme').selectOption('light');
+    await page.locator('#minimalMode').check();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+    const minimalOptState = await page.evaluate(() => ({
+      mascotDisplay: getComputedStyle(document.querySelector('.mascot-head')).display,
+      notesDisplay: getComputedStyle(document.querySelector('.ambient-notes')).display,
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      saved: JSON.parse(localStorage.getItem('settings') || '{}')
+    }));
+    assert.equal(minimalOptState.mascotDisplay, 'none');
+    assert.equal(minimalOptState.notesDisplay, 'none');
+    assert.equal(minimalOptState.overflow, false);
+    assert.equal(minimalOptState.saved.uiTheme, 'light');
+    assert.equal(minimalOptState.saved.minimalMode, true);
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+
+    // Popup applies Light + Minimal mode and reacts live to storage.onChanged
+    await page.goto('http://localhost/popup.html');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.evaluate(async () => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: 'dark', minimalMode: false } });
+    });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !document.documentElement.classList.contains('minimal-mode'));
+    await page.evaluate(async () => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: 'light', minimalMode: true } });
+    });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+
+    // Collection applies Light + Minimal mode cleanly at 1100px and 320px
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.setItem('collectionUiTheme', 'light');
+      sessionStorage.setItem('collectionMinimalMode', '1');
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] }],
+        examTabs: [],
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, uiTheme: 'dark', minimalMode: false }));
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !document.documentElement.classList.contains('minimal-mode'));
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, uiTheme: 'light', minimalMode: true }));
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.documentElement.classList.contains('minimal-mode'));
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.evaluate(() => {
+      sessionStorage.removeItem('collectionUiTheme');
+      sessionStorage.removeItem('collectionMinimalMode');
+    });
     checks++;
 
     assert.deepEqual(errors, []);

@@ -7,7 +7,8 @@ import {
 import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
 import {
-  bindExportActions, formatAge, hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
+  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, formatAge,
+  hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
@@ -38,6 +39,8 @@ function setStatus(type, msg) {
 async function startWorkspace() {
   const stored = await ext.storage.local.get(['settings', 'syncJob', 'syncHistory']);
   applyRawSettings(stored?.settings);
+  applyAppearancePrefs(SETTINGS);
+  bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
   recoverExpiredSyncJob(stored?.syncJob);
 
@@ -578,6 +581,7 @@ async function startWorkspace() {
           if (SETTINGS.pngTheme !== prevDefaultPng) {
             setPngTheme(SETTINGS.pngTheme);
           }
+          applyAppearancePrefs(SETTINGS);
           applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
           renderLastSynced();
           if (!weeks.length && !examTabs.length) { render(); return; }

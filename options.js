@@ -12,6 +12,7 @@ import { createSubjectsSectionController } from './lib/options-subjects.mjs';
 import { createFiltersSectionController } from './lib/options-filters.mjs';
 import { bindSecretReveal, createPortalSectionController } from './lib/options-portal.mjs';
 import { createCalendarSectionController } from './lib/options-calendar.mjs';
+import { createAppearanceSectionController } from './lib/options-appearance.mjs';
 
 const $ = id => document.getElementById(id);
 
@@ -92,6 +93,11 @@ const calendarCtrl = createCalendarSectionController({
   showNotice: showSettingsNotice
 });
 
+const appearanceCtrl = createAppearanceSectionController({
+  scheduleSave: save,
+  flushSave
+});
+
 function renderReminderOptions() {
   for (const id of ['classReminder', 'examReminder']) {
     const sel = $(id);
@@ -105,6 +111,7 @@ function renderReminderOptions() {
 
 function render({ skipVaultStatus = false } = {}) {
   renderReminderOptions();
+  appearanceCtrl.render();
   subjectsCtrl.render();
   filtersCtrl.render();
   portalCtrl.render();
@@ -130,6 +137,7 @@ function collectCurrentSettings() {
     defaultViewMode: $('defaultViewMode').value === 'grid' ? 'grid' : 'agenda',
     pngTheme: $('pngTheme').value === 'light' ? 'light' : 'dark',
     showRoomHelper: $('showRoomHelper').checked,
+    ...appearanceCtrl.readValues(),
     ...filtersCtrl.getValues(),
     ...portalCtrl.getValues(),
     ...calendarCtrl.getValues()
@@ -178,6 +186,7 @@ function loadIntoUI(s, { skipVaultStatus = false } = {}) {
   $('defaultViewMode').value = s.defaultViewMode === 'grid' ? 'grid' : 'agenda';
   $('pngTheme').value = s.pngTheme === 'light' ? 'light' : 'dark';
   $('showRoomHelper').checked = s.showRoomHelper !== false;
+  appearanceCtrl.load(s);
   subjectsCtrl.load(s);
   filtersCtrl.load(s);
   portalCtrl.load(s);

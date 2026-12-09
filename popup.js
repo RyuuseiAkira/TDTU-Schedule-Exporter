@@ -10,7 +10,8 @@ import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
 import { sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar } from './lib/scrapers.mjs';
 import { buildGoogleEvents, weekRange } from './lib/export.mjs';
 import {
-  bindExportActions, fmtShortIso, hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
+  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, fmtShortIso,
+  hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule, saveCachedSchedule } from './lib/analytics.mjs';
@@ -457,6 +458,7 @@ ext.storage.onChanged.addListener((ch, area) => {
     });
   }
   if (ch.settings) loadSettings().then(() => {
+    applyAppearancePrefs(SETTINGS);
     applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
     renderUpNext();
     renderStale();
@@ -494,6 +496,8 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   cachedSchedule = cache;
   scheduleAlert = stored?.scheduleAlert || null;
   applyRawSettings(stored?.settings);
+  applyAppearancePrefs(SETTINGS);
+  bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
   renderUpNext();
   renderStale();

@@ -22,8 +22,20 @@
   <section id="appearance">
     <h2><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></h2>
     <p class="hint"><span data-i18n="settings.appearanceHint">Choose the language, animations, and event presentation.</span></p>
-    <label for="language"><span data-i18n="settings.languageLabel">Interface language</span></label>
-    <select id="language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
+    <div class="reminder-grid">
+      <div>
+        <label for="language"><span data-i18n="settings.languageLabel">Interface language</span></label>
+        <select id="language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
+      </div>
+      <div>
+        <label for="uiTheme"><span data-i18n="settings.uiThemeLabel">Interface theme</span></label>
+        <select id="uiTheme">
+          <option value="dark" data-i18n="settings.uiThemeDark">Dark (Miku)</option>
+          <option value="light" data-i18n="settings.uiThemeLight">Light</option>
+          <option value="system" data-i18n="settings.uiThemeSystem">Follow system</option>
+        </select>
+      </div>
+    </div>
     <label for="titleFormat"><span data-i18n="settings.titleFormatLabel">Event title format</span></label>
     <select id="titleFormat">
       <option value="vi" data-i18n="settings.titleFormatVi">Vietnamese name (default)</option>
@@ -71,6 +83,7 @@
       </div>
     </div>
     <label class="filter-toggle appearance-toggle" for="showRoomHelper"><span><strong data-i18n="settings.showRoomHelper">Show TDTU building &amp; floor hints</strong><small data-i18n="settings.showRoomHelperHint">Add building and floor info (e.g. Bldg F · Fl 3) to room tags and calendar descriptions.</small></span><input type="checkbox" id="showRoomHelper" role="switch"></label>
+    <label class="filter-toggle appearance-toggle" for="minimalMode"><span><strong data-i18n="settings.minimalModeLabel">Minimal mode</strong><small data-i18n="settings.minimalModeHint">Hide the mascot and decorative background accents for a cleaner academic layout.</small></span><input type="checkbox" id="minimalMode" role="switch"></label>
     <label class="motion-option"><input type="checkbox" id="animateMascot"><span data-i18n="settings.animationsLabel">Animations</span></label>
     <p class="hint" data-i18n="settings.animationsHint">Automatically disabled when your system requests reduced motion.</p>
   </section>
