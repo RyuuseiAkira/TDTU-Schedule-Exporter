@@ -329,5 +329,8 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     if ((area === 'local' && ch[VAULT_STORAGE_KEY]) || area === 'session') {
       portalCtrl.renderStatus();
     }
+    if (area === 'local' && ch.lastAutoRecheck) {
+      portalCtrl.renderRecheckStatus();
+    }
   });
 })();

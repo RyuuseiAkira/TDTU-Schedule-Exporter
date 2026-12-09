@@ -123,6 +123,12 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
             if (msg?.type === 'calendar:test') {
               return { ok: true, id: msg.calendarId || 'primary', summary: 'TDTU Schedule', timeZone: 'Asia/Ho_Chi_Minh', accessRole: 'owner' };
             }
+            if (msg?.type === 'recheck:now') {
+              const rec = { ts: Date.now(), status: 'ok', changesCount: 1, summary: '1 room change' };
+              localStorage.setItem('lastAutoRecheck', JSON.stringify(rec));
+              listeners.forEach(fn => fn({ lastAutoRecheck: { newValue: rec } }, 'local'));
+              return rec;
+            }
             if (msg?.type === 'sync:purgePreview') {
               window.lastPurgePreview = msg;
               return { total: 4, classes: 3, exams: 1 };
@@ -1605,6 +1611,28 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     await page.setViewportSize({ width: 320, height: 640 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    checks++;
+
+    // ─── 10. v7 Task 6: Auto-Recheck Controls & Popup Changes Banner ─────────
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.locator('#autoRecheckHours').selectOption('12');
+    await page.locator('#recheckNowBtn').click();
+    await page.locator('#autoRecheckStatus').filter({ hasText: /1 room change/ }).waitFor();
+    const savedRecheck = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
+    assert.equal(savedRecheck.autoRecheckHours, 12);
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+
+    // Popup renders background changes alert cleanly
+    await page.evaluate(() => {
+      localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() }));
+    });
+    await page.goto('http://localhost/popup.html');
+    await page.locator('#staleCacheNotice.is-changes-alert').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#staleCacheText').innerText(), /1 room change/);
+    assert.match(await page.locator('#staleCacheRefreshBtn').innerText(), /View schedule/);
+    await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
     checks++;
 
     assert.deepEqual(errors, []);

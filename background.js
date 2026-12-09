@@ -17,10 +17,14 @@ import {
   planClassSync, planExamSync, prepareClassSync, prepareExamSync,
   purgeOwnedEvents, scanOwnedEvents, validRange
 } from './lib/sync-engine.mjs';
+import {
+  AUTO_RECHECK_ALARM_NAME, AUTO_RECHECK_NOTIF_ID, runSilentRecheck, syncAutoRecheckAlarm
+} from './lib/bg-recheck.mjs';
 
 export {
   readCachedAuth, writeCachedAuth, clearCachedToken, getToken,
-  listWritableCalendars, createDedicatedCalendar, testCalendarConnection
+  listWritableCalendars, createDedicatedCalendar, testCalendarConnection,
+  syncAutoRecheckAlarm, runSilentRecheck
 };
 
 const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
@@ -50,7 +54,7 @@ async function clearScheduleAlert() {
   if (typeof ext.action.getBadgeText === 'function') {
     try {
       const current = await ext.action.getBadgeText({});
-      if (current === '•' || (current === '!' && prevAlert?.kind === 'exam-tomorrow')) {
+      if (current === '•' || (current === '!' && (prevAlert?.kind === 'exam-tomorrow' || prevAlert?.kind === 'changes'))) {
         ext.action.setBadgeText({ text: '' });
       }
       return;
@@ -104,6 +108,13 @@ export async function checkScheduleFreshness(now = Date.now()) {
     return { stale: false, ...alert };
   }
 
+  try {
+    const storedAlert = await ext.storage?.local?.get?.('scheduleAlert');
+    if (storedAlert?.scheduleAlert?.kind === 'changes') {
+      return { stale: false, ...storedAlert.scheduleAlert };
+    }
+  } catch {}
+
   const updatedAt = Number(cached?.updatedAt) || 0;
   const ageMs = now - updatedAt;
   if (days > 0 && updatedAt > 0 && ageMs >= days * DAY_MS) {
@@ -153,22 +164,42 @@ export async function recordSyncHistory(entry) {
 ext.runtime?.onInstalled?.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+  syncAutoRecheckAlarm().catch(() => {});
 });
 
 ext.runtime?.onStartup?.addListener(() => {
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+  syncAutoRecheckAlarm().catch(() => {});
 });
 
 ext.alarms?.onAlarm?.addListener(alarm => {
   if (alarm?.name === FRESHNESS_ALARM_NAME) {
     checkScheduleFreshness().catch(() => {});
+  } else if (alarm?.name === AUTO_RECHECK_ALARM_NAME) {
+    runSilentRecheck({ isBusy: () => Boolean(activeJob || previewInFlight) }).catch(() => {});
   }
+});
+
+ext.notifications?.onClicked?.addListener(async notifId => {
+  if (notifId !== AUTO_RECHECK_NOTIF_ID) return;
+  try {
+    await ext.notifications?.clear?.(notifId);
+    await clearScheduleAlert();
+    const baseUrl = ext.runtime.getURL('collection.html');
+    const existing = await ext.tabs.query({ url: baseUrl + '*' }).catch(() => []);
+    if (existing && existing.length) {
+      await ext.tabs.update(existing[0].id, { active: true });
+    } else {
+      await ext.tabs.create({ url: baseUrl });
+    }
+  } catch {}
 });
 
 ext.storage?.onChanged?.addListener((changes, areaName) => {
   if (areaName && areaName !== 'local') return;
   if (changes?.settings) {
     syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
+    syncAutoRecheckAlarm().catch(() => {});
   }
   if (changes?.cachedSchedule) {
     checkScheduleFreshness().catch(() => {});
@@ -220,6 +251,14 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     testCalendarConnection(message.calendarId)
       .then(result => sendResponse(result))
       .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
+
+  if (message?.type === 'recheck:now') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    runSilentRecheck({ force: true, isBusy: () => Boolean(activeJob || previewInFlight) })
+      .then(result => sendResponse(result))
+      .catch(error => sendResponse({ status: 'error', reason: error.message }));
     return true;
   }
 

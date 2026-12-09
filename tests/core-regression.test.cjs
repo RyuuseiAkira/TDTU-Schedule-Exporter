@@ -3479,3 +3479,158 @@ test('v7 Task 5: collectWeeks switches semester without walking back to today an
     mockChrome.scripting = prevScripting;
   }
 });
+
+test('v7 Task 6: silent auto-recheck aborts quietly on locked vault/CAPTCHA without activating tabs or tripping fuse, and alerts on changes', async () => {
+  const bgRecheck = await import('../lib/bg-recheck.mjs');
+  const { collector, scrapers, vault, shared } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const prevGet = mockChrome.storage.local.get;
+  const prevSet = mockChrome.storage.local.set;
+  const prevRemove = mockChrome.storage.local.remove;
+  const prevSessionGet = mockChrome.storage.session.get;
+  const prevNotif = mockChrome.notifications;
+
+  const localStore = {};
+  const createdNotifs = [];
+  const activatedTabs = [];
+  const removedTabs = [];
+  try {
+    mockChrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      return Object.fromEntries(list.map(k => [k, localStore[k]]));
+    };
+    mockChrome.storage.local.set = async obj => { Object.assign(localStore, obj); };
+    mockChrome.storage.local.remove = async keys => { for (const k of [keys].flat()) delete localStore[k]; };
+    mockChrome.storage.session.get = async () => ({});
+    mockChrome.notifications = {
+      create: async (id, opts) => { createdNotifs.push({ id, opts }); return id; }
+    };
+
+    // 1) Locked PIN vault in silent mode -> SILENT_VAULT_LOCKED, no tab activation, failed stays false
+    localStore.settings = { autoPortalLogin: true, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 2 };
+    localStore[vault.VAULT_STORAGE_KEY] = { v: 1, mode: 'pin', iv: 'AA==', ct: 'AA==', salt: 'AA==', iterations: 310000, studentIdMask: '522•••23', updatedAt: Date.now(), failed: false };
+    shared.applyRawSettings(localStore.settings);
+    const probeTab = { id: 81, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async opts => { assert.equal(opts.active, false); return probeTab; },
+      get: async () => probeTab,
+      update: async (id, opts) => { if (opts?.active) activatedTabs.push(id); return probeTab; },
+      remove: async id => { removedTabs.push(id); }
+    };
+    mockChrome.scripting = { executeScript: async () => [{ result: null }] };
+
+    const created1 = new Set();
+    await assert.rejects(
+      () => collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: scrapers.scrapeWeeklyCalendar,
+        probeArgs: [true],
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: new AbortController().signal,
+        createdTabIds: created1,
+        silent: true
+      }),
+      err => err && err.code === 'SILENT_VAULT_LOCKED'
+    );
+    assert.deepEqual(activatedTabs, []);
+    assert.equal(localStore[vault.VAULT_STORAGE_KEY].failed, false);
+    assert(removedTabs.includes(81));
+
+    // 2) CAPTCHA encountered during silent auto-login -> SILENT_INTERACTION_REQUIRED, no activation, failed stays false
+    const surveyTab = { id: 82, url: 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx', status: 'complete' };
+    localStore.settings = { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 2 };
+    shared.applyRawSettings(localStore.settings);
+    mockChrome.tabs.create = async opts => { assert.equal(opts.active, false); return surveyTab; };
+    mockChrome.tabs.get = async () => surveyTab;
+    mockChrome.tabs.query = async () => [surveyTab];
+    await assert.rejects(
+      () => collector.openTargetTab({
+        targetPath: '/tkb2.aspx',
+        targetPageKind: 'schedule',
+        probeFn: scrapers.scrapeWeeklyCalendar,
+        probeArgs: [true],
+        onStatus: () => {},
+        showSurvey: () => {},
+        signal: new AbortController().signal,
+        createdTabIds: new Set(),
+        silent: true
+      }),
+      err => err && err.code === 'SILENT_INTERACTION_REQUIRED'
+    );
+    assert.deepEqual(activatedTabs, []);
+    assert.equal(localStore[vault.VAULT_STORAGE_KEY].failed, false);
+
+    // 3) runSilentRecheck detects room change (F307 -> C201), updates cache + scheduleAlert + badge + notification + cleans up tabs
+    const todayMon = shared.offsetCalendarDate(shared.vietnamDate(), 0);
+    const mondayIso = (await import('../lib/dates.mjs')).mondayOfIso(todayMon);
+    const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+    localStore.settings = { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: true, weeksToCollect: 1 };
+    localStore.cachedSchedule = {
+      updatedAt: Date.now() - 3600000,
+      classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      exams: []
+    };
+    const schedTab = { id: 83, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async opts => { assert.equal(opts.active, false); return schedTab; },
+      get: async () => schedTab,
+      update: async (id, opts) => { if (opts?.active) activatedTabs.push(id); return schedTab; },
+      remove: async id => { removedTabs.push(id); }
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{
+            result: {
+              from: mondayIso,
+              last: sundayIso,
+              classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'C201', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+            }
+          }];
+        }
+        return [{ result: null }];
+      }
+    };
+    currentBadgeText = '';
+    const recheckRes = await bgRecheck.runSilentRecheck({ force: true, isBusy: () => false });
+    assert.equal(recheckRes.status, 'ok');
+    assert.equal(recheckRes.changesCount, 1);
+    assert.equal(localStore.scheduleAlert?.kind, 'changes');
+    assert.equal(localStore.scheduleAlert?.total, 1);
+    assert.equal(currentBadgeText, '!');
+    assert.equal(createdNotifs.length, 1);
+    assert.deepEqual(activatedTabs, []);
+    assert(removedTabs.includes(83));
+
+    // 4) Cooldown and busy guards skip cleanly when force=false
+    const busyRes = await bgRecheck.runSilentRecheck({ force: false, isBusy: () => true });
+    assert.equal(busyRes.status, 'skipped');
+    assert.equal(busyRes.reason, 'busy');
+    const coolRes = await bgRecheck.runSilentRecheck({ force: false, isBusy: () => false });
+    assert.equal(coolRes.status, 'skipped');
+    assert.equal(coolRes.reason, 'cooldown');
+
+    // 5) recheck:now rejects non-options sender
+    let rejectedRes;
+    const msgRet = messageListener(
+      { type: 'recheck:now' },
+      { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+      r => { rejectedRes = r; }
+    );
+    assert.equal(msgRet, false);
+    assert.equal(rejectedRes, undefined);
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    mockChrome.storage.local.get = prevGet;
+    mockChrome.storage.local.set = prevSet;
+    mockChrome.storage.local.remove = prevRemove;
+    mockChrome.storage.session.get = prevSessionGet;
+    mockChrome.notifications = prevNotif;
+  }
+});

@@ -434,6 +434,13 @@ wireSegmentedKeys([els.modeAutoBtn, els.modeManualBtn]);
 
 els.staleCacheRefreshBtn.addEventListener('click', async () => {
   if (els.staleCacheRefreshBtn.disabled) return;
+  if (scheduleAlert?.kind === 'changes') {
+    scheduleAlert = null;
+    await ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
+    ext.action?.setBadgeText?.({ text: '' });
+    await ext.tabs.create({ url: ext.runtime.getURL('collection.html') });
+    return;
+  }
   if (!els.fetchBtn.disabled && !els.fetchBtn.hidden) { els.fetchBtn.click(); return; }
   await ext.tabs.create({ url: ext.runtime.getURL(activePage === 'exam' ? 'collection.html?mode=exams' : 'collection.html') });
 });
@@ -478,10 +485,12 @@ async function clearTransientActionBadge(alert) {
     } catch {
       current = '';
     }
-    if (current === '✓' || (current === '!' && alert?.kind !== 'exam-tomorrow')) ext.action.setBadgeText({ text: '' });
+    if (current === '✓' || (current === '!' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes')) {
+      ext.action.setBadgeText({ text: '' });
+    }
     return;
   }
-  if (alert?.kind !== 'stale' && alert?.kind !== 'exam-tomorrow') ext.action.setBadgeText({ text: '' });
+  if (alert?.kind !== 'stale' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes') ext.action.setBadgeText({ text: '' });
 }
 
 Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus, loadSettings });
