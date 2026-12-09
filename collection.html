@@ -50,6 +50,22 @@
         <button type="button" id="recollectBtn" class="btn btn-secondary btn-icon-only" data-i18n-aria-label="collection.recollect" aria-label="Re-collect" data-i18n-title="collection.recollect" title="Re-collect"><span data-icon="refresh" aria-hidden="true"></span></button>
       </div>
 
+      <div id="scopeControls" class="scope-controls" hidden>
+        <div class="scope-field" id="termSelectWrap" hidden>
+          <label for="termSelect" data-i18n="collection.termLabel">Semester</label>
+          <select id="termSelect"></select>
+        </div>
+        <div class="scope-field" id="startWeekWrap" hidden>
+          <label for="startWeekSelect" data-i18n="collection.startWeekLabel">Start week</label>
+          <select id="startWeekSelect"></select>
+        </div>
+        <div class="scope-row" id="scopeWeeksRow">
+          <label for="scopeWeeksInput" data-i18n="collection.weeksCountLabel">Weeks</label>
+          <input type="number" id="scopeWeeksInput" min="1" max="20" step="1" inputmode="numeric">
+          <button type="button" id="applyScopeBtn" class="btn btn-secondary scope-apply-btn" data-i18n="collection.applyScopeBtn">Collect</button>
+        </div>
+      </div>
+
       <button type="button" id="autoColorBtn" class="btn btn-secondary" hidden><span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="collection.autoColorBtn">Auto-assign colors</span></button>
 
       <nav id="weeksNav" class="review-weeks-nav" data-i18n-aria-label="collection.collectedWeeks" aria-label="Collected weeks" hidden>

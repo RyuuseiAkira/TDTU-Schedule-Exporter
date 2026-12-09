@@ -1567,6 +1567,46 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true);
     checks++;
 
+    // ─── 9. v7 Task 5: Collection Rail Semester & Start-Week Scope Controls ──
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] }],
+        examTabs: [],
+        scope: {
+          portalOptions: {
+            classes: {
+              terms: [
+                { value: '20261', label: 'HK1/2026-2027', selected: true },
+                { value: '20262', label: 'HK2/2026-2027', selected: false }
+              ],
+              weeks: [
+                { value: '1', label: 'Week 1 (09/11/2026)', fromIso: '2026-11-09', selected: true },
+                { value: '2', label: 'Week 2 (16/11/2026)', fromIso: '2026-11-16', selected: false }
+              ]
+            },
+            exams: { terms: [] }
+          },
+          selectedTermId: { classes: '20261', exams: '' },
+          selectedStartIso: '2026-11-16',
+          scopeWeeksCount: 4
+        },
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.locator('#scopeControls').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#termSelect option').count(), 2);
+    assert.equal(await page.locator('#termSelect').inputValue(), '20261');
+    assert.equal(await page.locator('#startWeekSelect').inputValue(), '2026-11-16');
+    assert.equal(await page.locator('#scopeWeeksInput').inputValue(), '4');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    checks++;
+
     assert.deepEqual(errors, []);
     console.log(`PASS: ${checks} v5 + Portal Auto-Login + Mode-Switch Race E2E checks (all passed, 0 page errors, 0 overflow). Artifacts: ${artifactDir}`);
   } finally {

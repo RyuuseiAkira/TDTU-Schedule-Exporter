@@ -60,6 +60,13 @@
 .collection-page .review-survey-btn{border-color:#8a4569;background:#321d2b;color:#fbd0e4}
 .collection-page .review-survey-btn:hover:not(:disabled){background:#422538;border-color:#ef9cc8;color:#fff}
 .review-sync-hint{margin:0;font-size:12px;line-height:1.55;color:#9cc6c1}
+.scope-controls{padding:11px 12px;border:1px solid #234b54;border-radius:10px;background:#0e272e;display:flex;flex-direction:column;gap:8px}
+.scope-field{display:flex;flex-direction:column;gap:4px}
+.scope-field label,.scope-row label{font-size:11px;font-weight:600;color:#9cc6c1}
+.scope-controls select,.scope-controls input[type=number]{width:100%;min-height:34px;padding:5px 8px;border:1px solid #32616a;border-radius:7px;background:#14363e;color:#e8f8f4;font-size:12px;min-width:0}
+.scope-row{display:flex;align-items:center;gap:8px}
+.scope-row input[type=number]{width:62px;flex:none;text-align:center;font-variant-numeric:tabular-nums}
+.collection-page .scope-apply-btn{min-height:34px;padding:5px 10px;font-size:12px;flex:1;width:auto}
 
 /* Rail collected-weeks index */
 .review-weeks-nav{display:flex;flex-direction:column;gap:8px;padding-top:16px;border-top:1px solid #21454d}
@@ -407,3 +414,8 @@ html[data-theme="light"] .grid-inspect-code,
 html[data-theme="light"] .grid-inspect-details{color:#3d5f66}
 html[data-theme="light"] .skipped-sessions-bar{background:#fef8e7;border-color:#d4a23d;color:#6d4508}
 html[data-theme="light"] .overlap-warning{background:#fff2f7;border-color:#d46d9d;color:#8e1751}
+html[data-theme="light"] .scope-controls{background:#ffffff;border-color:#c4dadb}
+html[data-theme="light"] .scope-field label,
+html[data-theme="light"] .scope-row label{color:#3d5f66}
+html[data-theme="light"] .scope-controls select,
+html[data-theme="light"] .scope-controls input[type=number]{background:#f7fbfb;border-color:#b8d1d4;color:#0f2b30}

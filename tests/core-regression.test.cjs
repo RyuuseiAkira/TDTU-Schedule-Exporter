@@ -3332,3 +3332,150 @@ test('v7 Task 4: testCalendarConnection verifies writable calendar via events.li
     mockChrome.identity.launchWebAuthFlow = prevAuth;
   }
 });
+
+test('v7 Task 5: collectWeeks switches semester without walking back to today and honors startIso; collectAllExamTabs switches termId', async () => {
+  const { collector, scrapers } = await modPromise;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+
+  try {
+    let activeTerm = '20261';
+    let currentWeekFrom = '2026-11-09';
+    const nextCalls = [];
+    const seenPortalOpts = [];
+
+    const weekDataByFrom = {
+      '2026-11-09': { from: '2026-11-09', last: '2026-11-15', classes: [{ name: 'T1W1', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] },
+      '2026-11-16': { from: '2026-11-16', last: '2026-11-22', classes: [{ name: 'T1W2', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }] },
+      '2027-01-11': { from: '2027-01-11', last: '2027-01-17', classes: [{ name: 'T2W1', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2027-01-11' }] },
+      '2027-01-18': { from: '2027-01-18', last: '2027-01-24', classes: [{ name: 'T2W2', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2027-01-18' }] }
+    };
+
+    const scheduleTab = { id: 50, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async () => scheduleTab,
+      get: async () => scheduleTab,
+      update: async () => scheduleTab,
+      remove: async () => {}
+    };
+    mockChrome.scripting = {
+      executeScript: async ({ func, args = [] }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          return [{ result: weekDataByFrom[currentWeekFrom] }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          return [{
+            result: {
+              terms: [
+                { value: '20261', label: 'HK1/2026-2027', selected: activeTerm === '20261' },
+                { value: '20262', label: 'HK2/2026-2027', selected: activeTerm === '20262' }
+              ],
+              weeks: activeTerm === '20262'
+                ? [{ value: '1', label: 'W1', fromIso: '2027-01-11', selected: currentWeekFrom === '2027-01-11' }]
+                : [
+                  { value: '1', label: 'W1', fromIso: '2026-11-09', selected: currentWeekFrom === '2026-11-09' },
+                  { value: '2', label: 'W2', fromIso: '2026-11-16', selected: currentWeekFrom === '2026-11-16' }
+                ]
+            }
+          }];
+        }
+        if (func === scrapers.useTimetableControl) {
+          const [action, val] = args;
+          if (action === 'selectTerm') {
+            if (activeTerm === val) return [{ result: 'active' }];
+            activeTerm = val;
+            currentWeekFrom = val === '20262' ? '2027-01-11' : '2026-11-09';
+            return [{ result: 'changed' }];
+          }
+          if (action === 'jump' && weekDataByFrom[val]) {
+            currentWeekFrom = val;
+            return [{ result: true }];
+          }
+          if (action === 'next') {
+            nextCalls.push(currentWeekFrom);
+            currentWeekFrom = currentWeekFrom === '2027-01-11' ? '2027-01-18' : '2026-11-16';
+            return [{ result: true }];
+          }
+          if (action === 'previous') throw new Error('Should not walk backwards across semesters!');
+        }
+        return [{ result: null }];
+      }
+    };
+
+    // 1) Switching to semester 20262 with startIso=null reads landed 2027-01-11 + 2027-01-18 without walking to today
+    const sem2Weeks = await collector.collectWeeks({
+      count: 2,
+      termId: '20262',
+      startIso: null,
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      onPortalOptions: o => seenPortalOpts.push(o),
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(sem2Weeks.length, 2);
+    assert.equal(sem2Weeks[0].range.from, '2027-01-11');
+    assert.equal(sem2Weeks[1].range.from, '2027-01-18');
+    assert(seenPortalOpts.length >= 1 && seenPortalOpts[seenPortalOpts.length - 1].terms.length === 2);
+
+    // 2) Explicit startIso jumps directly to 2026-11-16 in term 20261
+    activeTerm = '20261';
+    currentWeekFrom = '2026-11-09';
+    const jumpedWeeks = await collector.collectWeeks({
+      count: 1,
+      termId: '20261',
+      startIso: '2026-11-18', // Wednesday -> Monday 2026-11-16
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(jumpedWeeks.length, 1);
+    assert.equal(jumpedWeeks[0].range.from, '2026-11-16');
+
+    // 3) collectAllExamTabs switches to requested termId before reading exam tabs
+    let examTerm = '136';
+    const examTab = { id: 51, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+    mockChrome.tabs.create = async () => examTab;
+    mockChrome.tabs.get = async () => examTab;
+    mockChrome.scripting.executeScript = async ({ func, args = [] }) => {
+      if (func === scrapers.scrapeExamSchedule) {
+        return [{
+          result: {
+            termId: examTerm,
+            termName: examTerm === '137' ? 'HK2/2026-2027' : 'HK1/2026-2027',
+            kind: 'midterm',
+            availableTabs: ['0'],
+            exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', room: 'A707', group: 'Nhóm 1', start: '2027-03-10T08:00:00', duration: 60 }]
+          }
+        }];
+      }
+      if (func === scrapers.scrapePortalOptions) {
+        return [{ result: { terms: [{ value: '136', label: 'HK1', selected: examTerm === '136' }, { value: '137', label: 'HK2', selected: examTerm === '137' }], weeks: [] } }];
+      }
+      if (func === scrapers.useExamTermControl) {
+        if (examTerm === args[0]) return [{ result: 'active' }];
+        examTerm = args[0];
+        return [{ result: 'changed' }];
+      }
+      if (func === scrapers.useExamTabControl) return [{ result: 'active' }];
+      return [{ result: null }];
+    };
+    const exams = await collector.collectAllExamTabs({
+      termId: '137',
+      onProgress: () => {},
+      onStatus: () => {},
+      showSurvey: () => {},
+      signal: new AbortController().signal,
+      createdTabIds: new Set()
+    });
+    assert.equal(exams.length, 1);
+    assert.equal(exams[0].termId, '137');
+  } finally {
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+  }
+});

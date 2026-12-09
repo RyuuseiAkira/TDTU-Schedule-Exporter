@@ -77,6 +77,14 @@ async function startWorkspace() {
   const previewDiffBtn = $('previewDiffBtn');
   const syncHint = $('syncHint');
   const railTools = $('railTools');
+  const scopeControls = $('scopeControls');
+  const termSelectWrap = $('termSelectWrap');
+  const termSelect = $('termSelect');
+  const startWeekWrap = $('startWeekWrap');
+  const startWeekSelect = $('startWeekSelect');
+  const scopeWeeksRow = $('scopeWeeksRow');
+  const scopeWeeksInput = $('scopeWeeksInput');
+  const applyScopeBtn = $('applyScopeBtn');
   const downloadAllBtn = $('downloadAllBtn');
   const downloadAllLabel = $('downloadAllLabel');
   const recollectBtn = $('recollectBtn');
@@ -121,6 +129,11 @@ async function startWorkspace() {
   let examClassClashByClass = new Map();
   let examClassClashByExam = new Map();
   let collecting = true;
+  let portalOptions = { classes: { terms: [], weeks: [] }, exams: { terms: [] } };
+  let selectedTermId = { classes: '', exams: '' };
+  let selectedStartIso = '';
+  let scopeWeeksCount = SETTINGS.weeksToCollect || 2;
+  if (scopeWeeksInput) scopeWeeksInput.value = String(scopeWeeksCount);
   let surveyTabId = null;
   let currentStep = 0;
   let hasCollectError = false;
@@ -241,6 +254,7 @@ async function startWorkspace() {
     getMode: () => mode,
     getWeeks: () => weeks,
     getExamTabs: () => examTabs,
+    getScopeSnapshot: () => ({ portalOptions, selectedTermId, selectedStartIso, scopeWeeksCount }),
     getSettings: () => SETTINGS,
     setStatus,
     setPreviewDiffMap: nextMap => { previewDiffMap = nextMap; },
@@ -498,6 +512,60 @@ async function startWorkspace() {
 
     recollectBtn.disabled = collecting || busySync;
     autoColorBtn.hidden = !hasData || collecting || !hasUncolored;
+
+    if (scopeControls) {
+      const modeOpts = mode === 'exams' ? portalOptions.exams : portalOptions.classes;
+      const terms = Array.isArray(modeOpts?.terms) ? modeOpts.terms : [];
+      const weekOpts = mode === 'classes' && Array.isArray(modeOpts?.weeks) ? modeOpts.weeks : [];
+      const showScope = !collecting && (hasData || terms.length > 0 || weekOpts.length > 0);
+      scopeControls.hidden = !showScope;
+      if (termSelectWrap && termSelect) {
+        termSelectWrap.hidden = terms.length === 0;
+        const curTerm = selectedTermId[mode] || terms.find(t => t.selected)?.value || '';
+        const sig = terms.map(t => t.value + ':' + t.label).join('|');
+        if (termSelect.dataset.sig !== sig) {
+          termSelect.dataset.sig = sig;
+          termSelect.replaceChildren();
+          terms.forEach(t => {
+            const opt = document.createElement('option');
+            opt.value = t.value;
+            opt.textContent = t.label || t.value;
+            termSelect.appendChild(opt);
+          });
+        }
+        if (curTerm && termSelect.value !== curTerm) termSelect.value = curTerm;
+        termSelect.disabled = collecting || busySync;
+      }
+      if (startWeekWrap && startWeekSelect) {
+        startWeekWrap.hidden = mode === 'exams' || weekOpts.length === 0;
+        const sig = weekOpts.map(w => w.fromIso + ':' + w.label).join('|') + '|' + tr('collection.startWeekCurrent');
+        if (startWeekSelect.dataset.sig !== sig) {
+          startWeekSelect.dataset.sig = sig;
+          startWeekSelect.replaceChildren();
+          const defOpt = document.createElement('option');
+          defOpt.value = '';
+          defOpt.textContent = tr('collection.startWeekCurrent');
+          startWeekSelect.appendChild(defOpt);
+          weekOpts.forEach(w => {
+            if (!w.fromIso) return;
+            const opt = document.createElement('option');
+            opt.value = w.fromIso;
+            opt.textContent = w.label || w.fromIso;
+            startWeekSelect.appendChild(opt);
+          });
+        }
+        if (startWeekSelect.value !== selectedStartIso) startWeekSelect.value = selectedStartIso;
+        startWeekSelect.disabled = collecting || busySync;
+      }
+      if (scopeWeeksRow && scopeWeeksInput) {
+        scopeWeeksRow.hidden = mode === 'exams' && terms.length === 0;
+        scopeWeeksInput.hidden = mode === 'exams';
+        const wLabel = scopeWeeksRow.querySelector('label');
+        if (wLabel) wLabel.hidden = mode === 'exams';
+        scopeWeeksInput.disabled = collecting || busySync;
+      }
+      if (applyScopeBtn) applyScopeBtn.disabled = collecting || busySync;
+    }
     autoColorBtn.disabled = collecting || busySync;
 
     cancelCollectBtn.hidden = !collecting;
@@ -643,6 +711,13 @@ async function startWorkspace() {
         }
         if (runMode === 'exams') {
           const collectedTabs = await collectAllExamTabs({
+            termId: selectedTermId.exams || null,
+            onPortalOptions: opts => {
+              if (!isCurrent()) return;
+              portalOptions.exams = { terms: opts.terms || [] };
+              const sel = opts.terms?.find(t => t.selected)?.value;
+              if (sel) selectedTermId.exams = sel;
+            },
             onProgress: (index, total) => {
               if (!isCurrent()) return;
               currentStep = 1;
@@ -671,9 +746,22 @@ async function startWorkspace() {
           syncCtrl.persistSession();
           setStatus('success', examPreviews.length ? tr('exam.statusReady') : tr('exam.noneFound'));
         } else {
-          const count = SETTINGS.weeksToCollect;
+          const parsedCount = Number.parseInt(scopeWeeksInput?.value || '', 10);
+          const count = Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 20
+            ? parsedCount
+            : (SETTINGS.weeksToCollect || 2);
+          scopeWeeksCount = count;
+          if (scopeWeeksInput) scopeWeeksInput.value = String(count);
           const collectedWeeks = await collectWeeks({
             count,
+            termId: selectedTermId.classes || null,
+            startIso: selectedStartIso || null,
+            onPortalOptions: opts => {
+              if (!isCurrent()) return;
+              portalOptions.classes = { terms: opts.terms || [], weeks: opts.weeks || [] };
+              const sel = opts.terms?.find(t => t.selected)?.value;
+              if (sel) selectedTermId.classes = sel;
+            },
             onProgress: index => {
               if (!isCurrent()) return;
               currentStep = 1;
@@ -737,6 +825,17 @@ async function startWorkspace() {
 
   retryBtn.addEventListener('click', () => { collect(); });
   recollectBtn.addEventListener('click', () => { collect(); });
+  termSelect?.addEventListener('change', () => {
+    selectedTermId[mode] = termSelect.value;
+    if (mode === 'classes') selectedStartIso = '';
+  });
+  startWeekSelect?.addEventListener('change', () => {
+    selectedStartIso = startWeekSelect.value;
+  });
+  applyScopeBtn?.addEventListener('click', () => {
+    if (collecting || syncCtrl.isBusy()) return;
+    collect();
+  });
 
   autoColorBtn.addEventListener('click', async () => {
     const items = (mode === 'exams' ? allEligibleExams() : allEligibleClasses())
@@ -799,6 +898,23 @@ async function startWorkspace() {
   if (snap && (mode === 'exams' ? snap.examTabs?.length : snap.weeks?.length)) {
     weeks = Array.isArray(snap.weeks) ? snap.weeks : [];
     examTabs = Array.isArray(snap.examTabs) ? snap.examTabs : [];
+    if (snap.scope?.portalOptions) {
+      portalOptions = {
+        classes: snap.scope.portalOptions.classes || { terms: [], weeks: [] },
+        exams: snap.scope.portalOptions.exams || { terms: [] }
+      };
+    }
+    if (snap.scope?.selectedTermId) {
+      selectedTermId = {
+        classes: snap.scope.selectedTermId.classes || '',
+        exams: snap.scope.selectedTermId.exams || ''
+      };
+    }
+    if (typeof snap.scope?.selectedStartIso === 'string') selectedStartIso = snap.scope.selectedStartIso;
+    if (Number.isInteger(snap.scope?.scopeWeeksCount)) {
+      scopeWeeksCount = Math.min(20, Math.max(1, snap.scope.scopeWeeksCount));
+      if (scopeWeeksInput) scopeWeeksInput.value = String(scopeWeeksCount);
+    }
     syncCtrl.hydrateSyncedPayloads(snap);
     const cutoff = dateCutoff(SETTINGS);
     recomputeCrossOverlaps();

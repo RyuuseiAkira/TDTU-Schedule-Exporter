@@ -13,8 +13,10 @@ const general = process.argv[2]
   const {
     scrapeWeeklyCalendar,
     scrapeExamSchedule,
+    scrapePortalOptions,
     useTimetableControl,
-    useExamTabControl
+    useExamTabControl,
+    useExamTermControl
   } = await import('../lib/scrapers.mjs');
 
   const browser = await chromium.launch({
@@ -133,6 +135,65 @@ const general = process.argv[2]
     assert.equal(examCheck.switched, 'clicked');
     assert.equal(examCheck.clickedFinal, true);
     console.log('PASS: exam scraper + useExamTabControl tab switching');
+
+    // v7 Task 5: scrapePortalOptions + selectTerm + selectWeekValue + useExamTermControl
+    await page.setContent(`
+      <select id="ThoiKhoaBieu1_cboHocKy">
+        <option value="20261" selected>HK1/2026-2027</option>
+        <option value="20262">HK2/2026-2027</option>
+      </select>
+      <select id="ThoiKhoaBieu1_cboTuan">
+        <option value="1" selected>Tuần 1 (09/11/2026 - 15/11/2026)</option>
+        <option value="2">Tuần 2 (16/11/2026 - 22/11/2026)</option>
+      </select>
+    `);
+    const optCheck = await page.evaluate(({ optsSrc, ctrlSrc }) => {
+      const scrapeOpts = (0, eval)('(' + optsSrc + ')');
+      const ctrl = (0, eval)('(' + ctrlSrc + ')');
+      const opts = scrapeOpts('schedule');
+      let termChanged = false;
+      let weekChanged = false;
+      document.getElementById('ThoiKhoaBieu1_cboHocKy').addEventListener('change', () => { termChanged = true; });
+      document.getElementById('ThoiKhoaBieu1_cboTuan').addEventListener('change', () => { weekChanged = true; });
+      const activeTerm = ctrl('selectTerm', '20261');
+      const switchedTerm = ctrl('selectTerm', '20262');
+      const switchedWeek = ctrl('selectWeekValue', '2');
+      return { opts, activeTerm, switchedTerm, switchedWeek, termChanged, weekChanged };
+    }, { optsSrc: scrapePortalOptions.toString(), ctrlSrc: useTimetableControl.toString() });
+
+    assert.equal(optCheck.opts.terms.length, 2);
+    assert.equal(optCheck.opts.terms[0].selected, true);
+    assert.equal(optCheck.opts.weeks.length, 2);
+    assert.equal(optCheck.opts.weeks[1].fromIso, '2026-11-16');
+    assert.equal(optCheck.activeTerm, 'active');
+    assert.equal(optCheck.switchedTerm, 'changed');
+    assert.equal(optCheck.switchedWeek, 'changed');
+    assert.equal(optCheck.termChanged, true);
+    assert.equal(optCheck.weekChanged, true);
+
+    await page.setContent(`
+      <select id="LichThi1_cboHocKy">
+        <option value="136" selected>HK1/2026-2027</option>
+        <option value="137">HK2/2026-2027</option>
+      </select>
+    `);
+    const examTermCheck = await page.evaluate(({ optsSrc, examTermSrc }) => {
+      const scrapeOpts = (0, eval)('(' + optsSrc + ')');
+      const ctrl = (0, eval)('(' + examTermSrc + ')');
+      let changed = false;
+      document.getElementById('LichThi1_cboHocKy').addEventListener('change', () => { changed = true; });
+      return {
+        opts: scrapeOpts('exam'),
+        active: ctrl('136'),
+        switched: ctrl('137'),
+        changed
+      };
+    }, { optsSrc: scrapePortalOptions.toString(), examTermSrc: useExamTermControl.toString() });
+    assert.equal(examTermCheck.opts.terms.length, 2);
+    assert.equal(examTermCheck.active, 'active');
+    assert.equal(examTermCheck.switched, 'changed');
+    assert.equal(examTermCheck.changed, true);
+    console.log('PASS: scrapePortalOptions, selectTerm, selectWeekValue, and useExamTermControl');
   } finally {
     await browser.close();
   }
