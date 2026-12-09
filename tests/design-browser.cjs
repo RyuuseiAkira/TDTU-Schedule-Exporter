@@ -1529,6 +1529,32 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     });
     checks++;
 
+    // ─── 7. v7 Task 3: Custom Event Title & Description Template Editor ───────
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.locator('#titleFormat').selectOption('custom');
+    await page.locator('#titleTemplate').waitFor({ state: 'visible', timeout: 2500 });
+    await page.locator('#titleTemplate').fill('{code} · {name} ({room})');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.includes('501042 · Phương pháp lập trình (F307)'));
+    assert.match(await page.locator('#templatePreviewExamTitle').innerText(), /Thi: 501042 · Phương pháp lập trình/);
+    // Clicking token chip appends/inserts token
+    await page.locator('#titleTokenBar button[data-token="{group}"]').click();
+    assert.match(await page.locator('#titleTemplate').inputValue(), /\{group\}/);
+    // Custom description template updates live preview
+    await page.locator('#descriptionTemplate').fill('{roomHelper} · {periods}');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewDesc')?.textContent?.includes('Bldg F · Fl 3 · P1–P3'));
+    await page.waitForTimeout(450);
+    const savedT3 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
+    assert.equal(savedT3.titleFormat, 'custom');
+    assert.match(savedT3.titleTemplate, /\{group\}/);
+    assert.equal(savedT3.descriptionTemplate, '{roomHelper} · {periods}');
+    // Clearing titleTemplate while custom is active falls back cleanly to subject name
+    await page.locator('#titleTemplate').fill('');
+    await page.waitForFunction(() => document.querySelector('#templatePreviewTitle')?.textContent?.trim() === 'Phương pháp lập trình');
+    await page.locator('#titleFormat').selectOption('vi');
+    await page.locator('#descriptionTemplate').fill('');
+    checks++;
+
     assert.deepEqual(errors, []);
     console.log(`PASS: ${checks} v5 + Portal Auto-Login + Mode-Switch Race E2E checks (all passed, 0 page errors, 0 overflow). Artifacts: ${artifactDir}`);
   } finally {

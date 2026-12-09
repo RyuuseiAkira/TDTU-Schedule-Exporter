@@ -41,7 +41,36 @@
       <option value="vi" data-i18n="settings.titleFormatVi">Vietnamese name (default)</option>
       <option value="en" data-i18n="settings.titleFormatEn">English name (when available)</option>
       <option value="code-vi" data-i18n="settings.titleFormatCodeVi">Code + Vietnamese name (e.g. 501042 · Name)</option>
+      <option value="custom" data-i18n="settings.titleFormatCustom">Custom template</option>
     </select>
+    <div id="customTemplatePanel" class="template-panel">
+      <div id="titleTemplateWrap" class="template-field" hidden>
+        <label for="titleTemplate" data-i18n="settings.titleTemplateLabel">Custom title template</label>
+        <input type="text" class="full" id="titleTemplate" maxlength="120" spellcheck="false" autocomplete="off" placeholder="e.g. {code} - {name} ({room})" data-i18n-placeholder="settings.titleTemplatePlaceholder">
+        <div id="titleTokenBar" class="token-bar" role="group" aria-label="Insert title token" data-i18n-aria-label="settings.insertTokenAria"></div>
+      </div>
+      <div id="descriptionTemplateWrap" class="template-field">
+        <label for="descriptionTemplate" data-i18n="settings.descTemplateLabel">Custom description template (optional)</label>
+        <input type="text" class="full" id="descriptionTemplate" maxlength="240" spellcheck="false" autocomplete="off" placeholder="Leave blank for default (e.g. {roomHelper} | {periods})" data-i18n-placeholder="settings.descTemplatePlaceholder">
+        <div id="descTokenBar" class="token-bar" role="group" aria-label="Insert description token" data-i18n-aria-label="settings.insertTokenAria"></div>
+      </div>
+      <div id="templateLivePreview" class="template-preview-card" aria-live="polite">
+        <div class="template-preview-heading" data-i18n="settings.templatePreviewHeading">Live event preview</div>
+        <div class="template-preview-row">
+          <span class="template-preview-kind" data-i18n="settings.templatePreviewClass">Class</span>
+          <div class="template-preview-copy">
+            <strong id="templatePreviewTitle"></strong>
+            <small id="templatePreviewDesc"></small>
+          </div>
+        </div>
+        <div class="template-preview-row">
+          <span class="template-preview-kind is-exam" data-i18n="settings.templatePreviewExam">Exam</span>
+          <div class="template-preview-copy">
+            <strong id="templatePreviewExamTitle"></strong>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="reminder-grid">
       <div>
         <label for="classReminder"><span data-i18n="settings.classReminderLabel">Class reminder</span></label>

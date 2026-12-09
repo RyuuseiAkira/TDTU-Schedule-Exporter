@@ -207,7 +207,10 @@ $('animateMascot').addEventListener('change', () => {
 });
 
 for (const id of ['titleFormat', 'classReminder', 'examReminder', 'defaultViewMode', 'pngTheme', 'showRoomHelper']) {
-  $(id).addEventListener('change', () => { flushSave(); });
+  $(id).addEventListener('change', () => {
+    if (id === 'titleFormat' || id === 'showRoomHelper') appearanceCtrl.updatePreview();
+    flushSave();
+  });
 }
 
 $('exportSettingsBtn').addEventListener('click', () => {
