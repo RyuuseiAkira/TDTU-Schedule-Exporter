@@ -56,8 +56,8 @@ const modPromise = (async () => {
   return { config, settings, shared, i18n, scrapers, exp, sync, analytics, png, vault, collector, bg, icons, scheduleUi, colorPopover };
 })();
 
-test('Schema v5 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
-  const { settings } = await modPromise;
+test('Schema v6 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
+  const { config, settings } = await modPromise;
   for (const key of ['constructor', '__proto__', 'toString']) {
     assert.equal(settings.lookupColor(key), null);
   }
@@ -65,7 +65,8 @@ test('Schema v5 migrates legacy subjectColors/subjectNames cleanly and rejects p
 
   const legacy = JSON.parse('{"subjectColors":{"ttsh01":"peacock","D02031":"tomato","__proto__":"grape"},"subjectNames":{"ttsh01":"Sinh hoạt","ORPHAN":"Should drop"}}');
   const clean = settings.sanitizeSettings(legacy);
-  assert.equal(clean.schemaVersion, 5);
+  assert.equal(clean.schemaVersion, config.SETTINGS_SCHEMA_VERSION);
+  assert.equal(clean.schemaVersion, 6);
   assert.deepEqual(clean.subjects.TTSH01, { color: 'peacock', name: 'Sinh hoạt' });
   assert.deepEqual(clean.subjects.D02031, { color: 'tomato', name: '' });
   assert.equal('ORPHAN' in clean.subjects, false);
@@ -74,8 +75,8 @@ test('Schema v5 migrates legacy subjectColors/subjectNames cleanly and rejects p
   assert.equal(settings.colorForClass({ code: 'toString' }, clean).assigned, false);
 });
 
-test('Settings JSON export strips clientId and imports v2, v4, and v5 backups', async () => {
-  const { settings } = await modPromise;
+test('Settings JSON export strips clientId and imports v2, v4, v5, and v6 backups', async () => {
+  const { config, settings } = await modPromise;
   const exported = settings.buildExportableSettings({
     clientId: 'secret-123.apps.googleusercontent.com',
     calendarId: 'tdtu@group.calendar.google.com',
@@ -86,7 +87,8 @@ test('Settings JSON export strips clientId and imports v2, v4, and v5 backups', 
     weeksToCollect: 16,
     subjects: { '501042': { color: 'banana', name: 'PPLT', reminder: '30', note: 'Lab seat 14' } }
   });
-  assert.equal(exported.version, 5);
+  assert.equal(exported.version, config.SETTINGS_SCHEMA_VERSION);
+  assert.equal(exported.version, 6);
   assert.equal('clientId' in exported.settings, false);
 
   const restored = settings.parseImportedSettings(JSON.stringify(exported), 'existing-999.apps.googleusercontent.com');
@@ -106,7 +108,7 @@ test('Settings JSON export strips clientId and imports v2, v4, and v5 backups', 
     settings: { subjectColors: { '502044': 'sage' }, subjectNames: { '502044': 'Computer Org' }, weeksToCollect: 5 }
   });
   const importedV2 = settings.parseImportedSettings(legacyBackup, 'keep-id.apps.googleusercontent.com');
-  assert.equal(importedV2.schemaVersion, 5);
+  assert.equal(importedV2.schemaVersion, config.SETTINGS_SCHEMA_VERSION);
   assert.deepEqual(importedV2.subjects['502044'], { color: 'sage', name: 'Computer Org' });
   assert.equal(importedV2.weeksToCollect, 5);
   assert.equal(importedV2.clientId, 'keep-id.apps.googleusercontent.com');
@@ -859,9 +861,9 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
 
 // ─── v5 Feature Pack Unit Tests ──────────────────────────────────────────────
 
-test('v5: Schema v5 sanitizes subject notes, skippedSessions (+30d auto-prune & cap), freshnessDays, showRoomHelper', async () => {
+test('v5: Schema sanitizes subject notes, skippedSessions (+30d auto-prune & cap), freshnessDays, showRoomHelper', async () => {
   const { settings, config } = await modPromise;
-  assert.equal(config.SETTINGS_SCHEMA_VERSION, 5);
+  assert.equal(config.SETTINGS_SCHEMA_VERSION, 6);
 
   const refNow = new Date('2026-12-01T08:00:00+07:00');
   const raw = {
@@ -882,7 +884,7 @@ test('v5: Schema v5 sanitizes subject notes, skippedSessions (+30d auto-prune & 
     showRoomHelper: false
   };
   const clean = settings.sanitizeSettings(raw, refNow);
-  assert.equal(clean.schemaVersion, 5);
+  assert.equal(clean.schemaVersion, config.SETTINGS_SCHEMA_VERSION);
   assert.equal(clean.subjects['501042'].note.length, 160);
   assert.match(clean.subjects['501042'].note, /^Bring laptop/);
   assert.deepEqual(clean.skippedSessions, [
@@ -908,7 +910,7 @@ test('v5: Schema v5 sanitizes subject notes, skippedSessions (+30d auto-prune & 
     skippedSessions: ['2099-12-05|501042|1|3'],
     subjects: { '501042': { color: 'peacock', name: 'PPLT', reminder: '30', note: 'Dr. Minh · Room F307' } }
   });
-  assert.equal(exported.version, 5);
+  assert.equal(exported.version, config.SETTINGS_SCHEMA_VERSION);
   const imported = settings.parseImportedSettings(JSON.stringify(exported), 'keep.apps.googleusercontent.com');
   assert.equal(imported.freshnessDays, 3);
   assert.equal(imported.showRoomHelper, false);
@@ -3116,5 +3118,143 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
+  }
+});
+
+test('v7 Task 1: Schema v6 sanitizes uiTheme, minimalMode, custom templates, and autoRecheck settings', async () => {
+  const { config, settings } = await modPromise;
+  assert.equal(config.SETTINGS_SCHEMA_VERSION, 6);
+  assert.deepEqual(config.UI_THEMES, ['dark', 'light', 'system']);
+  assert.deepEqual(config.AUTO_RECHECK_HOURS_OPTIONS, [0, 6, 12, 24]);
+  assert(config.TITLE_FORMATS.includes('custom'));
+
+  const v5Migrated = settings.sanitizeSettings({ schemaVersion: 5, language: 'vi', weeksToCollect: 4 });
+  assert.equal(v5Migrated.schemaVersion, 6);
+  assert.equal(v5Migrated.uiTheme, 'dark');
+  assert.equal(v5Migrated.minimalMode, false);
+  assert.equal(v5Migrated.titleTemplate, '');
+  assert.equal(v5Migrated.descriptionTemplate, '');
+  assert.equal(v5Migrated.autoRecheckHours, 0);
+  assert.equal(v5Migrated.autoRecheckNotify, true);
+
+  const sanitized = settings.sanitizeSettings({
+    uiTheme: 'invalid-theme',
+    minimalMode: true,
+    titleFormat: 'custom',
+    titleTemplate: '  ' + 'A'.repeat(150),
+    descriptionTemplate: '  ' + 'B'.repeat(300),
+    autoRecheckHours: 99,
+    autoRecheckNotify: false
+  });
+  assert.equal(sanitized.uiTheme, 'dark');
+  assert.equal(sanitized.minimalMode, true);
+  assert.equal(sanitized.titleFormat, 'custom');
+  assert.equal(sanitized.titleTemplate.length, 120);
+  assert.equal(sanitized.descriptionTemplate.length, 240);
+  assert.equal(sanitized.autoRecheckHours, 0);
+  assert.equal(sanitized.autoRecheckNotify, false);
+
+  const valid = settings.sanitizeSettings({ uiTheme: 'system', autoRecheckHours: 12 });
+  assert.equal(valid.uiTheme, 'system');
+  assert.equal(valid.autoRecheckHours, 12);
+});
+
+test('v7 Task 1: lib/templates.mjs single-pass rendering prevents nested injection and collapses empty tokens', async () => {
+  const templates = await import('../lib/templates.mjs');
+  const { shared } = await modPromise;
+  assert(Array.isArray(templates.TITLE_TOKENS) && templates.TITLE_TOKENS.includes('{room}'));
+  assert(Array.isArray(templates.DESCRIPTION_TOKENS) && templates.DESCRIPTION_TOKENS.includes('{periods}'));
+
+  const cls = {
+    code: '501042',
+    name: 'Phương pháp lập trình',
+    engName: 'Programming Methodology',
+    room: 'F307',
+    group: 'Nhóm 5',
+    periodStart: 1,
+    periodEnd: 3,
+    note: 'GV dạy bù'
+  };
+  const vars = templates.buildTemplateVars(cls, {
+    showRoomHelper: true,
+    subjects: { '501042': { color: 'tomato', note: 'Bring laptop' } }
+  });
+  assert.equal(templates.renderTemplate('{code} - {name} ({room})', vars), '501042 - Phương pháp lập trình (F307)');
+
+  // Single-pass safety: literal {room} inside subject name must NOT expand into F307
+  const injectedVars = templates.buildTemplateVars({ ...cls, name: 'Intro {room}' }, {});
+  assert.equal(templates.renderTemplate('{name} ({room})', injectedVars), 'Intro {room} (F307)');
+
+  // Blank fallback when all tokens resolve empty
+  const emptyItem = { code: '', name: 'Lập trình Web', engName: '', room: '', group: '' };
+  assert.equal(
+    shared.formatEventTitle(emptyItem, { titleFormat: 'custom', titleTemplate: '({room}) - {group}' }, false),
+    'Lập trình Web'
+  );
+  // Exam prefix behavior
+  assert.equal(
+    shared.formatEventTitle(cls, { titleFormat: 'custom', titleTemplate: '{code} · {name}' }, true),
+    'Thi: 501042 · Phương pháp lập trình'
+  );
+  assert.equal(
+    shared.formatEventTitle(cls, { titleFormat: 'custom', titleTemplate: 'Exam: {code} ({room})' }, true),
+    'Exam: 501042 (F307)'
+  );
+
+  // Description template + legacy preservation when blank
+  assert.equal(
+    shared.buildDescription(cls, {
+      descriptionTemplate: '{roomHelper} | {personalNote} | {periods}',
+      showRoomHelper: true,
+      subjects: { '501042': { color: 'tomato', note: 'Bring laptop' } }
+    }),
+    'Bldg F · Fl 3 | Bring laptop | P1–P3'
+  );
+  assert.equal(
+    shared.buildDescription(cls, {
+      descriptionTemplate: '',
+      showRoomHelper: true,
+      subjects: { '501042': { color: 'tomato', note: 'Bring laptop' } }
+    }),
+    'Nhóm 5 | Mã: 501042 | Programming Methodology | GV dạy bù | Bring laptop | Bldg F · Fl 3'
+  );
+});
+
+test('v7 Task 1: applyAppearancePrefs and bindSystemThemeListener resolve dark/light/system and minimalMode', async () => {
+  const { scheduleUi } = await modPromise;
+  const classes = new Set();
+  const fakeRoot = {
+    dataset: {},
+    classList: {
+      toggle(cls, force) { if (force) classes.add(cls); else classes.delete(cls); }
+    }
+  };
+
+  const resLight = scheduleUi.applyAppearancePrefs({ uiTheme: 'light', minimalMode: true }, fakeRoot);
+  assert.deepEqual(resLight, { resolvedTheme: 'light', minimal: true });
+  assert.equal(fakeRoot.dataset.theme, 'light');
+  assert.equal(classes.has('minimal-mode'), true);
+
+  let mediaListener = null;
+  let prefersLight = true;
+  const prevMatchMedia = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({
+    get matches() { return prefersLight; },
+    addEventListener(type, fn) { if (type === 'change') mediaListener = fn; },
+    removeEventListener(type, fn) { if (type === 'change' && mediaListener === fn) mediaListener = null; }
+  });
+  try {
+    const resSys = scheduleUi.applyAppearancePrefs({ uiTheme: 'system', minimalMode: false }, fakeRoot);
+    assert.deepEqual(resSys, { resolvedTheme: 'light', minimal: false });
+    assert.equal(classes.has('minimal-mode'), false);
+
+    const unbind = scheduleUi.bindSystemThemeListener(() => ({ uiTheme: 'system', minimalMode: false }), fakeRoot);
+    prefersLight = false;
+    mediaListener?.();
+    assert.equal(fakeRoot.dataset.theme, 'dark');
+    unbind();
+    assert.equal(mediaListener, null);
+  } finally {
+    globalThis.matchMedia = prevMatchMedia;
   }
 });

@@ -69,7 +69,7 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
 
   const jsFiles = [
     'background.js', 'popup.js', 'collection.js', 'options.js',
-    'lib/dates.mjs', 'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/google-auth.mjs',
+    'lib/dates.mjs', 'lib/templates.mjs', 'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/google-auth.mjs',
     'lib/collector.mjs', 'lib/schedule-cache.mjs',
     'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
     'lib/popup-cards.mjs', 'lib/popup-sync.mjs',
