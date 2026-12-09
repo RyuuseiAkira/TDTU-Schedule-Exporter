@@ -1640,7 +1640,7 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
     await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
     checks++;
 
-    // ─── 11. v7 Final Fix I1: Light theme WCAG AA contrast (>= 4.5:1) across Options, Popup & Collection ──
+    // ─── 11. v7 Final Fix I1 + v8 Task 3: Light theme WCAG AA contrast (>= 4.5:1) & mobile layout across Options, Popup & Collection ──
     const assertContrast = async (selector, bgFallback, minRatio = 4.5) => {
       const info = await page.evaluate(({ sel, fallback }) => {
         const el = document.querySelector(sel);
@@ -1665,18 +1665,33 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
         if (!bg) bg = parseRgb(fallback);
         const l1 = Math.max(lum(fg), lum(bg));
         const l2 = Math.min(lum(fg), lum(bg));
-        return { ratio: (l1 + 0.05) / (l2 + 0.05), fg: getComputedStyle(el).color, bg: `rgb(${bg.r},${bg.g},${bg.b})` };
+        return {
+          ratio: (l1 + 0.05) / (l2 + 0.05),
+          fg: getComputedStyle(el).color,
+          bg: `rgb(${bg.r},${bg.g},${bg.b})`,
+          bgLum: lum(bg)
+        };
       }, { sel: selector, fallback: bgFallback });
       assert(!info.missing, `Contrast target missing: ${selector}`);
       assert(info.ratio >= minRatio, `Contrast failure on ${selector}: ${info.ratio.toFixed(2)}:1 < ${minRatio}:1 (fg=${info.fg}, bg=${info.bg})`);
+      return info;
     };
 
-    // Options light contrast
+    const assertLightSurface = async (selector, bgFallback = 'rgb(255, 255, 255)') => {
+      const info = await assertContrast(selector, bgFallback);
+      assert(info.bgLum >= 0.5, `Dark-in-light surface on ${selector}: bg=${info.bg} (lum=${info.bgLum.toFixed(3)})`);
+    };
+
+    // Options light contrast & mobile layout (1100px, 600px, 320px)
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
       localStorage.setItem('settings', JSON.stringify({ ...s, uiTheme: 'light', minimalMode: false }));
-      localStorage.setItem('syncHistory', JSON.stringify([{ id: 'h1', ts: Date.now(), kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 2, updated: 0, deleted: 0 }, state: 'done', error: '' }]));
+      localStorage.setItem('syncHistory', JSON.stringify([
+        { id: 'h1', ts: Date.now(), kind: 'classes', action: 'sync', calendarId: 'primary', counts: { created: 2, updated: 0, deleted: 0 }, state: 'done', error: '' },
+        { id: 'h2', ts: Date.now() - 60000, kind: 'exams', action: 'sync', calendarId: 'primary', counts: { created: 0, updated: 0, deleted: 0 }, state: 'cancelled', error: '' },
+        { id: 'h3', ts: Date.now() - 120000, kind: 'all', action: 'purge', calendarId: 'primary', counts: { created: 0, updated: 0, deleted: 1 }, state: 'error', error: 'Simulated error' }
+      ]));
     });
     await page.goto('http://localhost/options.html');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
@@ -1684,30 +1699,142 @@ const base = { name: 'Phương pháp lập trình', engName: 'Programming Method
       document.getElementById('oauthWizard').open = true;
       document.getElementById('syncHistoryPanel').open = true;
     });
-    await assertContrast('#syncHistoryPanel summary', 'rgb(255, 255, 255)');
-    await assertContrast('.history-counts', 'rgb(245, 250, 249)');
-    await assertContrast('#oauthWizard summary', 'rgb(255, 255, 255)');
-    await assertContrast('#wizardStep1 .wizard-step-body', 'rgb(245, 250, 249)');
-    await assertContrast('.filter-modes legend', 'rgb(255, 255, 255)');
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await noOverflow();
+      await assertContrast('#syncHistoryPanel summary', 'rgb(255, 255, 255)');
+      await assertContrast('.history-counts', 'rgb(245, 250, 249)');
+      await assertContrast('#oauthWizard summary', 'rgb(255, 255, 255)');
+      await assertContrast('#wizardStep1 .wizard-step-body', 'rgb(245, 250, 249)');
+      await assertContrast('.filter-modes legend', 'rgb(255, 255, 255)');
+      await assertContrast('.portal-security-note', 'rgb(255, 255, 255)');
+      await assertContrast('.filter-setting-copy label', 'rgb(242, 247, 247)');
+      await assertContrast('.filter-toggle strong', 'rgb(242, 247, 247)');
+      await assertLightSurface('.history-kind');
+      await assertLightSurface('.history-kind.is-exam');
+      await assertLightSurface('.history-kind.is-purge');
+      await assertLightSurface('.history-status');
+      await assertLightSurface('.history-status.is-cancelled');
+      await assertLightSurface('.history-status.is-error');
+      const filterToggleBg = await page.locator('.filter-toggle').first().evaluate(el => getComputedStyle(el).backgroundColor);
+      assert.equal(filterToggleBg, 'rgba(0, 0, 0, 0)', `.filter-toggle must be transparent in light mode, got ${filterToggleBg}`);
+    }
+    await page.locator('.filter-mode-options label').first().hover();
+    await assertContrast('.filter-mode-options input:checked+span', 'rgb(11, 122, 117)');
+    for (const mobileWidth of [600, 320]) {
+      await page.setViewportSize({ width: mobileWidth, height: 820 });
+      const filterBtnWidth = await page.locator('.filter-composer .btn').evaluate(el => el.getBoundingClientRect().width);
+      assert(filterBtnWidth >= 200, `Expected .filter-composer .btn width >= 200px at ${mobileWidth}px, got ${filterBtnWidth}`);
+    }
 
-    // Collection light contrast (desktop & 320px mobile)
+    // Popup light contrast (320px)
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto('http://localhost/popup.html');
     await page.evaluate(() => {
+      window.popupTabUrl = null;
+      localStorage.setItem('settings', JSON.stringify({
+        schemaVersion: 6, language: 'en', uiTheme: 'light', minimalMode: false,
+        automaticTimetable: false, upcomingOnly: false, showRoomHelper: true, freshnessDays: 7,
+        subjects: { '501042': { color: 'tomato', name: 'PPLT', note: 'Lab seat 12' } }
+      }));
+      localStorage.removeItem('cachedSchedule');
+      localStorage.removeItem('scheduleAlert');
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && !!document.body.dataset.stage);
+    await fetchClasses([base, { ...base, code: '502044', name: 'Tổ chức máy tính', note: 'Bring lab notes', periodEnd: 4 }]);
+    if (!(await page.locator('#scheduleContainer').evaluate(el => el.open))) {
+      await page.locator('#scheduleLabel').click();
+    }
+    await noOverflow();
+    await assertContrast('.section-label', 'rgb(255, 255, 255)');
+    await assertContrast('.day-view-tools>span', 'rgb(255, 255, 255)');
+    await assertContrast('.week-day-name', 'rgb(231, 244, 243)');
+    await assertContrast('.class-card .class-name', 'rgb(255, 255, 255)');
+    await assertContrast('.badge.room', 'rgb(255, 255, 255)');
+    await assertContrast('.destination-description', 'rgb(242, 247, 247)');
+    await assertLightSurface('.week-day-name', 'rgb(231, 244, 243)');
+    await assertLightSurface('.badge.subject-note');
+    await assertLightSurface('.badge.conflict');
+    await assertLightSurface('.overlap-warning');
+    await page.locator('#modeManualBtn').hover();
+    await assertContrast('#modeManualBtn', 'rgb(11, 122, 117)');
+    await page.evaluate(() => { window.fixture = []; });
+
+    // Collection light contrast (collecting step + 1100px & 320px ready workspace)
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.clear();
       sessionStorage.setItem('collectionUiTheme', 'light');
       sessionStorage.setItem('collectionMinimalMode', '0');
     });
     await page.goto('http://localhost/collection.html');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
-    await assertContrast('.review-heading h2', 'rgb(242, 247, 247)');
-    await assertContrast('.agenda-day h3', 'rgb(242, 247, 247)');
-    await assertContrast('.agenda-class .class-name', 'rgb(255, 255, 255)');
-    await assertContrast('.agenda-time', 'rgb(255, 255, 255)');
+    await page.locator('.review-step-label').first().waitFor({ state: 'visible' });
+    await assertLightSurface('.review-step-label', 'rgb(255, 255, 255)');
+    await page.locator('#cancelCollectBtn').click();
+
+    await page.evaluate(() => {
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{
+          range: { from: '2026-11-09', to: '2026-11-16' },
+          classes: [
+            { name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', note: 'Bring lab notes', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+            { name: 'Giải thuật', engName: 'Algorithms', code: '502044', room: 'B204', group: 'Nhóm 2', dayOfWeek: 1, periodStart: 2, periodEnd: 4, exactDate: '2026-11-09' }
+          ]
+        }],
+        examTabs: [],
+        scope: {
+          portalOptions: {
+            classes: {
+              terms: [
+                { value: '20261', label: 'HK1/2026-2027', selected: true },
+                { value: '20262', label: 'HK2/2026-2027', selected: false }
+              ],
+              weeks: [
+                { value: '1', label: 'Week 1 (09/11/2026)', fromIso: '2026-11-09', selected: true }
+              ]
+            },
+            exams: { terms: [] }
+          },
+          selectedTermId: { classes: '20261', exams: '' },
+          selectedStartIso: '2026-11-09',
+          scopeWeeksCount: 4
+        },
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.querySelectorAll('.agenda-class').length >= 2);
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await noOverflow();
+      await assertContrast('.review-heading h2', 'rgb(242, 247, 247)');
+      await assertContrast('.agenda-day h3', 'rgb(242, 247, 247)');
+      await assertContrast('.agenda-class .class-name', 'rgb(255, 255, 255)');
+      await assertContrast('.agenda-time', 'rgb(255, 255, 255)');
+      await assertLightSurface('.week-summary-chip');
+      await assertLightSurface('.week-summary-chip.muted');
+      await assertLightSurface('.badge.room');
+      await assertLightSurface('.badge.note');
+      await assertLightSurface('.overlap-warning');
+      await assertContrast('.review-week-item', 'rgb(255, 255, 255)');
+    }
+    const scopeRowWrap = await page.locator('.scope-row').evaluate(el => getComputedStyle(el).flexWrap);
+    assert.equal(scopeRowWrap, 'wrap', `Expected .scope-row flex-wrap: wrap, got ${scopeRowWrap}`);
+    await page.setViewportSize({ width: 1100, height: 820 });
     await page.locator('#viewGridBtn').click();
     await page.locator('.grid-period-tag').first().waitFor({ state: 'visible' });
-    await assertContrast('.grid-period-tag', 'rgb(237, 246, 246)');
-    await assertContrast('.grid-period-time', 'rgb(237, 246, 246)');
-    await page.setViewportSize({ width: 320, height: 640 });
-    await assertContrast('.review-week-item', 'rgb(255, 255, 255)');
-    await page.evaluate(() => sessionStorage.removeItem('collectionUiTheme'));
+    await assertContrast('.grid-period-tag', 'rgb(231, 244, 243)');
+    await assertContrast('.grid-period-time', 'rgb(231, 244, 243)');
+    await assertLightSurface('.grid-block');
+    await assertContrast('.grid-block-title', 'rgb(255, 255, 255)');
+    await page.evaluate(() => {
+      sessionStorage.removeItem('collectionUiTheme');
+      sessionStorage.removeItem('collectionMinimalMode');
+    });
     checks++;
 
     // ─── 12. v8 Task 2: UI state races, scope reset, wizard reset, recheck busy, Shift+G & live theme ──

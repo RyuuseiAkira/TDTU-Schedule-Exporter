@@ -327,7 +327,7 @@ function clearScheduleView() {
   els.scheduleLabelText.dataset.i18n = 'popup.scheduleLabel';
   els.scheduleLabelText.textContent = tr('popup.scheduleLabel');
   els.scheduleLabelSuffix.textContent = '';
-  els.overlapWarn.style.display = 'none';
+  els.overlapWarn.hidden = true;
   els.colorHint.hidden = true;
   $('hiddenNote')?.remove();
   document.body.classList.remove('schedule-ready');
