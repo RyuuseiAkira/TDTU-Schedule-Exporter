@@ -1,0 +1,14 @@
+{
+  "name": "tdtu-schedule-exporter",
+  "version": "2.1.0",
+  "private": true,
+  "description": "Tải lịch học TDTU dưới dạng ICS hoặc CSV, hoặc đồng bộ lịch học và lịch thi với Google Calendar",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.js",
+    "build:zip": "node build.js all --zip",
+    "test": "node --test tests/unit tests/ui-locale.test.cjs",
+    "test:e2e": "node tests/run-e2e.cjs",
+    "previews": "node scripts/capture-previews.cjs"
+  }
+}

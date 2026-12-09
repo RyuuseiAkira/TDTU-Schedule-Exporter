@@ -41,7 +41,7 @@ A single continuous dark teal/aqua working surface across all three extension su
 
 ## Validation
 
-- Run `node build.js` to package `dist/chrome` and `dist/firefox` and run the static HTML/CSS/ESM import & CSP verifier.
-- Run `node --test tests/core-regression.test.cjs tests/ui-locale.test.cjs` for Schema v3, sync planning, Job Protocol, exam/class export, and EN/VI locale symmetry.
-- Run `node tests/schedule-parser-browser.cjs` and `node tests/design-browser.cjs` with Playwright (`CHROMIUM_PATH`) to verify DOM scrapers, inline color picking, dry-run diff preview, cancellation, session restore, exam downloads, keyboard navigation, reduced motion, and zero overflow across `320px`–`1100px` EN/VI.
-- Run `node scripts/capture-previews.cjs` to regenerate sample screenshots under `docs/images/`.
+- Run `npm run build:zip` (`node build.js all --zip`) to package `dist/chrome`, `dist/firefox`, and store-ready ZIPs, and run the static HTML/CSS/ESM import & CSP verifier.
+- Run `npm test` (`node --test tests/unit tests/ui-locale.test.cjs`, covering `tests/unit/*.test.cjs` and `tests/ui-locale.test.cjs`) for Schema v6, sync planning, Job Protocol, exam/class export, and EN/VI locale symmetry.
+- Run `npm run test:e2e` (`node tests/run-e2e.cjs`, orchestrating `tests/schedule-parser-browser.cjs` and `tests/e2e/*.e2e.cjs`) with Playwright (`CHROMIUM_PATH`) to verify DOM scrapers, inline color picking, dry-run diff preview, cancellation, session restore, exam downloads, keyboard navigation, reduced motion, and zero overflow across `320px`–`1100px` EN/VI.
+- Run `npm run previews` (`node scripts/capture-previews.cjs`) to regenerate sample screenshots under `docs/images/`.

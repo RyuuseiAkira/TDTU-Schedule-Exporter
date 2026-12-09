@@ -239,7 +239,7 @@ function build(name, { emitZip = false } = {}) {
   verify(out, manifest);
   console.log('✓ dist/' + name);
   if (emitZip) {
-    const zipName = `tdtu-schedule-exporter-${name}-v${manifest.version}.zip`;
+    const zipName = `tdtu-schedule-exporter-v${manifest.version}-${name}.zip`;
     const zipPath = path.join(DIST, zipName);
     writeZipArchive(out, zipPath);
     console.log('✓ dist/' + zipName);

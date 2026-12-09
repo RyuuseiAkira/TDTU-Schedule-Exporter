@@ -450,7 +450,7 @@ test('v7 Task 7: node build.js all --zip emits valid v2.1.0 Chrome & Firefox ZIP
   execFileSync(process.execPath, [path.join(root, 'build.js'), 'all', '--zip'], { cwd: root, stdio: 'pipe' });
 
   for (const target of ['chrome', 'firefox']) {
-    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-${target}-v2.1.0.zip`);
+    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-v2.1.0-${target}.zip`);
     assert(fs.existsSync(zipPath), `Expected zip archive at ${zipPath}`);
     const buf = fs.readFileSync(zipPath);
     assert.equal(buf.readUInt32LE(0), 0x04034b50, 'ZIP must start with local file header');

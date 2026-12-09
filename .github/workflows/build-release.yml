@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: 24
       - name: Run tests
-        run: node --test tests/core-regression.test.cjs tests/ui-locale.test.cjs
+        run: npm test
       - name: Build browser packages
         shell: bash
         run: |
@@ -30,11 +30,11 @@ jobs:
             exit 1
           fi
 
-          node build.js
+          node build.js all --zip
           mkdir -p packages
           for browser in chrome firefox; do
-            archive="$GITHUB_WORKSPACE/packages/tdtu-schedule-exporter-$version-$browser.zip"
-            (cd "dist/$browser" && zip -qr "$archive" .)
+            archive="packages/tdtu-schedule-exporter-$version-$browser.zip"
+            cp "dist/tdtu-schedule-exporter-$version-$browser.zip" "$archive"
             zip -T "$archive"
           done
           (cd packages && sha256sum *.zip > SHA256SUMS.txt)

@@ -10,21 +10,22 @@ This document describes the internal architecture, module dependency layers, Sch
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.0.0 (Chrome base; transformed by build.js for Firefox)
+├── manifest.json                 # MV3 manifest v2.1.0 (Chrome base; transformed by build.js for Firefox)
+├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
 ├── background.js                 # MV3 ES-module service worker / event page (Jobs, Alarms, Commands)
 ├── popup.html / popup.js         # 320px toolbar popup (Up Next, Auto/Manual toggle, single-week/exam workflow)
 ├── collection.html / .js         # Dedicated full-tab 1-20 week & exam workspace (Agenda/Grid, Inspector)
-├── options.html / .js            # 6-section Settings page (Schema v5, Vault, Purge, History, JSON backup)
+├── options.html / .js            # 6-section Settings page (Schema v6, Vault, Purge, History, JSON backup)
 ├── lib/
 │   ├── dates.mjs                 # Leaf: pure ISO YYYY-MM-DD & Asia/Ho_Chi_Minh date/time helpers
-│   ├── config.mjs                # Leaf: Schema v5 defaults, PERIOD_TIMES (1-16), GOOGLE_COLORS, PALETTE_PRESETS, bounds
+│   ├── config.mjs                # Leaf: Schema v6 defaults, PERIOD_TIMES (1-16), GOOGLE_COLORS, PALETTE_PRESETS, bounds
 │   ├── icons.mjs                 # Leaf: local 1.7px stroke SVG icon factory & mascot hydration (createElementNS)
 │   ├── locales/
 │   │   ├── en.mjs                # Leaf: English dictionary (100% key + {placeholder} symmetry with vi.mjs)
 │   │   └── vi.mjs                # Leaf: Vietnamese dictionary
 │   ├── i18n.mjs                  # Semantic-key translator with cached DOM updates & {placeholder} interpolation
-│   ├── settings.mjs              # Schema v5 migration, sanitization, subject registry, skips, auto-palette, backup
+│   ├── settings.mjs              # Schema v6 migration, sanitization, subject registry, skips, auto-palette, backup
 │   ├── scrapers.mjs              # Self-contained injectable TDTU DOM scrapers/controls/login + parseClassCell
 │   ├── shared.mjs                # Cross-browser ext Proxy, filters, overlaps, DOM helper h(), template wiring
 │   ├── templates.mjs             # Pure single-pass event title/description template renderer & TDTU room parser
@@ -34,6 +35,7 @@ TDTU-Schedule-Exporter/
 │   ├── export.mjs                # Unified CalendarItem model -> RFC 5545 ICS (+VTIMEZONE/+VALARM), CSV, Google
 │   ├── timetable-png.mjs         # Pure overlap sub-column grid solver & 2x HiDPI Canvas 2D Dark/Light PNG export
 │   ├── sync-engine.mjs           # Two-phase sync engine (prepare -> plan -> apply) + field diffs & safe purge
+│   ├── sync-runner.mjs           # Google Calendar sync job execution, preview, purge & history persistence
 │   ├── google-auth.mjs           # Session-cached OAuth tokens, 401 retry, calendar list, create & connection test
 │   ├── collector.mjs             # Event-driven TDTU portal/semester/week automation + silent mode & auto-login
 │   ├── bg-recheck.mjs            # Silent background auto-recheck runner, cooldown/mutex guards & change alerts
@@ -42,7 +44,10 @@ TDTU-Schedule-Exporter/
 │   ├── vault-unlock-dialog.mjs   # Accessible modal PIN unlock prompt (Tab focus trap, AbortSignal cleanup)
 │   ├── popup-cards.mjs           # Popup Up Next, Today's Remaining Classes, stale/D-1/changes alerts, cards
 │   ├── popup-sync.mjs            # Popup sync job hydration & start/cancel controller
-│   ├── collection-views.mjs      # Agenda/Grid preview factories, Grid Inspect Popover, search/filter, summaries
+│   ├── collection-scope.mjs      # Collection rail semester, start-week & week-count scope controller
+│   ├── collection-grid.mjs       # Collection timetable Grid view renderer and floating Grid Inspect popover
+│   ├── collection-views.mjs      # Agenda/exam preview factories, search/filter, summaries, skipped bar & rail index
+│   ├── collection-runner.mjs     # Collection lifecycle orchestrator (collect, switchMode, cancel, survey/steps)
 │   ├── collection-sync.mjs       # Collection diff preview, re-entry guarded sync, 1h RAM snapshot persistence
 │   ├── options-appearance.mjs    # Settings UI theme (Dark/Light/System), Minimal mode & template editor/preview
 │   ├── options-subjects.mjs      # Settings subject palette, live search, cached-schedule import, notes/reminders
@@ -50,7 +55,7 @@ TDTU-Schedule-Exporter/
 │   ├── options-portal.mjs        # Settings collection weeks (1-20), freshness, silent auto-recheck & portal vault UI
 │   └── options-calendar.mjs      # Settings OAuth wizard, connection test, calendar pickers, purge & sync history UI
 ├── styles/
-│   ├── tokens.css                # Shared CSS tokens, mascot, ambient notes, dialogs, color popover, motion
+│   ├── tokens.css                # Unified WCAG AA semantic tokens (dark & [data-theme="light"]), mascot, notes, dialogs, motion
 │   ├── popup.css                 # 320px toolbar popup, Up Next, Today's Remaining, Auto/Manual toggle styles
 │   ├── collection.css            # Full-tab rail + stage, Agenda, Grid view, Inspect Popover, summary chips
 │   └── options.css               # 6-section Settings IA, sticky nav, vault panel, purge & sync history styles
@@ -59,10 +64,25 @@ TDTU-Schedule-Exporter/
 ├── scripts/
 │   └── capture-previews.cjs      # Playwright screenshot generator for docs/images
 └── tests/
-    ├── core-regression.test.cjs      # Node unit suite (Schema v5, vault, analytics, PNG solver, sync, worker)
-    ├── ui-locale.test.cjs            # Locale key symmetry, {placeholder} parity, HTML/JS key & CSP/asset audit
-    ├── schedule-parser-browser.cjs   # Chromium DOM parser, control injection & exam tab tests
-    └── design-browser.cjs            # Full Playwright E2E, responsive overflow (320-1100px EN/VI) & UI audit
+    ├── run-e2e.cjs                 # E2E orchestrator (schedule-parser-browser.cjs + 4 isolated E2E suites)
+    ├── ui-locale.test.cjs          # Locale key symmetry, {placeholder} parity, HTML/JS key & CSP/asset audit
+    ├── schedule-parser-browser.cjs # Chromium DOM parser, control injection & exam tab tests
+    ├── helpers/
+    │   ├── chrome-mock.cjs         # Shared in-memory chrome.* mock for Node unit tests
+    │   └── browser-harness.cjs     # Shared Playwright/Chromium launcher, extension context & overflow assertions
+    ├── unit/
+    │   ├── analytics-cache.test.cjs    # Schedule cache serialization, analytics, countdown, diff & clashes
+    │   ├── collector-recheck.test.cjs  # Collector state machine & silent background auto-recheck guards
+    │   ├── export-scrapers.test.cjs    # RFC 5545 ICS, BOM CSV, PNG grid solver & DOM scraper extraction
+    │   ├── portal-vault.test.cjs       # Web Crypto AES-GCM-256 PIN/device vault & login form pinning
+    │   ├── settings-dates.test.cjs     # Pure ISO dates, Schema v6 migration, skips & backup sanitization
+    │   ├── sync-engine.test.cjs        # Two-phase sync planning, reschedules, scoped purge & retry logic
+    │   └── ui-modules-build.test.cjs   # Icons, schedule-ui, color-popover, collection-scope & build ZIP check
+    └── e2e/
+        ├── popup.e2e.cjs               # Toolbar popup workflows, day strip, export modal & overflow
+        ├── options.e2e.cjs             # Settings sections, vault UI, templates, OAuth wizard & overflow
+        ├── collection.e2e.cjs          # Collection Agenda/Grid, inspect popover, search/filter & overflow
+        └── theme-contrast.e2e.cjs      # Dark/Light/System WCAG AA contrast, minimal & reduced-motion audit
 ```
 
 ### Dependency Layers (Strict Acyclic DAG)
@@ -70,12 +90,12 @@ TDTU-Schedule-Exporter/
 ```text
 Layer 0 (Leaf)      : dates.mjs · config.mjs · icons.mjs · locales/{en,vi}.mjs
 Layer 1 (Core)      : i18n.mjs · settings.mjs · scrapers.mjs
-Layer 2 (Domain)    : shared.mjs · schedule-cache.mjs · portal-vault.mjs
+Layer 2 (Domain)    : shared.mjs · templates.mjs · schedule-cache.mjs · portal-vault.mjs
 Layer 3 (Engines)   : analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs
-                      google-auth.mjs · collector.mjs
+                      google-auth.mjs · collector.mjs · bg-recheck.mjs · sync-runner.mjs
 Layer 4 (UI Kit)    : color-popover.mjs · schedule-ui.mjs · vault-unlock-dialog.mjs
-Layer 5 (Feature)   : popup-{cards,sync}.mjs · collection-{views,sync}.mjs
-                      options-{subjects,filters,portal,calendar}.mjs
+Layer 5 (Feature)   : popup-{cards,sync}.mjs · collection-{scope,grid,views,runner,sync}.mjs
+                      options-{appearance,subjects,filters,portal,calendar}.mjs
 Layer 6 (Entries)   : background.js · popup.js · collection.js · options.js
 ```
 
@@ -88,8 +108,10 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 
 ```js
 {
-  schemaVersion: 5,
+  schemaVersion: 6,
   language: 'en' | 'vi',
+  uiTheme: 'dark' | 'light' | 'system',
+  minimalMode: false,
   animateMascot: true,
   subjects: {
     '501042': {
@@ -107,11 +129,15 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
   weeksToCollect: 2,             // integer 1..20 (MAX_WEEKS_TO_COLLECT = 20)
   upcomingOnly: true,            // Vietnam (Asia/Ho_Chi_Minh) midnight boundary
   freshnessDays: 7,              // 0 (Off) | 3 | 7
+  autoRecheckHours: 0,           // 0 (Off) | 6 | 12 | 24
+  autoRecheckNotify: false,      // opt-in desktop notifications on background diff
   showRoomHelper: true,          // TDTU building & floor hints (e.g. Bldg F · Fl 3, Online)
   defaultViewMode: 'agenda' | 'grid',
   pngTheme: 'dark' | 'light',
   defaultColor: 'graphite',
-  titleFormat: 'vi' | 'en' | 'code-vi',
+  titleFormat: 'vi' | 'en' | 'code-vi' | 'custom',
+  titleTemplate: '',             // max 120 chars when titleFormat === 'custom'
+  descriptionTemplate: '',       // max 240 chars
   classReminder: 'default' | 'none' | '10' | '15' | '30' | '60',
   examReminder: 'default' | 'none' | '10' | '15' | '30' | '60',
   clientId: '',
@@ -121,14 +147,14 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 ```
 
 ### Key Guarantees & Helpers
-- **Deterministic migration (`migrateSettings`):** Legacy v1–v4 records (including parallel `subjectColors` + `subjectNames` maps) upgrade cleanly to `schemaVersion: 5`. `createSettingsStore().load()` silently persists upgraded records when older schema versions are detected.
+- **Deterministic migration (`migrateSettings`):** Legacy v1–v5 records (including parallel `subjectColors` + `subjectNames` maps) upgrade cleanly to `schemaVersion: 6`. `createSettingsStore().load()` silently persists upgraded records when older schema versions are detected.
 - **Prototype safety:** Subject and color maps are built with `Object.create(null)` and accessed via `hasOwn()`, rejecting prototype keys (`__proto__`, `constructor`, `toString`).
 - **Skipped sessions (`sessionSkipKey`, `toggleSkippedSession`):** Canonical keys `YYYY-MM-DD|CODE|PS|PE` (up to `MAX_SKIPPED_SESSIONS = 200`) are validated on sanitization and automatically pruned when older than 30 days relative to Vietnam's current date.
 - **Per-subject overrides & routing:**
   - `reminderForItem(item, isExam, settings)` prefers a subject's custom `reminder` before falling back to `examReminder` or `classReminder`.
   - `resolveCalendarId(kind, settings)` routes `'exam'` items to `examCalendarId` when non-empty, otherwise `calendarId || 'primary'`.
 - **Auto-palette assignment (`autoAssignSubjectColors`):** Balances colors across `PALETTE_PRESETS` (`distinct`, `vibrant`, `calm`) using least-used color selection.
-- **Safe JSON Backup & Restore:** `buildExportableSettings()` strips `clientId` and forces `autoPortalLogin = false`. `parseImportedSettings()` sanitizes imported payloads (v2–v5), forces `autoPortalLogin = false`, and preserves the browser's existing `clientId`.
+- **Safe JSON Backup & Restore:** `buildExportableSettings()` strips `clientId` and forces `autoPortalLogin = false`. `parseImportedSettings()` sanitizes imported payloads (v2–v6), forces `autoPortalLogin = false`, and preserves the browser's existing `clientId`.
 
 ---
 
@@ -253,8 +279,9 @@ Input Payload
 ## 7. UI Controllers, Hydration & Localization
 
 - **Strict CSP DOM construction & hydration:** Every UI module uses `document.createElement` / `h()` and `lib/icons.mjs` (`createElementNS` SVG factories) with zero `innerHTML`. `hydrateIcons()`, `hydrateMascot()`, and `hydrateVersionBadges()` run on load across extension pages.
+- **Unified WCAG AA Semantic CSS Tokens (`styles/tokens.css`):** Centralizes `--bg-*`, `--ink*`, `--accent*`, `--danger-*`, `--ok-*`, `--warn-*`, and `--info-*` tokens across `:root` (Dark) and `html[data-theme="light"]`, shared across `popup.css`, `collection.css`, and `options.css`.
 - **Popup (`popup.js`, `lib/popup-cards.mjs`, `lib/popup-sync.mjs`):** Hosts the **Auto / Manual** toggle (`#popupModeSwitch`), **Up Next** + **Today's Remaining Classes** + `D-N` exam line, **D-1 / Stale** notice banner, single-week day filter strip, inline color popover, ICS/CSV/PNG export modal, and active `syncJob` hydration/cancellation.
-- **Collection Workspace (`collection.js`, `lib/collection-views.mjs`, `lib/collection-sync.mjs`):** Provides a collapsible rail + main stage with **Classes** (`1–20` weeks) and **Exam schedule** modes, **Agenda** and **Grid** views, **Click-to-Inspect Grid Popover**, **Quick Search / Conflicts only / Today** filter bar, **Week Summary & Free-Slot chips**, **Exam–Class clash banner**, **Skipped sessions bar**, keyboard shortcuts (`[`, `]`, `G`), field-level diff preview chips, and 1-hour RAM session restore (`storage.session.lastCollection`, invalidated on `purgeEpoch`).
+- **Collection Workspace (`collection.js`, `lib/collection-scope.mjs`, `lib/collection-grid.mjs`, `lib/collection-views.mjs`, `lib/collection-runner.mjs`, `lib/collection-sync.mjs`):** Provides a collapsible rail + main stage with **Classes** (`1–20` weeks) and **Exam schedule** modes, semester/start-week/week-count scope controls, **Agenda** and **Grid** views, **Click-to-Inspect Grid Popover**, **Quick Search / Conflicts only / Today** filter bar, **Week Summary & Free-Slot chips**, **Exam–Class clash banner**, **Skipped sessions bar**, keyboard shortcuts (`[`, `]`, `G`), field-level diff preview chips, and 1-hour RAM session restore (`storage.session.lastCollection`, invalidated on `purgeEpoch`).
 - **Settings (`options.js`, `lib/options-*.mjs`):** Implements a 6-section IA (`Appearance`, `Subject colors`, `Collection & Portal`, `Filters`, `Google Calendar`, `Backup & reset`) with serialized `saveChain` + `lastSavedSnapshot` diffing (preventing active-input focus loss on `storage.onChanged`), cached-schedule subject import, secret reveal controls, portal vault controls, purge preview/execute, and sync history viewer.
 - **Localization (`lib/i18n.mjs`, `lib/locales/{en,vi}.mjs`):** 100% key and `{placeholder}` parity enforced by `tests/ui-locale.test.cjs`.
 
@@ -264,8 +291,8 @@ Input Payload
 
 ### Build Packages & Store ZIPs
 ```powershell
-node build.js             # builds dist/chrome and dist/firefox
-node build.js all --zip   # builds dist/chrome, dist/firefox + store-ready .zip bundles
+npm run build             # builds dist/chrome and dist/firefox (node build.js)
+npm run build:zip         # builds dist/chrome, dist/firefox + dist/tdtu-schedule-exporter-v<version>-{chrome,firefox}.zip
 node build.js chrome      # Chrome/Edge only
 node build.js firefox     # Firefox 140+ only
 ```
@@ -281,20 +308,19 @@ $env:TDTU_GECKO_ID = "your-id@example.com"; node build.js firefox
 
 ### Verification Matrix
 ```powershell
-# 1. Build & verify both Chrome and Firefox packages
-node build.js
+# 1. Build & verify Chrome/Firefox packages + store-ready ZIPs
+npm run build:zip
 
-# 2. Unit suite (Schema v5, vault crypto, analytics, PNG solver, sync engine, worker, locales/CSP)
-node --test tests/core-regression.test.cjs tests/ui-locale.test.cjs
+# 2. Unit & locale suite (tests/unit/*.test.cjs + tests/ui-locale.test.cjs)
+npm test
 
-# 3. Chromium DOM parser, control injection & exam tab tests
+# 3. Full browser E2E suite (schedule-parser-browser.cjs + tests/e2e/*.e2e.cjs via tests/run-e2e.cjs)
 $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-node tests/schedule-parser-browser.cjs
+$env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v8-audit"
+npm run test:e2e
 
-# 4. Full Playwright E2E, responsive layout (320px-1100px EN/VI) & UI workflow audit
-$env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-$env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v6-audit"
-node tests/design-browser.cjs
+# 4. Regenerate documentation preview screenshots (docs/images/)
+npm run previews
 
 # 5. Impeccable static UI/a11y/antipattern detector
 impeccable detect --json popup.html collection.html options.html
