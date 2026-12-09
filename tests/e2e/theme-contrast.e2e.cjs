@@ -260,6 +260,89 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     checks++;
 
+    // 5. Dark-mode WCAG 1.4.11 non-text contrast (>= 3.0:1, >= 7.0:1) across Options, Popup, and Collection
+    async function assertFillContrast(fgSel, bgSel, minRatio = 7.0) {
+      const info = await page.evaluate(({ fgSelector, bgSelector }) => {
+        const fgEl = document.querySelector(fgSelector);
+        const bgEl = document.querySelector(bgSelector);
+        if (!fgEl || !bgEl) return { missing: true };
+        const parseRgb = str => {
+          const m = String(str || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+          if (!m) return null;
+          return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+        };
+        const lum = ({ r, g, b }) => [r, g, b].map(v => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const fg = parseRgb(getComputedStyle(fgEl).backgroundColor);
+        const bg = parseRgb(getComputedStyle(bgEl).backgroundColor);
+        const l1 = Math.max(lum(fg), lum(bg));
+        const l2 = Math.min(lum(fg), lum(bg));
+        return {
+          ratio: (l1 + 0.05) / (l2 + 0.05),
+          fg: getComputedStyle(fgEl).backgroundColor,
+          bg: getComputedStyle(bgEl).backgroundColor
+        };
+      }, { fgSelector: fgSel, bgSelector: bgSel });
+      assert(!info.missing, `Fill contrast target missing: ${fgSel} / ${bgSel}`);
+      assert(info.ratio >= 3.0, `WCAG 1.4.11 contrast failure on ${fgSel} over ${bgSel}: ${info.ratio.toFixed(2)}:1 < 3.0:1 (fg=${info.fg}, bg=${info.bg})`);
+      assert(info.ratio >= minRatio, `Fill contrast failure on ${fgSel} over ${bgSel}: ${info.ratio.toFixed(2)}:1 < ${minRatio}:1 (fg=${info.fg}, bg=${info.bg})`);
+      return info;
+    }
+
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      localStorage.setItem('settings', JSON.stringify({
+        ...s,
+        uiTheme: 'dark',
+        minimalMode: false,
+        blacklist: [{ type: 'code', match: '501042' }]
+      }));
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !!document.querySelector('.hidden-rule>.ui-icon'));
+    await assertContrast('.hidden-rule>.ui-icon', 'rgb(13, 34, 40)', 7.0);
+
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto('http://localhost/popup.html');
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...s, uiTheme: 'dark', minimalMode: false }));
+      localStorage.removeItem('cachedSchedule');
+      localStorage.removeItem('scheduleAlert');
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !!document.body.dataset.stage);
+    await fetchPopupClasses([base, { ...base, code: '502044', name: 'Tổ chức máy tính', periodEnd: 4 }]);
+    await page.locator('.week-day.has-classes:not([aria-pressed="true"]) .week-day-dot').first().waitFor({ state: 'visible' });
+    await assertFillContrast(
+      '.week-day.has-classes:not([aria-pressed="true"]) .week-day-dot',
+      '.week-day.has-classes:not([aria-pressed="true"])',
+      7.0
+    );
+    await page.evaluate(() => { window.fixture = []; });
+
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.setItem('collectionUiTheme', 'dark');
+      sessionStorage.setItem('collectionMinimalMode', '0');
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !!document.querySelector('.week-day.has-classes:not([aria-pressed="true"]) .week-day-dot'));
+    await assertFillContrast(
+      '.week-day.has-classes:not([aria-pressed="true"]) .week-day-dot',
+      '.week-day.has-classes:not([aria-pressed="true"])',
+      7.0
+    );
+    await page.evaluate(() => {
+      sessionStorage.removeItem('collectionUiTheme');
+      sessionStorage.removeItem('collectionMinimalMode');
+    });
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

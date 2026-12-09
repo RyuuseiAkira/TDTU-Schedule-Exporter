@@ -175,7 +175,7 @@ button.week-day.has-classes .week-day-date{color:var(--accent-soft-ink)}
 button.week-day[aria-pressed=true] .week-day-name,
 button.week-day[aria-pressed=true] .week-day-date{color:var(--accent-ink)}
 .week-day-dots{display:flex;justify-content:center;align-items:center;gap:3px;flex-wrap:wrap;min-height:8px}
-.week-day-dot{width:4px;height:4px;border-radius:50%;background:var(--danger-border)}
+.week-day-dot{width:4px;height:4px;border-radius:50%;background:var(--danger-ink)}
 button.week-day[aria-pressed=true] .week-day-dot{background:var(--accent-ink)}
 .day-view-tools{flex:none}
 .day-view-tools button{min-height:42px;padding:0 15px;border-radius:9px;border:1px solid var(--border-strong);background:var(--bg-elevated);color:var(--ink);font-size:13px;font-weight:600}

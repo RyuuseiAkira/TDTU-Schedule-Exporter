@@ -201,7 +201,7 @@
 .filter-composer .field-error{margin:12px 0 0}
 
 .hidden-rule{display:flex;gap:13px;align-items:center;padding:15px 0;border-bottom:1px solid var(--border-subtle)}
-.hidden-rule>.ui-icon{color:var(--danger-border);width:18px;height:18px}
+.hidden-rule>.ui-icon{color:var(--danger-ink);width:18px;height:18px}
 .hidden-rule-content{flex:1;min-width:0}
 .rule-kind{display:block;font-size:11px;color:var(--ink-muted);margin-bottom:2px}
 .hidden-rule-content strong{display:block;font-size:13px;font-weight:600;overflow-wrap:anywhere}
