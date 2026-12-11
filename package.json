@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.js",
     "build:zip": "node build.js all --zip",
-    "test": "node --test tests/unit tests/ui-locale.test.cjs",
+    "test": "node --test \"tests/unit/*.test.cjs\" tests/ui-locale.test.cjs",
     "test:e2e": "node tests/run-e2e.cjs",
     "previews": "node scripts/capture-previews.cjs"
   }
