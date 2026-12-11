@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { mockChrome } = installChromeMock();
+const { mockChrome, getListeners } = installChromeMock();
 
 const modPromise = (async () => {
   const config = await import('../../lib/config.mjs');
@@ -94,7 +94,8 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
     ],
     exams: [
       { key: '136|midterm|501042||1', name: 'Old Midterm', code: '501042', start: '2026-11-12T08:00:00', end: '2026-11-12T09:00:00', examKind: 'midterm' },
-      { key: '136|final|502044||1', name: 'Keep Final', code: '502044', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
+      { key: '136|final|502044||1', name: 'Keep Final', code: '502044', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' },
+      { key: '137|midterm|503044||1', name: 'Other Semester', code: '503044', start: '2027-01-12T08:00:00', end: '2027-01-12T09:00:00', examKind: 'midterm' }
     ],
     now
   });
@@ -105,12 +106,14 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
     classes: [],
     replaceRanges: [{ from: '2026-11-09', to: '2026-11-16' }],
     exams: [],
-    replaceExamKinds: ['midterm'],
+    replaceExamScopes: [{ termId: '136', kind: 'midterm' }],
     now
   });
   const after = await analytics.loadCachedSchedule();
   assert.deepEqual(after.classes.map(c => c.name), ['Next Week Class']);
-  assert.deepEqual(after.exams.map(e => e.name), ['Keep Final']);
+  assert.deepEqual(after.exams.map(e => e.name), ['Keep Final', 'Other Semester']);
+  await analytics.saveCachedSchedule({ exams: [], now: new Date(now.getTime() + 2 * 86400000) });
+  assert.equal((await analytics.loadCachedSchedule()).classesUpdatedAt, now.getTime());
 
   // Purge clears storage.session.lastCollection and sets purgeEpoch in storage.local
   localData.settings = { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en' };
@@ -274,13 +277,14 @@ test('Task 1: computeWeekSummary ignores 45m lunch gap (P6 -> P7) and counts >= 
   assert.equal(gapSummary.breakMinutes, 60);
 });
 
-test('Task 3: concurrent saveCachedSchedule calls serialize cleanly without clobbering classes or exams', async () => {
+test('popup and collection cache writes serialize through the background worker', async () => {
   const { analytics } = await modPromise;
   const cacheMod = await import('../../lib/schedule-cache.mjs');
   assert.equal(analytics.loadCachedSchedule, cacheMod.loadCachedSchedule);
   assert.equal(analytics.saveCachedSchedule, cacheMod.saveCachedSchedule);
 
   const prevLocal = mockChrome.storage.local;
+  const prevSendMessage = mockChrome.runtime.sendMessage;
   const localData = {};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -299,21 +303,20 @@ test('Task 3: concurrent saveCachedSchedule calls serialize cleanly without clob
   };
 
   try {
-    const now = new Date('2026-11-09T07:00:00+07:00');
-    await Promise.all([
-      cacheMod.saveCachedSchedule({
-        classes: [
-          { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }
-        ],
-        now
-      }),
-      cacheMod.saveCachedSchedule({
-        exams: [
-          { key: '136|final|502044||1', name: 'Algorithms Final', code: '502044', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
-        ],
-        now
-      })
-    ]);
+    const { vietnamDate } = await import('../../lib/dates.mjs');
+    const today = vietnamDate();
+    mockChrome.runtime.sendMessage = message => new Promise(resolve => {
+      const page = message.options.classes ? 'popup.html' : 'collection.html';
+      const sender = { id: mockChrome.runtime.id, url: mockChrome.runtime.getURL(page) };
+      assert.equal(getListeners().messageListener(message, sender, resolve), true);
+    });
+    const classWrite = cacheMod.requestCachedScheduleSave({
+      classes: [{ name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: today }]
+    });
+    const examWrite = cacheMod.requestCachedScheduleSave({
+      exams: [{ key: '136|final|502044||1', name: 'Algorithms Final', code: '502044', room: 'A707', start: today + 'T08:00:00', end: today + 'T09:30:00', examKind: 'final' }]
+    });
+    await Promise.all([classWrite, examWrite]);
 
     const cached = await cacheMod.loadCachedSchedule();
     assert.equal(cached.classes.length, 1);
@@ -322,7 +325,40 @@ test('Task 3: concurrent saveCachedSchedule calls serialize cleanly without clob
     assert.equal(cached.exams[0].code, '502044');
   } finally {
     mockChrome.storage.local = prevLocal;
+    mockChrome.runtime.sendMessage = prevSendMessage;
   }
+});
+
+test('a failed cache read leaves the stored snapshot intact and the queue can recover', async t => {
+  const { analytics } = await modPromise;
+  let unavailable = true;
+  let cachedSchedule = { updatedAt: 100, classes: [], exams: [] };
+  const original = cachedSchedule;
+  t.mock.method(mockChrome.storage.local, 'get', async () => {
+    if (unavailable) throw new Error('Storage unavailable');
+    return { cachedSchedule };
+  });
+  const set = t.mock.method(mockChrome.storage.local, 'set', async values => { cachedSchedule = values.cachedSchedule; });
+  await assert.rejects(analytics.saveCachedSchedule({ classes: [] }), /cache update failed/i);
+  assert.equal(set.mock.callCount(), 0);
+  assert.equal(cachedSchedule, original);
+  unavailable = false;
+  await analytics.saveCachedSchedule({ classes: [] });
+  assert.equal(set.mock.callCount(), 1);
+  assert.ok(cachedSchedule.updatedAt > original.updatedAt);
+});
+
+test('cache coverage distinguishes empty days from weeks that were never collected', async () => {
+  const { analytics } = await modPromise;
+  const now = new Date('2026-11-09T07:00:00+07:00');
+  const replaceRanges = [{ from: '2026-11-09', to: '2026-11-16' }];
+  const lesson = { name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' };
+  await analytics.saveCachedSchedule({ classes: [], replaceRanges, now });
+  const empty = await analytics.loadCachedSchedule();
+  assert.ok(empty.classRanges.some(r => r.from <= replaceRanges[0].from && r.to >= replaceRanges[0].to));
+  assert.equal(analytics.diffCachedSchedules([], [lesson], empty.classRanges, replaceRanges).added.length, 1);
+  assert.equal(analytics.diffCachedSchedules([lesson], [], [], replaceRanges).removed.length, 1);
+  assert.equal(analytics.diffCachedSchedules([], [lesson], [], replaceRanges).totalChanges, 0);
 });
 
 test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates and diffCachedExams detects room/time shifts', async () => {

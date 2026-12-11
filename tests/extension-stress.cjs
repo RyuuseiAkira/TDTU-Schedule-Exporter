@@ -1,0 +1,198 @@
+// Build with node build.js chrome. Uses bundled Chromium and OpenSSL (or OPENSSL_PATH).
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const portal = 'https://stdportal.tdtu.edu.vn';
+const timetable = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
+
+function fixtureServer(handler) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-stress-'));
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  try {
+    execFileSync(process.env.OPENSSL_PATH || 'openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=tdtu-fixture', '-keyout', key, '-out', cert
+    ], { stdio: 'ignore' });
+    return https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, handler);
+  } finally {
+    if (fs.existsSync(key)) fs.unlinkSync(key);
+    if (fs.existsSync(cert)) fs.unlinkSync(cert);
+    fs.rmdirSync(dir);
+  }
+}
+
+async function run() {
+  const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('../lib/dates.mjs');
+  const monday = mondayOfIso(vietnamDate());
+  const day = offset => offsetCalendarDate(monday, offset).split('-').reverse().join('/');
+  const headings = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const weeklyHtml = `
+    <input type="radio" id="ThoiKhoaBieu1_radXemTKBTheoTuan" checked>
+    <input id="ThoiKhoaBieu1_btnTuanHienTai" value="${day(0)} - ${day(6)}">
+    <table>
+      <tr><th>Period</th>${headings.map((name, i) => `<th>${name} (${day(i).slice(0, 5)})</th>`).join('')}</tr>
+      <tr><td>1</td><td>Algorithms (502044 - Nhóm|Groups: 1)<br>Room: F307</td>${'<td></td>'.repeat(6)}</tr>
+    </table>`;
+  const extension = path.resolve(__dirname, '../dist/chrome');
+  let badMenu = '';
+  let lateTable = false;
+  let directRequests = 0;
+  let menuRequests = 0;
+  let portalRequests = 0;
+  let articleRequests = 0;
+  const landing = `${portal}/?Token=fixture&RequestId=landing`;
+  const article = `${portal}/main/post/tansinhvien?Token=fixture&RequestId=article`;
+  const manualUrl = portal + '/manual';
+  const server = fixtureServer((request, response) => {
+    const url = `https://${request.headers.host}${request.url}`;
+    const html = body => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    if (url === portal + '/') {
+      portalRequests++;
+      if (badMenu === 'news link') return response.writeHead(302, { location: landing }).end();
+      const target = badMenu === 'new tab' ? ' target="_blank" rel="opener"' : '';
+      return html(`<a href="${timetable}?from=menu"${target}>Timetable</a>`);
+    }
+    if (url === landing) {
+      return html(`<a href="${article}" target="_blank">Timetable for new students</a>
+        <a href="${timetable}?from=menu">Timetable</a>`);
+    }
+    if (url === article) {
+      articleRequests++;
+      return html('<p>New student announcement</p>');
+    }
+    if (url === manualUrl) return html('<p>Manually opened portal tab</p>');
+    if (url === timetable + '?from=menu') {
+      menuRequests++;
+      return html(badMenu === 'news link' ? weeklyHtml : '<p>Timetable unavailable</p>');
+    }
+    if (url !== timetable) return response.writeHead(404).end();
+    directRequests++;
+    if (badMenu && (directRequests === 1 || badMenu === 'news link')) {
+      return response.writeHead(302, { location: portal + '/' }).end();
+    }
+    if (lateTable && directRequests === 1) {
+      const markup = JSON.stringify(weeklyHtml);
+      return html(`<body><script>setTimeout(() => { document.body.innerHTML = ${markup}; }, 1200)</script></body>`);
+    }
+    return html(weeklyHtml);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let context;
+
+  try {
+    const endpoint = `127.0.0.1:${server.address().port}`;
+    context = await chromium.launchPersistentContext('', {
+      channel: 'chromium',
+      args: [
+        `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
+        `--host-resolver-rules=MAP *.tdtu.edu.vn ${endpoint}, MAP * ~NOTFOUND`,
+        '--no-proxy-server', '--ignore-certificate-errors'
+      ]
+    });
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const extensionUrl = `chrome-extension://${new URL(worker.url()).hostname}`;
+    await worker.evaluate(() => chrome.storage.local.set({
+      settings: { language: 'en', weeksToCollect: 1, upcomingOnly: false }
+    }));
+
+    async function check(page, started) {
+      await page.locator('#workspace[data-phase="ready"], #workspace[data-phase="error"]').waitFor({ timeout: 38000 });
+      assert.equal(await page.locator('#workspace').getAttribute('data-phase'), 'ready');
+      assert.match(await page.locator('#statusText').innerText(), /schedule ready|schedule changes/i);
+      assert(await page.locator('#downloadAllBtn').isEnabled());
+      const cache = await page.evaluate(async () => (await chrome.storage.local.get('cachedSchedule')).cachedSchedule);
+      assert(cache.updatedAt >= started);
+      assert.equal(cache.classes[0]?.code, '502044');
+    }
+
+    const page = context.pages()[0];
+    page.on('pageerror', error => console.error(error));
+    const runs = Number(process.argv[2] || 24);
+    for (let i = 0; i < runs; i++) {
+      badMenu = i % 6 === 1 ? 'news link' : i % 6 === 3 ? 'new tab' : i % 6 === 4 ? 'same tab' : '';
+      lateTable = i % 6 === 0;
+      directRequests = menuRequests = portalRequests = articleRequests = 0;
+      const started = Date.now();
+      if (i === 0) await page.goto(extensionUrl + '/collection.html');
+      else await page.locator('#recollectBtn').click();
+      await check(page, started).catch(async error => {
+        console.error(await page.locator('#statusText').textContent(), { directRequests, menuRequests, portalRequests, tabs: context.pages().map(tab => tab.url()) });
+        throw error;
+      });
+      if (badMenu === 'news link') {
+        assert.equal(articleRequests, 0);
+        assert.equal(directRequests, 1);
+        assert.equal(menuRequests, 1);
+      } else if (badMenu) {
+        assert.equal(directRequests, 2);
+        assert.equal(menuRequests, 1);
+      }
+      if (lateTable) {
+        assert.equal(directRequests, 1);
+        assert.equal(portalRequests, 0);
+      }
+      assert.equal((await page.evaluate(() => chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' }))).length, 0);
+      const route = badMenu ? `portal menu recovery, ${badMenu}` : lateTable ? 'late timetable' : 'direct timetable';
+      console.log(`PASS ${i + 1}/${runs} (${route})`);
+    }
+
+    badMenu = '';
+    lateTable = false;
+    await page.evaluate(async () => {
+      const storage = chrome.storage.local;
+      const key = 'stressPadding';
+      await storage.remove('cachedSchedule');
+      const free = storage.QUOTA_BYTES - await storage.getBytesInUse(null);
+      await storage.set({ [key]: 'x'.repeat(free - key.length - 2) });
+    });
+    const reply = await page.evaluate(() => chrome.runtime.sendMessage({
+      type: 'schedule:cache-save', options: { classes: [] }
+    }));
+    assert.equal(reply?.error, 'Schedule cache update failed');
+    await page.locator('#recollectBtn').click();
+    await page.locator('#statusText').filter({ hasText: 'The cache save could not be confirmed.' }).waitFor({ timeout: 8000 });
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert(await page.locator('#downloadAllBtn').isEnabled());
+    assert(await page.locator('#syncAllBtn').isEnabled());
+    await page.evaluate(() => chrome.storage.local.remove('stressPadding'));
+    const started = Date.now();
+    await page.locator('#recollectBtn').click();
+    await check(page, started);
+    console.log('PASS real storage failure leaves collection usable, and the next save recovers');
+
+    const manualTab = await context.newPage();
+    await manualTab.goto(manualUrl);
+    badMenu = 'new tab';
+    directRequests = 0;
+    await page.locator('#recollectBtn').click();
+    await page.waitForFunction(async url => {
+      const tabs = await chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' });
+      return tabs.some(tab => tab.url === url);
+    }, timetable + '?from=menu');
+    await page.close();
+    await worker.evaluate(async manualUrl => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const tabs = await chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' });
+        if (tabs.length === 1 && tabs[0].url === manualUrl) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error('Collection tabs stayed open after the workspace closed');
+    }, manualUrl);
+    console.log('PASS workspace close cleans up owned tabs');
+  } finally {
+    await context?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+run().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -123,7 +123,18 @@ function installChromeExtensionMock() {
       openOptionsPage: () => {},
       getURL: url => '/' + url,
       sendMessage: async msg => {
+        if (msg?.type === 'collection:open-tab') {
+          return { tab: await chrome.tabs.create({ url: msg.url, active: msg.active }) };
+        }
         if (window.failMessage) throw Error('No worker');
+        if (msg?.type === 'schedule:cache-save') {
+          const cacheReply = sessionStorage.getItem('cacheReply');
+          if (cacheReply === 'missing') return undefined;
+          if (cacheReply === 'pending') return new Promise(() => {});
+          const { saveCachedSchedule } = await import('/lib/schedule-cache.mjs');
+          const cache = await saveCachedSchedule(msg.options);
+          return { saved: true, cache };
+        }
         if (msg?.type === 'calendar:list') {
           return {
             calendars: [
@@ -236,6 +247,7 @@ function installChromeExtensionMock() {
       if (k === 'settings') out.settings = window.collectionSettings;
       else if (k === 'syncHistory') out.syncHistory = window.collectionSyncHistory;
       else if (k === 'portalVault') out.portalVault = JSON.parse(localStorage.getItem('portalVault') || 'null');
+      else if (k === 'cachedSchedule') out.cachedSchedule = JSON.parse(localStorage.getItem('cachedSchedule') || 'null');
       else out[k] = null;
     }
     return out;
@@ -378,14 +390,14 @@ function installChromeExtensionMock() {
       if (activeExamTab === '0') {
         return [{
           result: {
-            termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0', '1'],
+            termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0', '1'], complete: true,
             exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: `${midDate}T08:00:00`, duration: 60 }]
           }
         }];
       }
       return [{
         result: {
-          termId: '136', termName: 'HK1/2026-2027', kind: 'final', availableTabs: ['0', '1'],
+          termId: '136', termName: 'HK1/2026-2027', kind: 'final', availableTabs: ['0', '1'], complete: true,
           exams: [{ name: 'Database Systems', engName: 'Database Systems', code: '302053', group: 'Nhóm 2', room: 'B305', start: `${finDate}T13:30:00`, duration: 90 }]
         }
       }];
@@ -417,8 +429,10 @@ function installChromeExtensionMock() {
     return [{ result: { from, last: offsetCalendarDate(from, 6), classes } }];
   };
 
+  const sendMessage = chrome.runtime.sendMessage;
   let pendingSyncTimer = null;
   chrome.runtime.sendMessage = async message => {
+    if (message.type === 'schedule:cache-save' || message.type === 'collection:open-tab') return sendMessage(message);
     window.batch = message;
     if (message.type === 'sync:preview') {
       const allEvs = (message.weeks || []).flatMap(w => w.events || []);

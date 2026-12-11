@@ -1,7 +1,9 @@
 // background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol).
 import { ext, loadSettings, schedulePage, SETTINGS } from './lib/shared.mjs';
+import { PORTAL_URL, SCHEDULE_URL } from './lib/config.mjs';
 import { tr } from './lib/i18n.mjs';
 import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
+import { saveCachedSchedule } from './lib/schedule-cache.mjs';
 import {
   clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
   readCachedAuth, testCalendarConnection, writeCachedAuth
@@ -25,6 +27,29 @@ export {
 const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
 const FRESHNESS_PERIOD_MINUTES = 360;
 const DAY_MS = 86400000;
+const collectionTabPrefix = 'collectionTab:';
+
+async function trackCollectionTab(id, owner) {
+  await ext.storage.session.set({ [collectionTabPrefix + id]: owner });
+  await ext.tabs.get(owner);
+}
+
+ext.tabs?.onCreated?.addListener(async tab => {
+  if (!Number.isInteger(tab.openerTabId)) return;
+  const key = collectionTabPrefix + tab.openerTabId;
+  const owner = (await ext.storage.session.get(key).catch(() => null))?.[key];
+  if (Number.isInteger(owner)) {
+    await trackCollectionTab(tab.id, owner).catch(() => ext.tabs.remove(tab.id).catch(() => {}));
+  }
+});
+
+ext.tabs?.onRemoved?.addListener(async id => {
+  const storage = ext.storage.session;
+  const records = await storage?.get(null).catch(() => null);
+  const children = Object.keys(records || {}).filter(key => key.startsWith(collectionTabPrefix) && records[key] === id);
+  await Promise.all(children.map(key => ext.tabs.remove(Number(key.slice(collectionTabPrefix.length))).catch(() => {})));
+  await storage?.remove([collectionTabPrefix + id, ...children]).catch(() => {});
+});
 
 let activeJob = null; // { jobId, controller }
 let previewInFlight = false;
@@ -111,7 +136,7 @@ export async function checkScheduleFreshness(now = Date.now()) {
     }
   } catch {}
 
-  const updatedAt = Number(cached?.updatedAt) || 0;
+  const updatedAt = Number(cached?.classesUpdatedAt ?? cached?.updatedAt) || 0;
   const ageMs = now - updatedAt;
   if (days > 0 && updatedAt > 0 && ageMs >= days * DAY_MS) {
     const daysOld = Math.floor(ageMs / DAY_MS);
@@ -190,6 +215,23 @@ function isAllowedSender(sender, pages) {
 }
 
 ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'collection:open-tab') {
+    if (!isAllowedSender(sender, ['collection.html']) || !Number.isInteger(sender.tab?.id)) return false;
+    const { url, active } = message;
+    if (![PORTAL_URL, SCHEDULE_URL + '/tkb2.aspx', SCHEDULE_URL + '/xemlichthi.aspx'].includes(url)) return false;
+    (async () => {
+      const tab = await ext.tabs.create({ url, active: Boolean(active), windowId: sender.tab.windowId });
+      try {
+        await trackCollectionTab(tab.id, sender.tab.id);
+        return { tab };
+      } catch (error) {
+        await ext.tabs.remove(tab.id).catch(() => {});
+        throw error;
+      }
+    })().then(sendResponse, error => sendResponse({ error: error.message }));
+    return true;
+  }
+
   if (message?.type === 'calendar:list') {
     if (!isAllowedSender(sender, ['options.html'])) return false;
     listWritableCalendars()
@@ -285,6 +327,14 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   }
 
   if (!isAllowedSender(sender, ['popup.html', 'collection.html'])) return false;
+
+  if (message?.type === 'schedule:cache-save') {
+    const { classes, exams, replaceRanges, replaceExamScopes } = message.options || {};
+    saveCachedSchedule({ classes, exams, replaceRanges, replaceExamScopes })
+      .then(cache => sendResponse({ saved: true, cache }))
+      .catch(error => sendResponse({ error: error.message }));
+    return true;
+  }
 
   if (message?.type === 'sync:preview') {
     if (isSyncBusy()) {

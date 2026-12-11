@@ -370,7 +370,7 @@ test('auto-login review fixes: IndexedDB onblocked rejects cleanly, 10s silent t
   }
 });
 
-test('Task 1: collector waits on root portal URL, clears paused fuse on manual sign-in, and surfaces key_missing error', async () => {
+test('collector handles portal login redirects, stalled timetable navigation, manual sign-in, and missing vault keys', async () => {
   const { collector, vault, shared } = await modPromise;
   const localData = {};
   const sessionData = {};
@@ -395,15 +395,19 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
   const prevScripting = mockChrome.scripting;
 
   async function runCollectorCase(mode) {
+    const stalledMenu = mode === 'stalled-menu';
     await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
     if (mode === 'manual-unpause') await vault.markPortalLoginFailed(true);
     if (mode === 'key-missing') keyMap.delete(vault.IDB_KEY_ID);
     shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
 
     const portalTab = { id: 10, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
-    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete', openerTabId: 10 };
+    const scheduleTab = { id: 20, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    if (!stalledMenu) scheduleTab.openerTabId = 10;
     const probeTab = { id: 9, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
     const updatedListeners = new Set();
+    const realDateNow = Date.now;
+    let directOpens = 0;
     let loggedIn = false;
     let portalCreated = false;
     let portalCreatedActive = null;
@@ -418,13 +422,19 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
     mockChrome.tabs = {
       query: async () => [
         ...(portalCreated ? [portalTab] : []),
-        ...(loggedIn ? [scheduleTab] : [])
+        ...(loggedIn && (!stalledMenu || directOpens) ? [scheduleTab] : [])
       ],
       create: async ({ url, active }) => {
-        if (url.includes('/tkb2.aspx')) return probeTab;
+        if (url.includes('/tkb2.aspx')) {
+          if (!portalCreated) return probeTab;
+          directOpens++;
+          assert.equal(url, scheduleTab.url);
+          assert.equal(active, false);
+          return scheduleTab;
+        }
         portalCreated = true;
         portalCreatedActive = active;
-        if (mode === 'manual-unpause') portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+        if (mode === 'manual-unpause' || stalledMenu) portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
         return portalTab;
       },
       get: async id => {
@@ -468,6 +478,7 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
           }
           if (args[0] === 'portal') {
             loggedIn = true;
+            if (stalledMenu) Date.now = () => realDateNow() + 6000;
             return [{ result: true }];
           }
           return [{ result: true }];
@@ -502,9 +513,10 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
       if (err.name !== 'AbortError') throw err;
     } finally {
       clearTimeout(guardTimer);
+      Date.now = realDateNow;
     }
     const status = await vault.getPortalVaultStatus();
-    return { tab, fillCalls, portalCreatedActive, statuses, status };
+    return { tab, directOpens, fillCalls, portalCreatedActive, statuses, status };
   }
 
   try {
@@ -512,6 +524,12 @@ test('Task 1: collector waits on root portal URL, clears paused fuse on manual s
     const rootRes = await runCollectorCase('root-redirect');
     assert.equal(rootRes.tab?.id, 20);
     assert.equal(rootRes.fillCalls, 1);
+    assert.equal(rootRes.directOpens, 0);
+
+    const stalledRes = await runCollectorCase('stalled-menu');
+    assert.equal(stalledRes.tab?.id, 20);
+    assert.equal(stalledRes.directOpens, 1);
+    assert.equal(stalledRes.fillCalls, 1);
 
     // 2) Manual login when autoLoginPaused === true clears markPortalLoginFailed(false)
     const unpausedRes = await runCollectorCase('manual-unpause');
@@ -584,6 +602,7 @@ test('v7 Task 5: collectWeeks switches semester without walking back to today an
         if (func === scrapers.useTimetableControl) {
           const [action, val] = args;
           if (action === 'selectTerm') {
+            if (!['20261', '20262'].includes(val)) return [{ result: false }];
             if (activeTerm === val) return [{ result: 'active' }];
             activeTerm = val;
             currentWeekFrom = val === '20262' ? '2027-01-11' : '2026-11-09';
@@ -636,6 +655,10 @@ test('v7 Task 5: collectWeeks switches semester without walking back to today an
     });
     assert.equal(jumpedWeeks.length, 1);
     assert.equal(jumpedWeeks[0].range.from, '2026-11-16');
+    await assert.rejects(collector.collectWeeks({
+      count: 1, termId: 'missing', startIso: '2026-11-16', createdTabIds: new Set(),
+      onProgress() {}, onStatus() {}, showSurvey() {}
+    }), /Could not read the timetable/i);
 
     // 3) collectAllExamTabs switches to requested termId before reading exam tabs
     let examTerm = '136';
@@ -1140,6 +1163,83 @@ test('v8 Task 1: collectAllExamTabs resolves cleanly on AJAX/UpdatePanel update 
     mockChrome.tabs = prevTabs;
     mockChrome.scripting = prevScripting;
   }
+});
+
+test('a fallback redirected to sign-in retains the timetable navigation deadline', async t => {
+  const { collector, shared } = await modPromise;
+  shared.applyRawSettings({ autoPortalLogin: false, language: 'en' });
+  const portalUrl = 'https://stdportal.tdtu.edu.vn/';
+  const timetable = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
+  const probe = { id: 1, url: portalUrl, status: 'complete' };
+  const portal = { id: 2, url: portalUrl, status: 'complete' };
+  const fallback = { id: 3, url: portalUrl + 'Login/Index', status: 'complete' };
+  const realNow = Date.now;
+  let elapsed = 0;
+  let opened = false;
+  let retried = false;
+  t.mock.method(Date, 'now', () => realNow() + elapsed);
+  t.mock.method(mockChrome.tabs, 'query', async () => [
+    ...(opened ? [portal] : []), ...(retried ? [fallback] : [])
+  ]);
+  t.mock.method(mockChrome.tabs, 'create', async ({ url }) => {
+    if (url === timetable) {
+      if (!opened) return probe;
+      retried = true;
+      return fallback;
+    }
+    opened = true;
+    return portal;
+  });
+  t.mock.method(mockChrome.tabs, 'get', async id => [probe, portal, fallback].find(tab => tab.id === id));
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ target, func, args }) => {
+    if (func.name === 'scrapeWeeklyCalendar') {
+      elapsed = 31000;
+      return [{ result: [] }];
+    }
+    if (args[0] === 'signIn') return [{ result: target.tabId === fallback.id }];
+    portal.url = timetable;
+    elapsed = 6000;
+    return [{ result: true }];
+  });
+  await assert.rejects(collector.openTargetTab({
+    targetPath: '/tkb2.aspx', targetPageKind: 'schedule',
+    probeFn: function scrapeWeeklyCalendar() {}, probeArgs: [true],
+    signal: AbortSignal.timeout(2000), onStatus() {}, showSurvey() {}, createdTabIds: new Set()
+  }), /Could not read the timetable/);
+  assert.equal(retried, true);
+});
+
+test('collector rejects an unreadable listed exam tab', async t => {
+  const { collector, scrapers } = await modPromise;
+  const tab = { id: 1, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+  t.mock.method(mockChrome.tabs, 'query', async () => []);
+  t.mock.method(mockChrome.tabs, 'create', async () => tab);
+  t.mock.method(mockChrome.tabs, 'get', async () => tab);
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args }) => {
+    if (func === scrapers.scrapeExamSchedule) return [{ result: { termId: '136', kind: 'midterm', availableTabs: ['0', '1'], exams: [] } }];
+    return [{ result: func === scrapers.useExamTabControl && args[0] === '0' ? 'active' : null }];
+  });
+  await assert.rejects(collector.collectAllExamTabs({
+    onStatus() {}, onProgress() {}, showSurvey() {}, createdTabIds: new Set()
+  }), /complete exam schedule/i);
+});
+
+test('collector times out when the initial portal document never finishes loading', async t => {
+  const { collector, shared } = await modPromise;
+  shared.applyRawSettings({ autoPortalLogin: false, language: 'en' });
+  const portal = { id: 10, url: 'https://stdportal.tdtu.edu.vn/', status: 'loading' };
+  const realNow = Date.now;
+  t.mock.method(mockChrome.tabs, 'query', async () => [portal]);
+  t.mock.method(mockChrome.tabs, 'create', async ({ url }) => url.includes('/tkb2.aspx') ? null : portal);
+  t.mock.method(mockChrome.tabs, 'get', async () => {
+    t.mock.method(Date, 'now', () => realNow() + 31000);
+    return portal;
+  });
+  const signal = AbortSignal.timeout(1500);
+  await assert.rejects(collector.openTargetTab({
+    targetPath: '/tkb2.aspx', targetPageKind: 'schedule', signal,
+    onStatus() {}, showSurvey() {}, createdTabIds: new Set()
+  }), /Student Portal did not finish loading/i);
 });
 
 test('v8 Task 1: collector retries null probe inspectTab during deadline and bounds isPortalRootUrl post-login stall', async () => {

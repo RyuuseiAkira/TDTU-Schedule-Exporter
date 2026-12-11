@@ -25,6 +25,39 @@ test('sync validation rejects rollover dates and accepts leap days', async () =>
   assert.deepEqual(sync.validRange({ from: '2026-11-09', to: '2026-11-16' }), { from: '2026-11-09', to: '2026-11-16' });
 });
 
+test('exam sync removes events only from the requested semester and exam tab', async () => {
+  const { sync } = await modPromise;
+  const exam = (id, tdtuTerm, tdtuExamKind) => ({
+    id, status: 'confirmed',
+    extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'exam', tdtuTerm, tdtuExamKind } }
+  });
+  const options = {
+    rawEvents: [], termId: '136', examKind: 'final',
+    apiCall: async () => ({ items: [exam('matching', '136', 'final'), exam('other-term', '137', 'final'), exam('midterm', '136', 'midterm')] })
+  };
+  const plan = await sync.planExamSync({ ...options, complete: true });
+  assert.deepEqual(plan.remove, ['matching']);
+  assert.deepEqual((await sync.planExamSync(options)).remove, []);
+});
+
+test('changing either destination makes the corresponding collection pending again', async () => {
+  const { createCollectionSync } = await import('../../lib/collection-sync.mjs');
+  const settings = { calendarId: 'primary', examCalendarId: 'exams@example.com' };
+  const tabs = [{ termId: '136', kind: 'final', complete: true, exams: [] }];
+  const weeks = [{ range: { from: '2026-12-14', to: '2026-12-21' }, classes: [] }];
+  let mode = 'classes';
+  const ctrl = createCollectionSync({ getMode: () => mode, getWeeks: () => weeks, getExamTabs: () => tabs, getSettings: () => settings });
+  const classPayload = ctrl.buildPendingRequest('').pending[0].payload;
+  mode = 'exams';
+  const examPayload = ctrl.buildPendingRequest('').pending[0].payload;
+  ctrl.hydrateSyncedPayloads({ syncedClassPayloads: [[0, JSON.stringify(classPayload)]], syncedExamPayloads: [[0, JSON.stringify(examPayload)]] });
+  settings.calendarId = 'classes@example.com';
+  assert.equal(ctrl.isWeekSynced(0, ''), false);
+  assert.equal(ctrl.isExamTabSynced(0, ''), true);
+  settings.examCalendarId = 'new-exams@example.com';
+  assert.equal(ctrl.buildPendingRequest('').pending.length, 1);
+});
+
 test('out-of-range events are rejected before requesting OAuth or changing calendars', async () => {
   const { bg } = await modPromise;
   let oauthRequested = false;
@@ -376,7 +409,7 @@ test('v4: describeEventDiff & computeClassSyncPlan breakdown + itemDiffs classif
     ['gcal_a', {
       id: 'gcal_a', status: 'confirmed', summary: 'PPLT', location: 'F301', description: 'Note 1', colorId: '11',
       start: { dateTime: '2026-11-09T06:50:00+07:00' }, end: { dateTime: '2026-11-09T09:20:00+07:00' },
-      extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: keyA } }
+      extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: keyA, tdtuDescription: 'v1:Note 1' } }
     }]
   ]);
   const plan = sync.computeClassSyncPlan({ items: prep.items, legacyIds, existingMap, allowDelete: true, cutoff: '' });
@@ -386,6 +419,10 @@ test('v4: describeEventDiff & computeClassSyncPlan breakdown + itemDiffs classif
   assert.deepEqual(plan.itemDiffs[keyA].changes, ['room', 'note']);
   assert.equal(plan.itemDiffs[keyA].prevLocation, 'F301');
   assert.equal(plan.itemDiffs[keyB].status, 'new');
+  existingMap.get('gcal_a').description += '\nBring printed homework';
+  const edited = sync.computeClassSyncPlan({ items: prep.items, legacyIds, existingMap });
+  assert.equal(edited.patch[0].body.description, undefined);
+  assert.equal(edited.breakdown.note, 0);
 });
 
 test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned events across separate class/exam calendars', async () => {
@@ -642,7 +679,8 @@ test('Task 2: buildGoogleReminders("default") returns { useDefault: true } and c
         start: { dateTime: '2026-11-09T06:50:00+07:00' },
         end: { dateTime: '2026-11-09T09:20:00+07:00' },
         ...(existingRem ? { reminders: existingRem } : {}),
-        extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: item.key, tdtuSubject: item.subjectKey } }
+        extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: item.key, tdtuSubject: item.subjectKey,
+          tdtuDescription: 'v1:' + (item.body.description || '') } }
       }]
     ]);
     const samePlan = sync.computeClassSyncPlan({

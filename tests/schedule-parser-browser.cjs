@@ -120,14 +120,19 @@ const general = process.argv[2]
       let clickedFinal = false;
       document.getElementById('finalTab').addEventListener('click', () => { clickedFinal = true; });
       const data = scrapeExam();
+      document.getElementById('LichThi1_GiuaKyTable').insertAdjacentHTML('beforeend', '<tr><td class="cell"><p>Incomplete exam row</p></td></tr>');
+      const partial = scrapeExam();
       const alreadyActive = tabCtrl('0');
       const switched = tabCtrl('1');
-      return { data, alreadyActive, switched, clickedFinal };
+      return { data, partial, alreadyActive, switched, clickedFinal };
     }, { tabSrc: useExamTabControl.toString(), scrapeExamSrc: scrapeExamSchedule.toString() });
 
     assert.equal(examCheck.data.termId, '136');
     assert.equal(examCheck.data.kind, 'midterm');
     assert.equal(examCheck.data.exams.length, 1);
+    assert.equal(examCheck.data.complete, true);
+    assert.equal(examCheck.partial.complete, false);
+    assert.equal(examCheck.partial.exams.length, 1);
     assert.equal(examCheck.alreadyActive, 'active');
     assert.equal(examCheck.switched, 'clicked');
     assert.equal(examCheck.clickedFinal, true);

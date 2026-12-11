@@ -537,6 +537,21 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     checks++;
 
+    for (const cacheReply of ['missing', 'pending']) {
+      await page.evaluate(mode => {
+        sessionStorage.clear();
+        sessionStorage.setItem('examSession', '1');
+        sessionStorage.setItem('cacheReply', mode);
+      }, cacheReply);
+      await page.goto('http://localhost/collection.html?mode=exams');
+      await page.getByRole('status').filter({ hasText: 'Schedule collected. The cache save could not be confirmed.' }).waitFor({ timeout: 8000 });
+      await page.locator('#workspace[data-phase="ready"]').waitFor();
+      assert.equal(await page.locator('.review-week-item').count(), 2);
+      assert.equal(await page.locator('#downloadAllBtn').isEnabled(), true);
+      assert.equal(await page.locator('#syncAllBtn').isEnabled(), true);
+      assert.equal(await page.locator('#retryBtn').isVisible(), false);
+      checks++;
+    }
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

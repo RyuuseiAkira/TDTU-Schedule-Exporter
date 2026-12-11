@@ -206,11 +206,11 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     ...props
   });
 
-  const makeDom = ({ formAction = '/Login/Index', hasCaptcha = false, hasOtp = false, errorText = '' } = {}) => {
+  const makeDom = ({ formAction = '/Login/Index', submitAction = null, hasCaptcha = false, hasOtp = false, errorText = '' } = {}) => {
     const eventsLog = { submitted: 0 };
     const userInput = makeEl({ id: 'txtUser', type: 'text' });
     const pwInput = makeEl({ id: 'txtPass', type: 'password', attrs: { type: 'password' } });
-    const submitBtn = makeEl({ id: 'btnLogIn', type: 'submit', click() { eventsLog.submitted++; } });
+    const submitBtn = makeEl({ id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, click() { eventsLog.submitted++; } });
     const form = {
       action: formAction,
       getAttribute(k) { return k === 'action' ? formAction : null; },
@@ -222,7 +222,7 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
       },
       requestSubmit() { eventsLog.submitted++; }
     };
-    pwInput.closest = sel => (sel === 'form' ? form : null);
+    userInput.form = pwInput.form = submitBtn.form = form;
     const captchaNode = makeEl({ id: 'captchaBox', hidden: !hasCaptcha });
     const otpNode = makeEl({ id: 'otpInput', attrs: { autocomplete: 'one-time-code' }, hidden: !hasOtp });
     const errorNode = makeEl({ textContent: errorText, hidden: !errorText });
@@ -243,18 +243,24 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     globalThis.Event = class { constructor(type) { this.type = type; } };
 
     // 1) Non-TDTU origin rejected
-    globalThis.location = { protocol: 'https:', hostname: 'evil.example', href: 'https://evil.example/Login/Index' };
+    globalThis.location = new URL('https://evil.example/Login/Index');
     globalThis.document = makeDom().doc;
     assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
 
     // 2) Cross-origin <form action="https://evil.example/steal"> rejected
-    globalThis.location = { protocol: 'https:', hostname: 'stdportal.tdtu.edu.vn', href: 'https://stdportal.tdtu.edu.vn/Login/Index' };
+    globalThis.location = new URL('https://stdportal.tdtu.edu.vn/Login/Index');
     const evilForm = makeDom({ formAction: 'https://evil.example/steal' });
     globalThis.document = evilForm.doc;
     assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
     assert.equal(evilForm.userInput.value, '');
     assert.equal(evilForm.pwInput.value, '');
     assert.equal(evilForm.eventsLog.submitted, 0);
+
+    const override = makeDom({ submitAction: 'https://example.invalid/Login' });
+    globalThis.document = override.doc;
+    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
+    assert.equal(override.pwInput.value, '');
+    assert.equal(override.eventsLog.submitted, 0);
 
     // 3) CAPTCHA / OTP bail-out leaves inputs untouched
     for (const opts of [{ hasCaptcha: true }, { hasOtp: true }]) {

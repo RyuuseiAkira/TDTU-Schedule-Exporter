@@ -21,6 +21,11 @@ jobs:
           node-version: 24
       - name: Run tests
         run: npm test
+      - name: Run browser tests
+        run: |
+          npm install --no-save --package-lock=false playwright
+          npx playwright install chromium --with-deps
+          npm run test:e2e
       - name: Build browser packages
         shell: bash
         run: |
@@ -38,6 +43,8 @@ jobs:
             zip -T "$archive"
           done
           (cd packages && sha256sum *.zip > SHA256SUMS.txt)
+      - name: Stress-test unpacked Chromium extension
+        run: node tests/extension-stress.cjs 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-packages

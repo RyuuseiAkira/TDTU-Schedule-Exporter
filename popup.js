@@ -14,7 +14,8 @@ import {
   hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
-import { loadCachedSchedule, saveCachedSchedule } from './lib/analytics.mjs';
+import { loadCachedSchedule } from './lib/analytics.mjs';
+import { requestCachedScheduleSave } from './lib/schedule-cache.mjs';
 import {
   renderPopupExamView, renderPopupScheduleView, renderStaleNotice, renderUpNextCard
 } from './lib/popup-cards.mjs';
@@ -67,6 +68,15 @@ const els = {
 const renderUpNext = () => renderUpNextCard({ els, cachedSchedule, settings: SETTINGS, actionApi: ext.action });
 const renderStale = () => renderStaleNotice({ els, cachedSchedule, scheduleAlert, settings: SETTINGS });
 
+async function cacheReadSchedule(options) {
+  const cache = await requestCachedScheduleSave(options);
+  if (!cache) return;
+  cachedSchedule = cache;
+  clearStaleAlertIfFresh(cache, { clearChanges: Array.isArray(options.classes) });
+  renderUpNext();
+  renderStale();
+}
+
 function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (clearChanges && scheduleAlert?.kind === 'changes') {
     scheduleAlert = null;
@@ -85,7 +95,8 @@ function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (scheduleAlert?.kind !== 'stale') return;
   const freshnessDays = Number(SETTINGS.freshnessDays) || 0;
   const thresholdMs = freshnessDays * 86400000;
-  if (cache?.updatedAt > 0 && (freshnessDays <= 0 || (Date.now() - cache.updatedAt) < thresholdMs)) {
+  const updatedAt = cache?.classesUpdatedAt ?? cache?.updatedAt;
+  if (updatedAt > 0 && (freshnessDays <= 0 || (Date.now() - updatedAt) < thresholdMs)) {
     scheduleAlert = null;
     ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
     if (ext.action?.setBadgeText) {
@@ -386,6 +397,9 @@ async function handleFetchClick() {
     const rawData = result[0] && result[0].result;
     if (readingExams) {
       const exams = sanitizeExamSchedule(rawData);
+      if (exams?.complete) {
+        await cacheReadSchedule({ exams: exams.exams, replaceExamScopes: [{ termId: exams.termId, kind: exams.kind }] });
+      }
       if (!exams?.exams.length) {
         clearScheduleView();
         setStatus('error', tr('exam.noneInTab'));
@@ -394,13 +408,8 @@ async function handleFetchClick() {
       }
       scheduleData = [];
       examSchedule = exams;
-      saveCachedSchedule({ exams: exams.exams, replaceExamKinds: [exams.kind] }).then(async () => {
-        cachedSchedule = await loadCachedSchedule();
-        clearStaleAlertIfFresh(cachedSchedule, { clearChanges: true });
-        renderUpNext();
-        renderStale();
-      });
       renderExamSchedule();
+      if (!exams.complete) setStatus('error', tr('exam.partialRead'));
       document.body.classList.add('schedule-ready');
       els.scheduleContainer.open = true;
       els.scheduleContainer.classList.add('visible');
@@ -428,12 +437,7 @@ async function handleFetchClick() {
     examSchedule = null;
     scheduleData = data;
     const scrapedRange = weekRange(data);
-    saveCachedSchedule({ classes: data, replaceRanges: scrapedRange ? [scrapedRange] : null }).then(async () => {
-      cachedSchedule = await loadCachedSchedule();
-      clearStaleAlertIfFresh(cachedSchedule, { clearChanges: true });
-      renderUpNext();
-      renderStale();
-    });
+    await cacheReadSchedule({ classes: data, replaceRanges: scrapedRange ? [scrapedRange] : null });
     renderSchedule(data);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));

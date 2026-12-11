@@ -154,7 +154,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => {
       window.popupTabUrl = 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx';
       window.fixture = {
-        termId: '136', termName: 'HK1', kind: 'final',
+        termId: '136', termName: 'HK1', kind: 'final', complete: true,
         exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: '2026-12-20T08:00:00', duration: 90 }]
       };
     });

@@ -277,7 +277,6 @@ async function startWorkspace() {
     getMode: () => mode,
     setMode: next => { mode = next; },
     getSettings: () => SETTINGS,
-    getCachedSchedule: () => cachedSchedule,
     setCachedSchedule: next => { cachedSchedule = next; },
     getWeeks: () => weeks,
     setWeeks: next => { weeks = next; },
