@@ -1,0 +1,396 @@
+// eink/server.mjs — minimal headless HTTP API & cron scheduler for 4.2" E-Ink thin client (zero web GUI).
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { applyMutableConfigPatch, loadConfig, loadPersistedConfig, persistConfig, sanitizeConfig } from './config.mjs';
+import { renderFrame } from './renderer.mjs';
+import { nowParts } from './schedule-logic.mjs';
+import { loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap on JSON POSTs
+const FRAME_TTL_MS = 60 * 1000;
+const MAX_FIRMWARE_BYTES = 16 * 1024 * 1024;
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(Object.assign(new Error('Invalid JSON body'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function isInsideDir(targetPath, dirPath) {
+  const resolvedDir = path.resolve(dirPath);
+  const resolvedTarget = path.resolve(targetPath);
+  const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep;
+  if (process.platform === 'win32') {
+    return resolvedTarget.toLowerCase().startsWith(prefix.toLowerCase());
+  }
+  return resolvedTarget.startsWith(prefix);
+}
+
+function sendJson(res, status, data) {
+  const body = Buffer.from(JSON.stringify(data) + '\n', 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+export function createEinkServer({ configPath = null, envPath = null, cliOverrides = {} } = {}) {
+  let state = loadConfig({ configPath, envPath, cliOverrides });
+  let cachedFrame = null;
+  let cachedAt = 0;
+  let renderInFlight = null;
+  let syncInFlight = null;
+  let cronTimer = null;
+
+  function reloadFromDisk() {
+    const interval = state.config.scrape.intervalMinutes;
+    state = loadConfig({ configPath: state.configPath, envPath, cliOverrides });
+    if (cronTimer && interval !== state.config.scrape.intervalMinutes) startScheduler();
+  }
+
+  function invalidateCache() {
+    cachedFrame = null;
+    cachedAt = 0;
+  }
+
+  function checkApiAuth(req) {
+    const expected = state.secrets.apiToken;
+    if (!expected) return false; // Refuse mutating endpoints when API_TOKEN is unset.
+    const auth = String(req.headers.authorization || '');
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : String(req.headers['x-api-token'] || '').trim();
+    return timingSafeEqualStr(token, expected);
+  }
+
+  function checkDeviceAuth(req) {
+    const expected = state.secrets.deviceToken;
+    if (!expected) return true;
+    const token = String(req.headers['x-device-token'] || '').trim();
+    return timingSafeEqualStr(token, expected);
+  }
+
+  function checkReadAuth(req) {
+    const hasDevice = Boolean(state.secrets.deviceToken);
+    const hasApi = Boolean(state.secrets.apiToken);
+    if (!hasDevice && !hasApi) return true;
+    if (hasDevice && checkDeviceAuth(req)) return true;
+    if (hasApi && checkApiAuth(req)) return true;
+    return false;
+  }
+
+  async function getFreshFrame({ force = false, modeOverride = '', atIso = '' } = {}) {
+    const customQuery = Boolean(modeOverride || atIso);
+    if (!force && !customQuery && cachedFrame && (Date.now() - cachedAt) < FRAME_TTL_MS) {
+      return cachedFrame;
+    }
+    if (!customQuery && renderInFlight) return renderInFlight;
+
+    const task = (async () => {
+      reloadFromDisk();
+      const store = loadScheduleStore(state.config.dataDir);
+      const effectiveConfig = modeOverride
+        ? sanitizeConfig({
+            ...state.config,
+            override: { ...state.config.override, mode: modeOverride, expiresAt: '' }
+          }, path.dirname(state.configPath))
+        : state.config;
+      const now = atIso ? new Date(atIso) : new Date();
+      const frame = await renderFrame({
+        store,
+        config: effectiveConfig,
+        secrets: state.secrets,
+        now: Number.isFinite(now.getTime()) ? now : new Date()
+      });
+      if (!customQuery) {
+        cachedFrame = frame;
+        cachedAt = Date.now();
+      }
+      return frame;
+    })();
+
+    if (!customQuery) {
+      renderInFlight = task;
+      try {
+        return await task;
+      } finally {
+        renderInFlight = null;
+      }
+    }
+    return task;
+  }
+
+  async function triggerSync(reason = 'manual') {
+    if (syncInFlight) return syncInFlight;
+    syncInFlight = (async () => {
+      reloadFromDisk();
+      const res = await runPortalSync({ config: state.config, secrets: state.secrets });
+      invalidateCache();
+      console.log(`[sync:${reason}] ok=${res.ok} classes=${res.store.classes.length} exams=${res.store.exams.length}${res.error ? ` err=${res.error}` : ''}`);
+      return res;
+    })();
+    try {
+      return await syncInFlight;
+    } finally {
+      syncInFlight = null;
+    }
+  }
+
+  function inActiveScrapeWindow(now = new Date()) {
+    const t = nowParts(now, state.config.tz);
+    const { activeStartHour, activeEndHour } = state.config.scrape;
+    return t.hour >= activeStartHour && t.hour <= activeEndHour;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const method = req.method || 'GET';
+    let pathname = req.url || '/';
+
+    try {
+      let url;
+      try {
+        url = new URL(req.url || '/', 'http://localhost');
+      } catch {
+        return sendJson(res, 400, { error: 'Malformed request URL' });
+      }
+      pathname = url.pathname;
+
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
+      }
+
+      if (method === 'GET' && pathname === '/api/status') {
+        if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+        reloadFromDisk();
+        const store = loadScheduleStore(state.config.dataDir);
+        return sendJson(res, 200, {
+          ok: true,
+          syncStatus: store.syncStatus,
+          lastSuccessAt: store.lastSuccessAt,
+          lastAttemptAt: store.lastAttemptAt,
+          lastError: store.lastError,
+          classesCount: store.classes.length,
+          examsCount: store.exams.length,
+          examTerm: store.examTerm,
+          override: state.config.override,
+          firmwareVersion: state.config.firmware.version,
+          cachedEtag: cachedFrame?.etag || null,
+          cachedMode: cachedFrame?.mode || null,
+          cachedRefreshAfterSec: cachedFrame?.refreshAfterSec || null
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/schedule.bin') {
+        if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
+        const frame = await getFreshFrame();
+        const headers = {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(frame.bin.length),
+          'ETag': frame.etag,
+          'X-Refresh-After': String(frame.refreshAfterSec),
+          'X-Display-Mode': frame.mode,
+          'X-Firmware-Version': state.config.firmware.version,
+          'Cache-Control': 'no-cache'
+        };
+        const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+        if (ifNoneMatch && ifNoneMatch === frame.etag) {
+          res.writeHead(304, {
+            'ETag': frame.etag,
+            'X-Refresh-After': String(frame.refreshAfterSec),
+            'X-Display-Mode': frame.mode,
+            'X-Firmware-Version': state.config.firmware.version,
+            'Cache-Control': 'no-cache'
+          });
+          res.end();
+          return;
+        }
+        res.writeHead(200, headers);
+        res.end(frame.bin);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/preview.png') {
+        if (!checkReadAuth(req)) {
+          return sendJson(res, 401, { error: 'Unauthorized' });
+        }
+        const modeOverride = url.searchParams.get('mode') || '';
+        const atIso = url.searchParams.get('at') || '';
+        const frame = await getFreshFrame({ modeOverride, atIso });
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': String(frame.png.length),
+          'ETag': frame.etag,
+          'X-Refresh-After': String(frame.refreshAfterSec),
+          'X-Display-Mode': frame.mode,
+          'Cache-Control': 'no-store'
+        });
+        res.end(frame.png);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/firmware.bin') {
+        if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
+        reloadFromDisk();
+        const resolvedDataDir = path.resolve(state.config.dataDir);
+        const rawBinPath = state.config.firmware.binPath;
+        const binPath = rawBinPath
+          ? path.resolve(resolvedDataDir, rawBinPath)
+          : path.join(resolvedDataDir, 'firmware.bin');
+        if (!isInsideDir(binPath, resolvedDataDir)) {
+          return sendJson(res, 403, { error: 'Firmware path outside dataDir' });
+        }
+        if (!fs.existsSync(binPath)) return sendJson(res, 404, { error: 'No firmware binary staged' });
+        const realDataDir = fs.realpathSync(resolvedDataDir);
+        const realBinPath = fs.realpathSync(binPath);
+        if (!isInsideDir(realBinPath, realDataDir)) {
+          return sendJson(res, 403, { error: 'Firmware path outside dataDir' });
+        }
+        const stat = fs.statSync(realBinPath);
+        if (!stat.isFile()) return sendJson(res, 404, { error: 'No firmware binary staged' });
+        if (stat.size === 0 || stat.size > MAX_FIRMWARE_BYTES) {
+          return sendJson(res, 422, { error: 'Invalid firmware binary size' });
+        }
+        const version = state.config.firmware.version;
+        const binary = await fs.promises.readFile(realBinPath);
+        const etag = '"' + crypto.createHash('sha256').update(binary).digest('hex') + '"';
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(binary.length),
+          'ETag': etag,
+          'X-Firmware-Version': version
+        });
+        res.end(binary);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/sync') {
+        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        const resSync = await triggerSync('api');
+        return sendJson(res, resSync.ok ? 200 : 502, {
+          ok: resSync.ok,
+          status: resSync.status || 'ok',
+          reusedSession: Boolean(resSync.reusedSession),
+          classesCount: resSync.store.classes.length,
+          examsCount: resSync.store.exams.length,
+          error: resSync.error || ''
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/override') {
+        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        const body = await readBody(req);
+        const persisted = loadPersistedConfig(state.configPath);
+        const nextPersisted = sanitizeConfig({
+          ...persisted.config,
+          override: {
+            mode: body.mode || 'auto',
+            noteTitle: body.noteTitle !== undefined ? String(body.noteTitle) : persisted.config.override.noteTitle,
+            noteBody: body.noteBody !== undefined ? String(body.noteBody) : persisted.config.override.noteBody,
+            expiresAt: body.expiresAt !== undefined ? String(body.expiresAt) : ''
+          }
+        }, path.dirname(state.configPath));
+        persistConfig(state.configPath, nextPersisted);
+        reloadFromDisk();
+        invalidateCache();
+        return sendJson(res, 200, { ok: true, override: state.config.override });
+      }
+
+      if (method === 'POST' && pathname === '/api/config') {
+        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        const body = await readBody(req);
+        const persisted = loadPersistedConfig(state.configPath);
+        const nextPersisted = applyMutableConfigPatch(persisted.config, body, path.dirname(state.configPath));
+        persistConfig(state.configPath, nextPersisted);
+        reloadFromDisk();
+        invalidateCache();
+        return sendJson(res, 200, { ok: true, config: state.config });
+      }
+
+      if (method === 'POST' && pathname === '/api/ingest') {
+        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        const body = await readBody(req);
+        const saved = saveIngestedSchedule(state.config.dataDir, body);
+        invalidateCache();
+        return sendJson(res, 200, {
+          ok: true,
+          classesCount: saved.classes.length,
+          examsCount: saved.exams.length,
+          lastSuccessAt: saved.lastSuccessAt
+        });
+      }
+
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      const code = err?.status || 500;
+      console.error(`[http] ${method} ${pathname} -> ${code}:`, err?.message || err);
+      return sendJson(res, code, { error: err?.message || 'Internal error' });
+    }
+  });
+
+  function startScheduler() {
+    if (cronTimer) clearInterval(cronTimer);
+    const intervalMs = state.config.scrape.intervalMinutes * 60 * 1000;
+    cronTimer = setInterval(() => {
+      if (inActiveScrapeWindow()) {
+        triggerSync('cron').catch(err => console.error('[cron] error:', err?.message || err));
+      }
+    }, intervalMs);
+    cronTimer.unref?.();
+  }
+
+  async function start({ runInitialSync = false } = {}) {
+    fs.mkdirSync(state.config.dataDir, { recursive: true });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(state.config.port, state.config.host, resolve);
+    });
+    startScheduler();
+    const bound = server.address();
+    const shownPort = typeof bound === 'object' && bound ? bound.port : state.config.port;
+    console.log(`[eink-server] listening on http://${state.config.host}:${shownPort} (dataDir=${state.config.dataDir}, syncEvery=${state.config.scrape.intervalMinutes}m)`);
+    if (runInitialSync && state.secrets.tdtuUser && state.secrets.tdtuPass) {
+      triggerSync('startup').catch(err => console.error('[startup-sync] error:', err?.message || err));
+    }
+    return bound;
+  }
+
+  async function stop() {
+    if (cronTimer) {
+      clearInterval(cronTimer);
+      cronTimer = null;
+    }
+    await new Promise(resolve => server.close(resolve));
+  }
+
+  return { server, start, stop, triggerSync, getFreshFrame };
+}

@@ -1,0 +1,29 @@
+# eink/docker-compose.yml — Oracle Cloud VM.Standard.A1.Flex (Ubuntu 24.04 aarch64) deployment
+services:
+  tdtu-eink:
+    build:
+      context: ..
+      dockerfile: eink/Dockerfile
+    container_name: tdtu-eink
+    restart: unless-stopped
+    init: true
+    shm_size: "512m"
+    mem_limit: "1536m"
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      TZ: Asia/Ho_Chi_Minh
+      DATA_DIR: /data
+      CONFIG_PATH: /data/config.json
+      CHROMIUM_PATH: /usr/bin/chromium
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${EINK_HOST_PORT:-8787}:8787"
+    volumes:
+      - eink-data:/data
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  eink-data:

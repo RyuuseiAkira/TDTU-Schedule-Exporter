@@ -1,0 +1,53 @@
+{
+  "host": "0.0.0.0",
+  "port": 8787,
+  "dataDir": "./data",
+  "tz": "Asia/Ho_Chi_Minh",
+  "scrape": {
+    "weeksToCollect": 3,
+    "collectExams": true,
+    "intervalMinutes": 180,
+    "activeStartHour": 5,
+    "activeEndHour": 23,
+    "timeoutMs": 45000,
+    "headless": true,
+    "loginSelectors": {
+      "user": "input[name*=\"user\" i], input[id*=\"user\" i], input[name*=\"mssv\" i], input[id*=\"mssv\" i], input[type=\"text\"]",
+      "pass": "input[type=\"password\"]",
+      "submit": "button[type=\"submit\"], input[type=\"submit\"]"
+    }
+  },
+  "display": {
+    "width": 400,
+    "height": 300,
+    "threshold": 160,
+    "invertBits": false,
+    "language": "vi",
+    "titleFormat": "vi",
+    "ignoreAbsent": true,
+    "blacklist": [
+      { "match": "000000", "name": "Lịch học Tiếng Anh dự kiến" }
+    ],
+    "eveningSwitchHour": 18,
+    "examWindowDays": 14,
+    "maxRows": 5
+  },
+  "sleep": {
+    "dayRefreshSec": 1800,
+    "examDayRefreshSec": 900,
+    "nightStartHour": 23,
+    "nightEndHour": 6,
+    "minSec": 60,
+    "maxSec": 28800
+  },
+  "override": {
+    "mode": "auto",
+    "noteTitle": "",
+    "noteBody": "",
+    "expiresAt": ""
+  },
+  "firmware": {
+    "version": "1.0.0",
+    "binPath": ""
+  }
+}

@@ -1,0 +1,706 @@
+// eink/test.mjs — end-to-end verification: bitmap packer, buttonless schedule/sleep logic, config/CLI, Playwright render, and HTTP API.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { mondayOfIso, offsetCalendarDate, vietnamDate } from '../lib/dates.mjs';
+import { computeEtag, decodePng, encodeMonoPng, packMonochrome1Bit, pngToEinkFrame } from './bitmap.mjs';
+import { withBrowser } from './browser.mjs';
+import { DEFAULT_CONFIG, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
+import { renderFrame } from './renderer.mjs';
+import { buildViewModel, computeRefreshAfterSec } from './schedule-logic.mjs';
+import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
+import { createEinkServer } from './server.mjs';
+import { renderHtml } from './template.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function makeTmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-eink-test-'));
+}
+
+test('bitmap: 400x300 1-bit MSB-first packing yields exact 15,000 bytes and stable ETag', () => {
+  const width = 400, height = 300;
+  const pixels = Buffer.alloc(width * height * 4, 255); // all white
+  // Set top-left 8 pixels to alternating B,W,B,W,B,W,B,W -> with invertBits=false (1=white, 0=black): 0b01010101 = 0x55
+  for (let x = 0; x < 8; x += 2) {
+    pixels[x * 4] = 0;
+    pixels[x * 4 + 1] = 0;
+    pixels[x * 4 + 2] = 0;
+  }
+  const packed = packMonochrome1Bit({ width, height, channels: 4, pixels }, { threshold: 160, invertBits: false });
+  assert.equal(packed.bytes, 15000);
+  assert.equal(packed.buffer[0], 0x55);
+  assert.equal(packed.buffer[1], 0xff);
+
+  const inverted = packMonochrome1Bit({ width, height, channels: 4, pixels }, { threshold: 160, invertBits: true });
+  assert.equal(inverted.buffer[0], 0xaa);
+  assert.equal(inverted.buffer[1], 0x00);
+
+  const png = encodeMonoPng(packed.buffer, width, height);
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.match(computeEtag(packed.buffer), /^"[0-9a-f]{16}"$/);
+});
+
+test('schedule-logic: daytime today -> evening tomorrow -> exam day -> overnight sleep', () => {
+  const { config } = loadConfig();
+  const store = {
+    classes: [
+      {
+        name: 'Phương pháp lập trình', code: '501042', dayOfWeek: 1,
+        periodStart: 1, periodEnd: 3, room: 'A0403', group: 'Nhóm 1',
+        note: '', absent: false, exactDate: '2026-12-07'
+      },
+      {
+        name: 'Hệ điều hành', code: '503045', dayOfWeek: 2,
+        periodStart: 4, periodEnd: 6, room: 'C0201', group: 'Nhóm 2',
+        note: '', absent: false, exactDate: '2026-12-08'
+      }
+    ],
+    exams: [
+      {
+        name: 'Cấu trúc dữ liệu', code: '502048', room: 'A0501', group: 'Nhóm 1',
+        start: '2026-12-10T08:00:00', end: '2026-12-10T09:30:00', examKind: 'final'
+      }
+    ],
+    lastSuccessAt: '2026-12-07T01:00:00.000Z',
+    syncStatus: 'ok'
+  };
+
+  // 07:30 Vietnam (+07:00) on 2026-12-07 -> class 1 (06:50-09:20) is NOW, view is today, exam ribbon active (D-3)
+  const morning = buildViewModel(store, config, new Date('2026-12-07T07:30:00+07:00'));
+  assert.equal(morning.resolvedView, 'today');
+  assert.equal(morning.todayClasses[0].state, 'now');
+  assert.equal(morning.windowExams.length, 1);
+  assert.equal(morning.windowExams[0].daysLeft, 3);
+
+  // 19:00 Vietnam (+07:00) on 2026-12-07 -> switches to tomorrow prep view
+  const evening = buildViewModel(store, config, new Date('2026-12-07T19:00:00+07:00'));
+  assert.equal(evening.resolvedView, 'tomorrow');
+  assert.equal(evening.tomorrowClasses.length, 1);
+
+  // 07:00 Vietnam (+07:00) on exam day 2026-12-10 -> switches to exams view
+  const examDay = buildViewModel(store, config, new Date('2026-12-10T07:00:00+07:00'));
+  assert.equal(examDay.resolvedView, 'exams');
+
+  // 23:30 Vietnam (+07:00) -> sleeps straight to 06:00 (~6.5h = 23460s)
+  const nightSleep = computeRefreshAfterSec(new Date('2026-12-07T23:30:00+07:00'), config);
+  assert.ok(nightSleep >= 23000 && nightSleep <= 24000, `expected ~23460s, got ${nightSleep}`);
+});
+
+test('config: dot-key updates persist and reload cleanly', () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const { config } = loadConfig({ configPath: cfgPath });
+  const updated = setConfigKey(config, 'scrape.weeksToCollect', '5');
+  persistConfig(cfgPath, updated);
+
+  const reloaded = loadConfig({ configPath: cfgPath });
+  assert.equal(reloaded.config.scrape.weeksToCollect, 5);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('display: fixed frame geometry, wake at class start, and clear exam focus after it ends', () => {
+  const config = sanitizeConfig({ display: { width: 600, height: 200 } });
+  assert.deepEqual([config.display.width, config.display.height], [400, 300]);
+  const store = {
+    classes: [{ name: 'Morning class', exactDate: '2026-12-11', periodStart: 1, periodEnd: 3 }]
+  };
+  const upcoming = buildViewModel(store, config, new Date('2026-12-11T06:48:00+07:00'));
+  assert.equal(upcoming.todayClasses[0].startTime, '06:50');
+  assert.equal(upcoming.refreshAfterSec, 120);
+  store.exams = [{ name: 'Morning exam', start: '2026-12-11T06:30:00', end: '2026-12-11T07:00:00' }];
+  const atEnd = buildViewModel(store, config, new Date('2026-12-11T07:00:00+07:00'));
+  assert.equal(atEnd.resolvedView, 'today');
+  assert.deepEqual(atEnd.upcomingExams, []);
+});
+
+test('render: dense lists fit and keep their count, and a clock tick keeps the same frame hash', async () => {
+  const config = sanitizeConfig({ display: { maxRows: 8, language: 'en' } });
+  const at = new Date('2026-12-11T06:47:00+07:00');
+  const classes = Array.from({ length: 7 }, (_, i) => ({
+    name: `Class ${i + 1}`, exactDate: '2026-12-11', periodStart: i + 1, periodEnd: i + 1
+  }));
+  const upcomingExams = Array.from({ length: 7 }, (_, i) => ({
+    name: `Exam ${i + 1}`, start: '2026-12-12T08:00:00', end: '2026-12-12T09:00:00'
+  }));
+  await withBrowser({}, async browser => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    for (const [store, mode, expected] of [
+      [{ classes }, 'auto', 5],
+      [{ classes, exams: upcomingExams }, 'auto', 4],
+      [{ exams: upcomingExams }, 'exams', 5]
+    ]) {
+      const settings = { ...config, override: { mode } };
+      await page.setContent(renderHtml(buildViewModel(store, settings, at), config.display));
+      const layout = await page.locator('.content').evaluate(el => ({
+        count: el.querySelectorAll('.row').length,
+        more: el.querySelector('.more').textContent,
+        fits: el.scrollHeight <= el.clientHeight
+      }));
+      assert.deepEqual(layout, { count: expected, more: `+${7 - expected} more`, fits: true });
+    }
+    const exams = { ...config, override: { mode: 'exams' }, display: { ...config.display, language: 'vi' } };
+    await page.setContent(renderHtml(buildViewModel({ exams: upcomingExams }, exams, at), exams.display));
+    assert.equal(await page.locator('.time-main').first().textContent(), 'NGÀY MAI');
+    assert.equal(await page.locator('.col-time').first().evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  });
+  const before = await renderFrame({ store: { classes }, config, now: at });
+  const after = await renderFrame({ store: { classes }, config, now: new Date(at.getTime() + 60000) });
+  assert.notEqual(before.refreshAfterSec, after.refreshAfterSec);
+  assert.equal(before.etag, after.etag);
+});
+
+test('sync: a failed exam tab preserves exams, and an overlapping import wins', async () => {
+  const dataDir = makeTmpDir();
+  const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1 } });
+  const today = vietnamDate();
+  const monday = mondayOfIso(today);
+  const makeClass = name => ({
+    name, code: '501042', dayOfWeek: 1, exactDate: monday, periodStart: 1, periodEnd: 3
+  });
+  const exam = { name: 'Saved exam', start: `${today}T08:00:00` };
+  let canReadFinals = false;
+  let activeTab;
+  const page = {
+    async goto(url) { this.currentUrl = url; activeTab = '0'; },
+    url() { return this.currentUrl; },
+    async waitForLoadState() {},
+    setDefaultTimeout() {},
+    async evaluate(fn, arg) {
+      switch (fn.name) {
+        case 'scrapeWeeklyCalendar':
+          return { from: monday, last: offsetCalendarDate(monday, 6), classes: [makeClass('Portal class')] };
+        case 'useExamTabControl':
+          if (arg === activeTab) return 'active';
+          if (!canReadFinals) return false;
+          activeTab = arg;
+          return 'clicked';
+        case 'scrapeExamSchedule':
+          return { termId: '1', termName: 'Current term', availableTabs: ['0', '1'],
+            kind: activeTab === '0' ? 'midterm' : 'final', exams: [] };
+        default:
+          assert.fail(`Unexpected browser action ${fn.name}`);
+      }
+    }
+  };
+  const openBrowser = (_options, run) => run({
+    async newContext() {
+      return { async newPage() { return page; }, async storageState() {}, async close() {} };
+    }
+  });
+  try {
+    const original = saveIngestedSchedule(dataDir, { exams: [exam], examTerm: 'Saved term' });
+    const partial = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(partial.ok, false);
+    assert.match(partial.error, /final exam tab/);
+    assert.equal(partial.store.classes[0].name, 'Portal class');
+    assert.deepEqual(partial.store.exams, [exam]);
+    assert.equal(partial.store.examTerm, 'Saved term');
+    assert.equal(partial.store.lastSuccessAt, original.lastSuccessAt);
+
+    let imported;
+    const failed = await runPortalSync({ config, secrets: {}, async openBrowser() {
+      imported = saveIngestedSchedule(dataDir, { classes: [makeClass('Imported class')] });
+      throw new Error('Portal offline');
+    } });
+    assert.equal(failed.ok, false);
+    assert.deepEqual(loadScheduleStore(dataDir), imported);
+
+    canReadFinals = true;
+    const superseded = await runPortalSync({ config, secrets: {}, openBrowser(options, run) {
+      imported = saveIngestedSchedule(dataDir, { classes: [makeClass('Latest import')] });
+      return openBrowser(options, run);
+    } });
+    assert.equal(superseded.status, 'superseded');
+    assert.deepEqual(loadScheduleStore(dataDir), imported);
+
+    const replaced = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(replaced.ok, true);
+    assert.equal(replaced.store.examTerm, 'Current term');
+    assert.deepEqual(replaced.store.exams, []);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 -> override invalidation', async () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const dataDir = path.join(tmp, 'data');
+  const prevApi = process.env.API_TOKEN;
+  const prevDev = process.env.DEVICE_TOKEN;
+  process.env.API_TOKEN = 'test-admin-secret';
+  process.env.DEVICE_TOKEN = 'test-device-secret';
+
+  const srv = createEinkServer({
+    configPath: cfgPath,
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+  });
+
+  try {
+    const addr = await srv.start({ runInitialSync: false });
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Unauthorized device request must fail 401
+    const unauth = await fetch(`${base}/api/schedule.bin`);
+    assert.equal(unauth.status, 401);
+
+    // Ingest schedule via Bearer API_TOKEN
+    const ingestRes = await fetch(`${base}/api/ingest`, {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer test-admin-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        classes: [{
+          name: 'Phương pháp lập trình', code: '501042', dayOfWeek: 2,
+          periodStart: 1, periodEnd: 3, room: 'A0403', group: 'Nhóm 04',
+          exactDate: '2026-12-08'
+        }],
+        exams: [{
+          name: 'Cấu trúc dữ liệu & Giải thuật', code: '502048', room: 'A0501',
+          group: 'Nhóm 01', start: '2026-12-12T08:00:00', end: '2026-12-12T09:30:00', examKind: 'final'
+        }]
+      })
+    });
+    assert.equal(ingestRes.status, 200);
+
+    // First ESP32 fetch -> 200 OK, exact 15,000 bytes + ETag + X-Refresh-After
+    const r1 = await fetch(`${base}/api/schedule.bin`, {
+      headers: { 'X-Device-Token': 'test-device-secret' }
+    });
+    assert.equal(r1.status, 200);
+    const bin1 = Buffer.from(await r1.arrayBuffer());
+    assert.equal(bin1.length, 15000);
+    const etag1 = r1.headers.get('etag');
+    assert.match(etag1, /^"[0-9a-f]{16}"$/);
+    const refreshSec = Number(r1.headers.get('x-refresh-after'));
+    assert.ok(refreshSec >= 60 && refreshSec <= 28800);
+
+    // Conditional ESP32 fetch -> 304 Not Modified (0-byte body)
+    const r2 = await fetch(`${base}/api/schedule.bin`, {
+      headers: { 'X-Device-Token': 'test-device-secret', 'If-None-Match': etag1 }
+    });
+    assert.equal(r2.status, 304);
+
+    // Preview PNG check
+    const rPng = await fetch(`${base}/api/preview.png`, {
+      headers: { 'X-Device-Token': 'test-device-secret' }
+    });
+    assert.equal(rPng.status, 200);
+    const pngBuf = Buffer.from(await rPng.arrayBuffer());
+    assert.equal(pngBuf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+    // Remote override -> invalidates ETag
+    const ov = await fetch(`${base}/api/override`, {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer test-admin-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ mode: 'note', noteTitle: 'DESK NOTE', noteBody: 'Nộp báo cáo trước 17h!' })
+    });
+    assert.equal(ov.status, 200);
+
+    const r3 = await fetch(`${base}/api/schedule.bin`, {
+      headers: { 'X-Device-Token': 'test-device-secret', 'If-None-Match': etag1 }
+    });
+    assert.equal(r3.status, 200);
+    assert.notEqual(r3.headers.get('etag'), etag1);
+    assert.equal(r3.headers.get('x-display-mode'), 'note');
+  } finally {
+    await srv.stop();
+    if (prevApi === undefined) delete process.env.API_TOKEN; else process.env.API_TOKEN = prevApi;
+    if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function sendRawHttpRequest(port, rawRequest) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+      sock.write(rawRequest);
+    });
+    sock.on('data', chunk => chunks.push(chunk));
+    sock.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    sock.on('error', reject);
+  });
+}
+
+test('security: malformed Host header returns clean response without crashing server', async () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const dataDir = path.join(tmp, 'data');
+  const srv = createEinkServer({
+    configPath: cfgPath,
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+  });
+
+  try {
+    const addr = await srv.start({ runInitialSync: false });
+    const rawResp = await sendRawHttpRequest(
+      addr.port,
+      'GET /api/health HTTP/1.1\r\nHost: [invalid:host:header\r\nConnection: close\r\n\r\n'
+    );
+    assert.match(rawResp, /^HTTP\/1\.1 200 OK\r\n/);
+    assert.match(rawResp, /"ok":true/);
+
+    // Verify server stays alive and handles normal requests after malformed Host
+    const followUp = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+    assert.equal(followUp.status, 200);
+  } finally {
+    await srv.stop();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/config preserves display settings and reschedules sync, and firmware serves an image identifier', async t => {
+  const setInterval = globalThis.setInterval;
+  const clearInterval = globalThis.clearInterval;
+  const timers = new Map();
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    const timer = setInterval(fn, ms, ...args);
+    timers.set(timer, ms);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearInterval', timer => {
+    timers.delete(timer);
+    clearInterval(timer);
+  });
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const dataDir = path.join(tmp, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const outsideBin = path.join(tmp, 'outside-secret.bin');
+  fs.writeFileSync(outsideBin, Buffer.from('SECRET_OUTSIDE'));
+  const validBin = path.join(dataDir, 'firmware.bin');
+  fs.writeFileSync(validBin, Buffer.from('VALID_FIRMWARE_BYTES'));
+
+  const customBlacklist = [
+    { match: '000000', name: 'Lịch học Tiếng Anh dự kiến' },
+    { match: '501042', name: 'Custom Blacklisted Course' }
+  ];
+  persistConfig(cfgPath, {
+    ...DEFAULT_CONFIG,
+    dataDir,
+    display: { ...DEFAULT_CONFIG.display, language: 'vi', blacklist: customBlacklist }
+  });
+
+  const prevApi = process.env.API_TOKEN;
+  const prevDev = process.env.DEVICE_TOKEN;
+  const prevInterval = process.env.SYNC_INTERVAL_MINUTES;
+  delete process.env.SYNC_INTERVAL_MINUTES;
+  process.env.API_TOKEN = 'cfg-admin-secret';
+  process.env.DEVICE_TOKEN = 'cfg-device-secret';
+
+  const srv = createEinkServer({
+    configPath: cfgPath,
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+  });
+
+  try {
+    const addr = await srv.start({ runInitialSync: false });
+    const initialTimer = [...timers].find(([, ms]) => ms === 180 * 60000)?.[0];
+    assert.ok(initialTimer);
+    const base = `http://127.0.0.1:${addr.port}`;
+    const apiHeaders = {
+      'Authorization': 'Bearer cfg-admin-secret',
+      'Content-Type': 'application/json'
+    };
+
+    // Partial display patch must deep-merge and preserve display.blacklist
+    const patchRes = await fetch(`${base}/api/config`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ scrape: { intervalMinutes: 30 }, display: { language: 'en' }, firmware: { version: '2.1.0' } })
+    });
+    assert.equal(patchRes.status, 200);
+    const patchJson = await patchRes.json();
+    assert.equal(patchJson.config.display.language, 'en');
+    assert.equal(patchJson.config.firmware.version, '2.1.0');
+    assert.equal(timers.has(initialTimer), false);
+    assert.ok([...timers.values()].includes(30 * 60000));
+    assert.deepEqual(
+      patchJson.config.display.blacklist.map(b => b.match),
+      ['000000', '501042']
+    );
+
+    // Reject immutable keys: host, port, dataDir, firmware.binPath
+    for (const forbidden of [
+      { host: '0.0.0.0' },
+      { port: 9999 },
+      { dataDir: tmp },
+      { firmware: { binPath: outsideBin } },
+      { firmware: { version: '2.2.0', binPath: '../outside-secret.bin' } }
+    ]) {
+      const badRes = await fetch(`${base}/api/config`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify(forbidden)
+      });
+      assert.equal(badRes.status, 403, `expected 403 for ${JSON.stringify(forbidden)}`);
+    }
+
+    // Verify valid firmware.bin inside dataDir is served (200)
+    const fwOk = await fetch(`${base}/api/firmware.bin`, {
+      headers: { 'X-Device-Token': 'cfg-device-secret' }
+    });
+    assert.equal(fwOk.status, 200);
+    const firmware = Buffer.from(await fwOk.arrayBuffer());
+    assert.equal(firmware.toString('utf8'), 'VALID_FIRMWARE_BYTES');
+    assert.equal(fwOk.headers.get('x-firmware-version'), '2.1.0');
+    assert.equal(fwOk.headers.get('etag'), '"' + createHash('sha256').update(firmware).digest('hex') + '"');
+
+    // Even if config.json on disk contains an escaping firmware.binPath, GET /api/firmware.bin must reject 403
+    for (const escapePath of ['../outside-secret.bin', outsideBin]) {
+      const onDisk = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      onDisk.firmware.binPath = escapePath;
+      fs.writeFileSync(cfgPath, JSON.stringify(onDisk, null, 2));
+
+      const fwBad = await fetch(`${base}/api/firmware.bin`, {
+        headers: { 'X-Device-Token': 'cfg-device-secret' }
+      });
+      assert.equal(fwBad.status, 403, `expected 403 for firmware.binPath=${escapePath}`);
+    }
+  } finally {
+    await srv.stop();
+    if (prevApi === undefined) delete process.env.API_TOKEN; else process.env.API_TOKEN = prevApi;
+    if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+    if (prevInterval === undefined) delete process.env.SYNC_INTERVAL_MINUTES; else process.env.SYNC_INTERVAL_MINUTES = prevInterval;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('security: GET /api/status requires auth when DEVICE_TOKEN or API_TOKEN is set while /api/health stays open', async () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const dataDir = path.join(tmp, 'data');
+  const prevApi = process.env.API_TOKEN;
+  const prevDev = process.env.DEVICE_TOKEN;
+
+  try {
+    // Case 1: both tokens set
+    process.env.API_TOKEN = 'status-api-secret';
+    process.env.DEVICE_TOKEN = 'status-dev-secret';
+    const srvBoth = createEinkServer({
+      configPath: cfgPath,
+      cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+    });
+    try {
+      const addr = await srvBoth.start({ runInitialSync: false });
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      assert.equal((await fetch(`${base}/api/health`)).status, 200);
+      assert.equal((await fetch(`${base}/api/status`)).status, 401);
+      assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-Device-Token': 'wrong' } })).status, 401);
+      assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-Device-Token': 'status-dev-secret' } })).status, 200);
+      assert.equal((await fetch(`${base}/api/status`, { headers: { 'Authorization': 'Bearer status-api-secret' } })).status, 200);
+    } finally {
+      await srvBoth.stop();
+    }
+
+    // Case 2: only API_TOKEN set (DEVICE_TOKEN unset) must STILL require auth on /api/status
+    process.env.API_TOKEN = 'only-api-secret';
+    delete process.env.DEVICE_TOKEN;
+    const srvApiOnly = createEinkServer({
+      configPath: cfgPath,
+      cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+    });
+    try {
+      const addr = await srvApiOnly.start({ runInitialSync: false });
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      assert.equal((await fetch(`${base}/api/health`)).status, 200);
+      assert.equal((await fetch(`${base}/api/status`)).status, 401);
+      assert.equal((await fetch(`${base}/api/status`, { headers: { 'Authorization': 'Bearer only-api-secret' } })).status, 200);
+    } finally {
+      await srvApiOnly.stop();
+    }
+
+    // Verify docker-compose.yml defaults BIND_HOST to 127.0.0.1
+    const composeSrc = fs.readFileSync(path.join(__dirname, 'docker-compose.yml'), 'utf8');
+    assert.match(composeSrc, /\$\{BIND_HOST:-127\.0\.0\.1\}/);
+  } finally {
+    if (prevApi === undefined) delete process.env.API_TOKEN; else process.env.API_TOKEN = prevApi;
+    if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scraper: ensureAuthenticated aborts on CAPTCHA/origin mismatch and checks detectPortalLoginError', async () => {
+  const tmp = makeTmpDir();
+  const debugPng = path.join(tmp, 'debug-login.png');
+
+  function makeMockPage({ portalUrl = 'https://stdportal.tdtu.edu.vn/Login', loginStatus, loginError = false, stillOnLogin = false }) {
+    let currentUrl = '';
+    let locatorCalls = 0;
+    const page = {
+      async goto(target) {
+        currentUrl = target.includes('stdportal') ? portalUrl : target;
+      },
+      async waitForLoadState() {},
+      async waitForTimeout() {},
+      url() { return currentUrl; },
+      locator() {
+        locatorCalls++;
+        throw new Error('locator should not be called');
+      },
+      async screenshot({ path: p }) {
+        fs.writeFileSync(p, Buffer.from('PNG'));
+      },
+      async evaluate(fn, arg) {
+        const src = String(fn);
+        if (src.includes('scrapeWeeklyCalendar')) return null;
+        if (src.includes('fillAndSubmitPortalLogin')) {
+          assert.deepEqual(arg, ['52000001', 'secret-pass', DEFAULT_CONFIG.scrape.loginSelectors]);
+          return { status: loginStatus };
+        }
+        if (src.includes('detectPortalLoginError')) return loginError;
+        if (src.includes('useTimetableControl') && arg === 'signIn') {
+          return page._signInChecks++ === 0 ? true : stillOnLogin;
+        }
+        return false;
+      },
+      _signInChecks: 0,
+      get locatorCalls() { return locatorCalls; }
+    };
+    return page;
+  }
+
+  try {
+    const captchaPage = makeMockPage({ loginStatus: 'captcha_or_mfa' });
+    await assert.rejects(
+      ensureAuthenticated({}, captchaPage, {
+        user: '52000001', pass: 'secret-pass', selectors: DEFAULT_CONFIG.scrape.loginSelectors, timeoutMs: 5000, debugPng
+      }),
+      err => err?.code === 'CAPTCHA_BLOCKED'
+    );
+    assert.equal(captchaPage.locatorCalls, 0);
+
+    const originPage = makeMockPage({ loginStatus: 'origin_mismatch' });
+    await assert.rejects(
+      ensureAuthenticated({}, originPage, {
+        user: '52000001', pass: 'secret-pass', selectors: DEFAULT_CONFIG.scrape.loginSelectors, timeoutMs: 5000, debugPng
+      }),
+      err => err?.code === 'ORIGIN_MISMATCH'
+    );
+    assert.equal(originPage.locatorCalls, 0);
+
+    const wrongHostFallback = makeMockPage({ portalUrl: 'https://evil.example/Login', loginStatus: 'form_not_found' });
+    await assert.rejects(
+      ensureAuthenticated({}, wrongHostFallback, {
+        user: '52000001', pass: 'secret-pass', selectors: DEFAULT_CONFIG.scrape.loginSelectors, timeoutMs: 5000, debugPng
+      }),
+      err => err?.code === 'ORIGIN_MISMATCH'
+    );
+    assert.equal(wrongHostFallback.locatorCalls, 0);
+
+    const badCredsPage = makeMockPage({ loginStatus: 'submitted', loginError: true, stillOnLogin: false });
+    await assert.rejects(
+      ensureAuthenticated({}, badCredsPage, {
+        user: '52000001', pass: 'secret-pass', selectors: DEFAULT_CONFIG.scrape.loginSelectors, timeoutMs: 5000, debugPng
+      }),
+      err => err?.code === 'LOGIN_FAILED'
+    );
+    assert.ok(fs.existsSync(debugPng), 'debug-login.png should be saved on login failure');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scraper: waits for the portal menu and follows the timetable handoff', async () => {
+  const portalUrl = 'https://stdportal.tdtu.edu.vn/';
+  const scheduleUrl = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
+  const surveyUrl = 'https://teaching-quality-survey.tdtu.edu.vn/';
+  for (const destination of ['same tab', 'popup', 'survey']) {
+    let checks = 0;
+    let expanded = false;
+    let clicks = 0;
+    let navigationChecks = 0;
+    const page = {
+      url: () => destination === 'same tab' && navigationChecks >= 2 ? scheduleUrl : portalUrl,
+      async goto() {},
+      async waitForLoadState() {},
+      async evaluate(fn, action) {
+        assert.equal(fn.name, 'useTimetableControl');
+        if (action === 'signIn') return ++checks === 1 ? null : false;
+        if (action === 'training') return expanded = true;
+        if (action === 'portal' && expanded) return ++clicks === 1;
+        return false;
+      }
+    };
+    const popup = { url: () => navigationChecks < 2 ? portalUrl : destination === 'survey' ? surveyUrl : scheduleUrl };
+    const context = {
+      pages() {
+        if (clicks) navigationChecks++;
+        return clicks && destination !== 'same tab'
+          ? [page, { url: () => 'about:blank' }, popup]
+          : [page];
+      }
+    };
+    const auth = ensureAuthenticated(context, page, { user: 'test', pass: 'test', timeoutMs: 3000 });
+    if (destination === 'survey') {
+      await assert.rejects(auth, { code: 'SURVEY_BLOCKED' });
+    } else {
+      assert.equal((await auth).schedulePageHandle, destination === 'popup' ? popup : page);
+    }
+    assert.equal(checks, 2);
+    assert.equal(clicks, 1);
+  }
+});
+
+test('cli: override and config set do not bake PORT/DATA_DIR env vars or transient CLI flags into config.json', () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const envDataDir = path.join(tmp, 'env-data-dir');
+  const flagDataDir = path.join(tmp, 'flag-data-dir');
+  const cliPath = path.join(__dirname, 'cli.mjs');
+
+  try {
+    const childEnv = {
+      ...process.env,
+      PORT: '9000',
+      HOST: '10.0.0.1',
+      DATA_DIR: envDataDir,
+      DISPLAY_LANGUAGE: 'en'
+    };
+
+    execFileSync(
+      process.execPath,
+      [cliPath, '--config', cfgPath, '--port', '7777', '--data-dir', flagDataDir, '--lang', 'en', 'override', 'exams'],
+      { env: childEnv, stdio: 'pipe' }
+    );
+
+    const afterOverride = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(afterOverride.override.mode, 'exams');
+    assert.equal(afterOverride.port, DEFAULT_CONFIG.port);
+    assert.equal(afterOverride.host, DEFAULT_CONFIG.host);
+    assert.notEqual(afterOverride.dataDir, envDataDir);
+    assert.notEqual(afterOverride.dataDir, flagDataDir);
+    assert.equal(afterOverride.display.language, DEFAULT_CONFIG.display.language);
+
+    execFileSync(
+      process.execPath,
+      [cliPath, '--config', cfgPath, '--port', '7777', '--data-dir', flagDataDir, 'config', 'set', 'display.language', 'en'],
+      { env: childEnv, stdio: 'pipe' }
+    );
+
+    const afterSet = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(afterSet.display.language, 'en');
+    assert.equal(afterSet.override.mode, 'exams');
+    assert.equal(afterSet.port, DEFAULT_CONFIG.port);
+    assert.equal(afterSet.host, DEFAULT_CONFIG.host);
+    assert.notEqual(afterSet.dataDir, envDataDir);
+    assert.notEqual(afterSet.dataDir, flagDataDir);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

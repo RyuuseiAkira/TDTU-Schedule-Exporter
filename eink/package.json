@@ -1,0 +1,20 @@
+{
+  "name": "tdtu-eink-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal headless TDTU schedule scraper and 400x300 1-bit E-Ink bitmap server for ESP32-S3",
+  "type": "module",
+  "bin": {
+    "tdtu-eink": "./cli.mjs"
+  },
+  "scripts": {
+    "start": "node ./cli.mjs serve",
+    "sync": "node ./cli.mjs sync",
+    "render": "node ./cli.mjs render",
+    "status": "node ./cli.mjs status",
+    "test": "node --test ./test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.52.0"
+  }
+}

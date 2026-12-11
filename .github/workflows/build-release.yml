@@ -21,11 +21,20 @@ jobs:
           node-version: 24
       - name: Run tests
         run: npm test
-      - name: Run browser tests
+      - name: Run browser and e-ink tests
         run: |
           npm install --no-save --package-lock=false playwright
+          npm --prefix eink install --no-audit --no-fund
           npx playwright install chromium --with-deps
+          npx --prefix eink playwright-core install chromium
           npm run test:e2e
+          npm --prefix eink test
+      - name: Compile ESP32 firmware
+        run: |
+          python3 -m venv "$RUNNER_TEMP/platformio"
+          "$RUNNER_TEMP/platformio/bin/python" -m pip install platformio
+          cp firmware/src/config.example.h firmware/src/config.h
+          "$RUNNER_TEMP/platformio/bin/pio" run --project-dir firmware
       - name: Build browser packages
         shell: bash
         run: |

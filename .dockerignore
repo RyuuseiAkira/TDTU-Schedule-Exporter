@@ -1,0 +1,22 @@
+# .dockerignore — keep Docker build context minimal (zero extension GUI, docs, tests, secrets)
+.git/
+.github/
+.impeccable/
+node_modules/
+eink/node_modules/
+dist/
+docs/
+assets/
+icons/
+styles/
+tests/
+scripts/
+firmware/
+eink/data/
+eink/.env
+eink/config.json
+*.zip
+*.ics
+*.csv
+*.xlsx
+*.png
