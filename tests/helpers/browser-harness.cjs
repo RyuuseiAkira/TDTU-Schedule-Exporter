@@ -320,6 +320,7 @@ function installChromeExtensionMock() {
       if (url !== 'https://stdportal.tdtu.edu.vn' || (!active && !window.collectionSettings.autoPortalLogin)) {
         throw Error('Expected the portal sign-in tab, got ' + url);
       }
+      if (sessionStorage.getItem('examSession') === '0') portal.url = probe.url;
       loginTabOpen = true;
       window.tabEventLog.push('create:' + portal.id + ':' + url);
       return portal;

@@ -429,7 +429,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('.review-week-item').count(), 2);
     await page.evaluate(() => sessionStorage.setItem('examSession', '0'));
     await page.locator('#recollectBtn').click();
-    await page.locator('#workspace[data-phase="collecting"]').waitFor();
+    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
     await page.locator('#cancelCollectBtn').click();
     await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('examSession', '1'));
