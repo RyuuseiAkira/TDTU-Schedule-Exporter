@@ -27,6 +27,12 @@ function withoutAccents(name) {
   return name.normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replaceAll('Đ', 'D');
 }
 
+function withoutLabMarker(name) {
+  return name
+    .replace(/^Thực\s+hành(?=$|[\s:–—-])\s*[:–—-]?\s*/iu, '')
+    .replace(/\s*(?:\((?:TH|Thực\s+hành)\)|\[(?:TH|Thực\s+hành)\]|[-–—]\s+(?:TH|Thực\s+hành))\s*$/iu, '');
+}
+
 function shortenCourseName(name) {
   const words = withoutAccents(name).match(/[a-z0-9]+(?:\+\+|#)?/gi) || [];
   const conventional = conventionalShortNames.get(words.join(' ').toLowerCase());
@@ -47,29 +53,52 @@ function events(vm) {
     exam: true
   }));
   return [...vm.classes, ...exams].map(event => {
-    const englishName = cleanStr(event.engName, 200);
-    const code = englishName ? '' : cleanStr(event.code, 32);
-    const name = englishName || code || withoutAccents(cleanStr(event.name, 200)) || 'Class';
+    const rawEnglish = cleanStr(event.engName, 200).normalize('NFC');
+    const rawName = cleanStr(event.name, 200).normalize('NFC');
+    const englishName = event.exam ? rawEnglish : withoutLabMarker(rawEnglish);
+    const localName = event.exam ? rawName : withoutLabMarker(rawName);
+    const preferredName = englishName || (event.exam ? withoutAccents(localName) : '');
+    const code = preferredName ? '' : cleanStr(event.code, 32);
+    const name = preferredName || code || withoutAccents(localName) || 'Class';
+    const lab = event.lab === true || englishName !== rawEnglish || localName !== rawName;
     const session = periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1;
     const endSession = Math.max(session, event.endTime ? periods.filter(p => PERIOD_TIMES[p].s < event.endTime).length : session);
     return {
       ...event,
-      title: event.exam ? 'Exam: ' + name : name,
-      shortTitle: event.exam ? 'Exam' : code || shortenCourseName(name),
-      showCourseCode: Boolean(!event.exam && code),
+      title: name,
+      shortTitle: code || shortenCourseName(name),
+      showCourseCode: Boolean(code),
+      badge: event.exam ? 'E' : lab ? 'L' : '',
       session,
       endSession
     };
   }).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
 }
 
+function eventBadge(badge) {
+  if (!badge) return '';
+  const type = badge === 'E' ? 'Exam' : 'Lab';
+  return `<span class="badge event-badge" role="img" aria-label="${type}">${badge}</span>`;
+}
+
 function agendaRow(event) {
+  const session = event.badge === 'E' ? (event.active ? 'NOW' : '')
+    : event.session + (event.active ? ' · NOW' : '');
   return `<div class="event${event.active ? ' active' : ''}">
     <div class="event-time">${escape(event.start)} – ${escape(event.end)}
-      <span>${event.session}${event.active ? ' · NOW' : ''}</span>
+      <span>${session}</span>
     </div>
-    <div class="event-name">${escape(event.title)}</div>
+    <div class="agenda-name">${eventBadge(event.badge)}<div class="event-name">${escape(event.title)}</div></div>
     <span class="event-room">${escape(event.room)}</span>
+  </div>`;
+}
+
+function weeklySlot(event) {
+  if (!event) return '<div></div>';
+  const count = event.overflow ? `<span class="slot-count">+${event.overflow}</span>` : '';
+  return `<div class="event${event.active ? ' active' : ''}">
+    <div class="slot-name">${eventBadge(event.badge)}<span class="event-name${event.code ? ' course-code' : ''}">${escape(event.title)}</span>${event.badge ? '' : count}</div>
+    <div class="slot-room"><span class="event-room">${escape(event.room)}</span>${event.badge ? count : ''}</div>
   </div>`;
 }
 
@@ -95,6 +124,9 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
   const count = !hasWeekData ? 'No week data' : shiftDays > 0
     ? (weekOffset === 1 ? 'Next Week' : `+${weekOffset} Weeks`)
     : today.length + (today.length === 1 ? ' Class' : ' Classes');
+  const displayEvent = (event, title = event.title) => ({
+    title, room: event.roomShort, ...(event.badge ? { badge: event.badge } : {})
+  });
   const model = {
     title: weekly ? weekTitle : todayName + ', ' + dayLabel(vm.todayIso),
     count,
@@ -102,13 +134,11 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
     selectedDay: days.findIndex(day => day.iso === vm.todayIso),
     sync,
     next: next ? {
-      time: (next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · ') + next.startTime,
-      title: next.title,
-      room: next.roomShort
+      ...displayEvent(next),
+      time: (next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · ') + next.startTime
     } : null
   };
 
-  const displayEvent = (event, title, isActive = event === active) => ({ title, room: event.roomShort, active: isActive });
   if (weekly) {
     const activeSlot = shiftDays === 0 && active
       ? Math.min(Math.max(periods.filter(p => PERIOD_TIMES[p].s <= vm.now.hhmm).length || 1, active.session), active.endSession)
@@ -121,7 +151,7 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
         if (!matches.length) return null;
         const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
         const isActive = shiftDays === 0 && event === active && slot === activeSlot;
-        return { ...displayEvent(event, event.shortTitle, isActive), code: event.showCourseCode, overflow: matches.length - 1 };
+        return { ...displayEvent(event, event.shortTitle), active: isActive, code: event.showCourseCode, overflow: matches.length - 1 };
       });
     });
   } else {
@@ -129,7 +159,8 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
     const group = (items, title, limit, empty) => ({
       title, empty, overflow: Math.max(0, items.length - limit),
       rows: items.slice(0, limit).map(event => ({
-        ...displayEvent(event, event.title),
+        ...displayEvent(event),
+        active: event === active,
         start: event.startTime,
         end: event.endTime || '—',
         session: event.exam ? 'EXAM' : event.endSession > event.session
@@ -164,11 +195,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
     <div class="days"><span class="axis">SES</span>${strip}</div>
     <div class="grid">
       <div class="day-column">${periods.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('')}</div>
-      ${columns.map(day => `<div class="day-column">${day.map(event => event
-        ? `<div class="event${event.active ? ' active' : ''}">
-          <div class="slot-name"><span class="event-name${event.code ? ' course-code' : ''}">${escape(event.title)}</span>${event.overflow ? `<span class="slot-count">+${event.overflow}</span>` : ''}</div>
-          <span class="event-room">${escape(event.room)}</span>
-        </div>` : '<div></div>').join('')}</div>`).join('')}
+      ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}
     </div>
   </section>` : `<div class="days">${strip}</div>
     <div class="agenda">${groups.map(group =>
@@ -179,7 +206,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
 
   const nextLabel = next
     ? `<span>${escape(next.time)}</span>
-       <span class="next-label">${escape(next.title)}</span>
+       ${eventBadge(next.badge)}<span class="next-label">${escape(next.title)}</span>
        <span class="event-room next-room">· ${escape(next.room)}</span>`
     : '<span class="next-label">No upcoming classes</span>';
   return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${fonts}${css}</style>

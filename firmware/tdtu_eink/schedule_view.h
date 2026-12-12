@@ -15,7 +15,7 @@ static const Font BoldLarge = u8g2_font_helvB12_tr;     // 12px cap
 static const Font HeadingWeekly = u8g2_font_helvB14_tr; // 14px cap
 static const Font HeadingAgenda = u8g2_font_helvB18_tr; // 18px cap
 
-constexpr size_t MaxPayload = 8192;
+constexpr size_t MaxPayload = 9 * 1024;
 constexpr int Left = 8;
 constexpr int Right = 392;
 constexpr uint16_t Ink = 0;
@@ -44,9 +44,16 @@ inline bool validInt(Json value, int min, int max) {
     value->valueint >= min && value->valueint <= max;
 }
 
+inline bool validBadge(Json event) {
+  Json badge = field(event, "badge");
+  if (!badge) return true;
+  const char* text = cJSON_GetStringValue(badge);
+  return text && (strcmp(text, "L") == 0 || strcmp(text, "E") == 0);
+}
+
 inline bool validEvent(Json event) {
   return validText(label(event, "title")) && validText(label(event, "room"), 40) &&
-    cJSON_IsBool(field(event, "active"));
+    cJSON_IsBool(field(event, "active")) && validBadge(event);
 }
 
 inline bool validate(Json root, bool weekly) {
@@ -63,7 +70,7 @@ inline bool validate(Json root, bool weekly) {
 
   Json next = field(root, "next");
   if (!cJSON_IsNull(next) && (!validText(label(next, "title")) ||
-      !validText(label(next, "time"), 24) || !validText(label(next, "room"), 40))) return false;
+      !validText(label(next, "time"), 24) || !validText(label(next, "room"), 40) || !validBadge(next))) return false;
 
   int activeCount = 0;
   Json sections = field(root, weekly ? "columns" : "groups");
@@ -165,6 +172,14 @@ inline void centered(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
   line(u8g2, font, text, x + padding, y, available - padding, color);
 }
 
+inline int drawEventBadge(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, const char* badge,
+                          int x, int baseline, uint16_t color = Ink) {
+  if (!badge) return x;
+  canvas.fillRoundRect(x, baseline - 10, 13, 13, 2, color);
+  centered(u8g2, BoldSmall, badge, x, baseline, 13, color == Ink ? Paper : Ink);
+  return x + 16;
+}
+
 inline void chrome(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json root, bool weekly) {
   const char* sync = label(root, "sync");
   char title[33], count[25];
@@ -207,7 +222,7 @@ inline void chrome(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json root, b
     const int roomX = syncX - roomWidth - 9;
     const int timeWidth = min(116, width(u8g2, BodySmall, time));
     line(u8g2, BodySmall, time, x, 287, timeWidth);
-    x += timeWidth + 5;
+    x = drawEventBadge(canvas, u8g2, label(next, "badge"), x + timeWidth + 5, 287);
     const char* name = label(next, "title");
     const int nameWidth = max(0, min(width(u8g2, BodySmall, name), roomX - x - 7));
     line(u8g2, BodySmall, name, x, 287, nameWidth);
@@ -231,17 +246,21 @@ inline void weeklyGrid(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json col
       const uint16_t color = active ? Paper : Ink;
       if (active) canvas.fillRoundRect(x, y, 50, 36, 2, Ink);
       else canvas.fillRect(x, y, 2, 36, Ink);
+      const char* badge = label(event, "badge");
+      const int nameX = drawEventBadge(canvas, u8g2, badge, x + 4, y + 15, color);
+      int nameWidth = x + 50 - nameX;
+      int roomWidth = 46;
       const int other = field(event, "overflow")->valueint;
-      int nameWidth = 46;
       if (other) {
         char overflow[10];
         snprintf(overflow, sizeof(overflow), "+%d", other);
         const int countWidth = min(21, width(u8g2, BodySmall, overflow));
-        line(u8g2, BodySmall, overflow, x + 48 - countWidth, y + 15, countWidth, color);
-        nameWidth -= countWidth + 2;
+        line(u8g2, BodySmall, overflow, x + 48 - countWidth, y + (badge ? 30 : 15), countWidth, color);
+        if (badge) roomWidth -= countWidth + 2;
+        else nameWidth -= countWidth + 2;
       }
-      line(u8g2, BoldSmall, label(event, "title"), x + 4, y + 15, nameWidth, color);
-      line(u8g2, BodySmall, label(event, "room"), x + 4, y + 30, 46, color);
+      line(u8g2, BoldSmall, label(event, "title"), nameX, y + 15, nameWidth, color);
+      line(u8g2, BodySmall, label(event, "room"), x + 4, y + 30, roomWidth, color);
     }
   }
 }
@@ -278,9 +297,11 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
       const uint16_t color = active ? Paper : Ink;
       if (active) canvas.fillRoundRect(Left, y, Right - Left, RowHeight, 2, Ink);
       else canvas.fillRect(Left, y, 2, RowHeight, Ink);
+      const char* badge = label(event, "badge");
       char time[16], session[16];
       snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
-      snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
+      if (badge && badge[0] == 'E') snprintf(session, sizeof(session), "%s", active ? "NOW" : "");
+      else snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
       line(u8g2, BoldRegular, time, Left + 8, y + 15, 94, color);
       line(u8g2, BodyRegular, session, Left + 8, y + 29, 94, color);
       const char* room = label(event, "room");
@@ -290,7 +311,7 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
       canvas.drawRoundRect(roomX, y + 7, roomWidth, 22, 2, color);
       centered(u8g2, BoldLarge, room, roomX + 4, y + 24, roomWidth - 8);
       const char* name = label(event, "title");
-      const int nameX = Left + 106;
+      const int nameX = drawEventBadge(canvas, u8g2, badge, Left + 106, y + 21, color);
       const int nameWidth = roomX - nameX - 6;
       if (width(u8g2, BoldLarge, name) <= nameWidth) {
         line(u8g2, BoldLarge, name, nameX, y + 24, nameWidth, color);

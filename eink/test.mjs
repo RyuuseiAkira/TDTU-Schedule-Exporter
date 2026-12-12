@@ -165,6 +165,7 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
     name: 'Công nghệ phần mềm và quản lý dự án', exactDate: '2026-12-12',
     periodStart, periodEnd: periodStart + 2, room
   }));
+  today[0] = { ...today[0], engName: 'Database Management Systems', lab: true, room: 'B201' };
   const tomorrow = { ...today[0], exactDate: '2026-12-13' };
   const overlap = { ...today[0], periodStart: 2 };
   await withBrowser({}, async browser => {
@@ -185,14 +186,16 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
           fits: [...el.querySelectorAll('.event, .empty')].every(row => row.getBoundingClientRect().bottom <= footerTop),
           roomsFit: [...el.querySelectorAll('.event-room')].every(room => room.scrollWidth <= room.clientWidth),
           timesFit: [...el.querySelectorAll('.event-time')].every(time => time.scrollWidth <= time.clientWidth),
+          badgedTitlesFit: [...el.querySelectorAll('.slot-name .event-badge + .event-name')]
+            .every(name => name.scrollWidth <= name.clientWidth),
           titleSize: getComputedStyle(title).fontSize,
           rows: el.querySelectorAll('.agenda .event').length,
           roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize
         };
       });
       assert.deepEqual(layout, view === 'weekly'
-        ? { fits: true, roomsFit: true, timesFit: true, titleSize: '12px', rows: 0, roomSize: '11px' }
-        : { fits: true, roomsFit: true, timesFit: true, titleSize: '15px', rows: 4, roomSize: '14px' });
+        ? { fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '10px', rows: 0, roomSize: '11px' }
+        : { fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '15px', rows: 4, roomSize: '14px' });
     }
   });
 });
@@ -373,30 +376,36 @@ test('studio: English names, compact weekly labels and missing English names', (
   const at = new Date('2026-12-12T06:45:00+07:00');
   const classes = [
     { exactDate: '2026-12-12', periodStart: 1, name: 'Lập trình hướng đối tượng', engName: ' Object-Oriented Programming ' },
-    { exactDate: '2026-12-12', periodStart: 4, name: 'Cấu trúc dữ liệu và giải thuật', engName: 'Data Structures & Algorithms' },
+    { exactDate: '2026-12-12', periodStart: 4, name: 'Cấu trúc dữ liệu và giải thuật', engName: 'Data Structures & Algorithms', lab: true },
     { exactDate: '2026-12-12', periodStart: 7, name: 'Môn học', engName: '  ', code: '501042' },
     { exactDate: '2026-12-13', periodStart: 1, name: 'Môn học', engName: 'Calculus II' },
-    { exactDate: '2026-12-13', periodStart: 4, name: 'Pháp luật đại cương' },
+    { exactDate: '2026-12-13', periodStart: 4, name: 'Thực hành Pháp luật đại cương' },
     { exactDate: '2026-12-13', periodStart: 7, name: 'Môn học', engName: 'Database Management Systems' },
     { exactDate: '2026-12-13', periodStart: 10, name: 'Môn học', engName: 'C++ Programming' }
   ].map(event => ({ ...event, periodEnd: event.periodStart + 1 }));
   const exams = [{
-    name: 'Mạng máy tính', engName: 'Computer Networks', start: '2026-12-12T15:25:00', end: '2026-12-12T17:05:00'
+    name: 'Tổ chức máy tính', engName: 'Computer Organisation', start: '2026-12-12T15:25:00', end: '2026-12-12T17:05:00'
   }];
   const config = sanitizeConfig({ display: { titleFormat: 'vi' } });
   const vm = buildViewModel({ classes, exams }, config, at);
   const agenda = renderStudio(vm, 'agenda', config.tz);
   assert.match(agenda, /class="event-name">Object-Oriented Programming</);
-  assert.match(agenda, /class="event-name">Data Structures &amp; Algorithms</);
+  assert.match(agenda, /aria-label="Lab">L<\/span><div class="event-name">Data Structures &amp; Algorithms</);
   assert.match(agenda, /class="event-name">501042</);
   assert.match(agenda, /class="next-label">Object-Oriented Programming</);
   assert.doesNotMatch(agenda, /Lập trình hướng đối tượng/);
 
   const weekly = renderStudio(vm, 'weekly', config.tz);
   const labels = [...weekly.matchAll(/class="event-name(?: course-code)?">([^<]+)/g)].map(match => match[1]);
-  assert.deepEqual(labels, ['OOP', 'DSA', '501042', 'Exam', 'Calc II', 'PLDC', 'DBMS', 'C++P']);
+  assert.deepEqual(labels, ['OOP', 'DSA', '501042', 'CO', 'Calc II', 'PLDC', 'DBMS', 'C++P']);
+  assert.match(weekly, /aria-label="Exam">E<\/span><span class="event-name">CO</);
+  assert.match(weekly, /aria-label="Lab">L<\/span><span class="event-name">PLDC</);
   const examAgenda = renderStudio(buildViewModel({ exams }, config, at), 'agenda', config.tz);
-  assert.match(examAgenda, /class="event-name">Exam: Computer Networks</);
+  assert.match(examAgenda, /aria-label="Exam">E<\/span><div class="event-name">Computer Organisation</);
+  assert.match(examAgenda, /<footer>[\s\S]*?aria-label="Exam">E<\/span><span class="next-label">Computer Organisation</);
+  const morningExam = { ...exams[0], start: '2026-12-12T06:50:00', end: '2026-12-12T08:30:00' };
+  const morning = buildViewModel({ exams: [morningExam] }, config, at);
+  assert.match(renderStudio(morning, 'weekly', config.tz), /aria-label="Exam">E<\/span><span class="event-name">CO</);
   const fallbackAgenda = renderStudio(buildViewModel({ classes: [classes[4]] }, config, at), 'agenda', config.tz);
   assert.match(fallbackAgenda, /class="event-name">Phap luat dai cuong</);
 });
@@ -485,13 +494,19 @@ test('ingest and native payload accept room numbers as text', t => {
   const tmp = makeTmpDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const exam = { name: 'Algorithms', room: 101, start: '2026-12-14T09:00:00', end: '2026-12-14T10:30:00' };
-  const saved = saveIngestedSchedule(tmp, { exams: [exam] });
+  const lab = { name: 'Lab course', lab: true, dayOfWeek: 1, exactDate: '2026-12-14', periodStart: 7, periodEnd: 9 };
+  const saved = saveIngestedSchedule(tmp, { classes: [lab], exams: [exam] });
+  assert.equal(saved.classes[0].lab, true);
   assert.equal(saved.exams[0].room, '101');
   assert.throws(() => saveIngestedSchedule(tmp, { exams: [{ ...exam, room: {} }] }), /Exam rooms/);
   fs.writeFileSync(path.join(tmp, 'schedule.json'), JSON.stringify({ ...saved, exams: [exam] }));
   const vm = buildViewModel(loadScheduleStore(tmp), DEFAULT_CONFIG, new Date('2026-12-14T08:00:00+07:00'));
   const agenda = JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz));
   assert.equal(agenda.groups[0].rows[0].room, '101');
+  assert.deepEqual(agenda.groups[0].rows.map(row => row.badge), ['E', 'L']);
+  const weekly = JSON.parse(buildStudioPayload(vm, 'weekly', DEFAULT_CONFIG.tz));
+  assert.equal(weekly.columns[0][0].badge, 'E');
+  assert.equal(weekly.columns[0][0].title, 'Algor');
 });
 
 test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 -> override invalidation', async () => {

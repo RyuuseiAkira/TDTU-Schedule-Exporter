@@ -81,8 +81,13 @@ const general = process.argv[2]
       <button title="Next week">›</button>
       <table>
         <tr><th>Period</th>${dates.map(date => '<th>' + date + '</th>').join('')}</tr>
-        <tr><td>7</td><td rowspan="3"><span>Pháp luật đại cương | <b>General Law</b> (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)</span><br>Room: C305<br><b>GV báo vắng</b></td>${'<td></td>'.repeat(6)}</tr>
-        ${[8, 9].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(6) + '</tr>').join('')}
+        <tr><td>7</td>
+          <td rowspan="3"><span>Pháp luật đại cương | <b>General Law</b> (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)</span><br>Room: C305<br><b>GV báo vắng</b></td>
+          <td rowspan="3">Tổ chức máy tính | <b>Computer Organisation</b> (COS101 - TH - Nhóm|Groups: 1)<br>Room: B201</td>
+          <td rowspan="3">Thực hành Cơ sở dữ liệu | <b>Database Management Systems</b> (DB101 - Nhóm|Groups: 2)<br>Room: B202</td>
+          ${'<td></td>'.repeat(4)}
+        </tr>
+        ${[8, 9].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(4) + '</tr>').join('')}
       </table>`);
 
     const review = await page.evaluate(({ ctrlSrc, scrapeSrc }) => {
@@ -108,9 +113,17 @@ const general = process.argv[2]
         name: 'Pháp luật đại cương', engName: 'General Law', code: 'LAW1002345', group: 'Nhóm 3 - Tổ 2',
         room: 'C305', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-12-28',
         absent: true, note: 'GV báo vắng'
+      }, {
+        name: 'Tổ chức máy tính', engName: 'Computer Organisation', code: 'COS101', group: 'Nhóm 1',
+        room: 'B201', dayOfWeek: 2, periodStart: 7, periodEnd: 9, exactDate: '2026-12-29',
+        lab: true, absent: false, note: ''
+      }, {
+        name: 'Thực hành Cơ sở dữ liệu', engName: 'Database Management Systems', code: 'DB101', group: 'Nhóm 2',
+        room: 'B202', dayOfWeek: 3, periodStart: 7, periodEnd: 9, exactDate: '2026-12-30',
+        lab: true, absent: false, note: ''
       }]
     });
-    console.log('PASS: weekly, next, direct week-dropdown jump, and ISO exactDate across New Year');
+    console.log('PASS: weekly navigation, ISO dates across New Year, and both lab markers');
 
     await page.evaluate(() => document.querySelector('table tr:last-child').deleteCell(-1));
     assert.equal(await page.evaluate(scrapeWeeklyCalendar, true), null);

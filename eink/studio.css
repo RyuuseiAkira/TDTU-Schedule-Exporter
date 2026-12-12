@@ -12,6 +12,8 @@ h1 { font-family: "Space Grotesk", "Inter", sans-serif; font-size: 17px; line-he
 header span { font-size: 12px; letter-spacing: .02em; line-height: 1 }
 .badge { display: inline-block; background: black; color: white; border-radius: 2px; font-family: Inter, sans-serif; font-weight: 800; text-transform: uppercase; padding: 2px 4px; font-size: 11px; letter-spacing: .03em; line-height: 1.1 }
 header .badge { padding: 3px 5px; margin-left: 8px }
+.event-badge { display: inline-grid; place-items: center; width: 13px; height: 13px; flex: none; padding: 0; font-size: 10px; line-height: 1; letter-spacing: 0 }
+.event.active .event-badge { color: black; background: white }
 .days, .grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px }
 .weekly .days, .grid { grid-template-columns: 20px repeat(7, minmax(0, 1fr)); gap: 3px }
 .days { height: 22px; flex: none }
@@ -31,6 +33,7 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .event { border-left: 2.5px solid black; min-width: 0 }
 .agenda .event { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 2px 6px }
 .agenda .event.active { padding: 3px 8px; border: 0 }
+.agenda-name { display: flex; align-items: center; gap: 3px; min-width: 0 }
 .event-name, .event-room, .next-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .agenda .event-name {
   font-size: 15px;
@@ -48,12 +51,15 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .empty { border-left: 2.5px solid; padding: 6px; font-size: 12px }
 .day-column { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0 }
 .grid .event { display: flex; flex-direction: column; justify-content: center; padding: 2px; gap: 2px; font-size: 12px; line-height: 1.15 }
+.grid .event:has(.event-badge) { padding-inline: 1px }
 .grid .event.active { border-color: transparent }
 .grid .event-room { font-size: 11px; line-height: 1.15; letter-spacing: .015em }
-.slot-name { display: flex; align-items: baseline; justify-content: space-between; gap: 2px }
+.slot-name, .slot-room { display: flex; align-items: center; gap: 2px; min-width: 0 }
 .slot-name .course-code { font-size: 11px; letter-spacing: -.02em }
-.slot-count { flex: none; font-size: 11px }
+.slot-name .event-badge + .event-name { font-size: 10px }
+.slot-count { flex: none; margin-left: auto; font-size: 11px }
+.slot-room .slot-count { font-size: 9px }
 footer { border-top: 1.5px solid; padding-top: 6px; gap: 6px; font-size: 11px; line-height: 1.2 }
-.next-summary { flex: 1; min-width: 0; display: flex; gap: 4px; white-space: nowrap }
+.next-summary { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; white-space: nowrap }
 .next-room { flex: none; max-width: 75px }
 footer .sync { flex: none; white-space: nowrap }
