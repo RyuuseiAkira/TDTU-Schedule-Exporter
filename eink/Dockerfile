@@ -47,7 +47,7 @@ USER node
 EXPOSE 8787
 VOLUME ["/data"]
 
-HEALTHCHECK --interval=5m --timeout=40s --start-period=10s --retries=2 \
+HEALTHCHECK --interval=5m --timeout=10s --start-period=10s --retries=2 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/api/ready', { headers: { 'X-Device-Token': process.env.DEVICE_TOKEN || '', 'X-Api-Token': process.env.API_TOKEN || '' } }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]

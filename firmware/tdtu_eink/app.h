@@ -43,6 +43,7 @@ static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
 static uint8_t frameBuffer[EPD_BUF_SIZE];
 static Preferences prefs;
 static bool displayStateKnown = false;
+static bool hasFullRefreshed = false;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
 
@@ -220,6 +221,30 @@ static bool readExactBytes(WiFiClient& stream, uint8_t* dst, size_t expectedLen,
   return got == expectedLen;
 }
 
+static size_t readBoundedBytes(WiFiClient& stream, uint8_t* dst, size_t maxLen, uint32_t timeoutMs) {
+  size_t got = 0;
+  uint32_t lastActivity = millis();
+  while ((millis() - lastActivity) < timeoutMs) {
+    int avail = stream.available();
+    if (avail > 0) {
+      if (got >= maxLen) return 0;
+      size_t want = maxLen - got;
+      size_t toRead = static_cast<size_t>(avail) < want ? static_cast<size_t>(avail) : want;
+      size_t n = stream.readBytes(dst + got, toRead);
+      if (n > 0) {
+        got += n;
+        lastActivity = millis();
+      }
+    } else if (!stream.connected()) {
+      break;
+    } else {
+      delay(5);
+    }
+  }
+  if (got == maxLen && stream.available() > 0) return 0;
+  return got;
+}
+
 static void tryOtaUpdate(const String& expectedVersion) {
   String otaUrl = buildServerUrl("/api/firmware.bin");
   const char* rootCa = SERVER_ROOT_CA;
@@ -322,8 +347,6 @@ static void tryOtaUpdate(const String& expectedVersion) {
   ESP.restart();
 }
 
-static bool hasFullRefreshed = false;
-
 static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = false) {
   const bool usePartial = partial && hasFullRefreshed;
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
@@ -386,6 +409,8 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode" };
   transport.http.collectHeaders(headerKeys, 4);
   transport.http.setTimeout(HTTP_TIMEOUT_MS);
+  transport.http.useHTTP10(true);
+  transport.http.addHeader("Accept-Encoding", "identity");
   if (cfgDeviceToken.length() > 0) transport.http.addHeader("X-Device-Token", cfgDeviceToken);
   if (!force && lastEtag.length() > 0) transport.http.addHeader("If-None-Match", lastEtag);
 
@@ -402,17 +427,30 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
 
     if (code == HTTP_CODE_OK) {
       int contentLen = transport.http.getSize();
-      const bool validSize = native ? contentLen > 0 && contentLen <= static_cast<int>(ScheduleView::MaxPayload)
-                                    : contentLen == EPD_BUF_SIZE;
+      const bool knownSize = contentLen > 0;
+      const bool validSize = native
+        ? (contentLen < 0 || (contentLen > 0 && contentLen <= static_cast<int>(ScheduleView::MaxPayload)))
+        : contentLen == EPD_BUF_SIZE;
       if (!validSize) {
         Serial.printf("[http] unexpected payload size=%d\n", contentLen);
       } else {
         WiFiClient* stream = transport.http.getStreamPtr();
-        if (stream != nullptr && readExactBytes(*stream, frameBuffer, contentLen, HTTP_TIMEOUT_MS)) {
+        size_t payloadLen = 0;
+        bool readOk = false;
+        if (stream != nullptr) {
+          if (knownSize) {
+            payloadLen = static_cast<size_t>(contentLen);
+            readOk = readExactBytes(*stream, frameBuffer, payloadLen, HTTP_TIMEOUT_MS);
+          } else if (native) {
+            payloadLen = readBoundedBytes(*stream, frameBuffer, ScheduleView::MaxPayload, HTTP_TIMEOUT_MS);
+            readOk = payloadLen > 0;
+          }
+        }
+        if (readOk) {
           if (native) {
-            frameBuffer[contentLen] = '\0';
+            frameBuffer[payloadLen] = '\0';
             GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
-            frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), contentLen, settings.view == 1);
+            frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), payloadLen, settings.view == 1);
             if (frameOk) drawFrameAndHibernate(canvas.getBuffer(), partial);
             else Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
           } else {
@@ -427,7 +465,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
               ? settings.view : 255;
           }
         } else {
-          Serial.println("[http] short read on schedule stream");
+          Serial.println("[http] short read or oversized schedule stream");
         }
       }
     } else {
@@ -495,7 +533,8 @@ void loop() {
       bootLowSince = 0;
       setRgbLed(0, 0, 0);
       if (held >= 50) {
-        if (held >= 1000) {
+        const bool switchView = held >= 1000;
+        if (switchView) {
           DisplaySettings updated = settings;
           updated.view = settings.view == 0 ? 1 : 0;
           if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated)) {
@@ -510,7 +549,7 @@ void loop() {
           startSetupPortal();
           return;
         }
-        const uint32_t delaySec = refreshFrame(true, true);
+        const uint32_t delaySec = refreshFrame(true, !switchView);
         nextRefreshAt = millis() + delaySec * 1000;
       }
     }
@@ -535,7 +574,9 @@ void loop() {
       startSetupPortal();
       return;
     }
-    const uint32_t delaySec = refreshFrame();
+    const bool forced = forceNextRefresh;
+    forceNextRefresh = false;
+    const uint32_t delaySec = refreshFrame(forced, false);
     nextRefreshAt = millis() + delaySec * 1000;
   }
   if (fetchErrorBlink && bootLowSince == 0) {
@@ -543,7 +584,7 @@ void loop() {
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
   }
-  if (settings.deepSleep && !fetchErrorBlink && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
+  if (settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
     const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
     if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
   }

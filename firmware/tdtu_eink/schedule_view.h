@@ -1,14 +1,23 @@
 #pragma once
 
 #include <Adafruit_GFX.h>
+#include <U8g2_for_Adafruit_GFX.h>
 #include <cJSON.h>
 #include <memory>
-#include "panel_fonts.h"
 
 namespace ScheduleView {
+using Font = const uint8_t*;
+static const Font BodySmall = u8g2_font_helvR08_tr;     // 8px cap
+static const Font BodyRegular = u8g2_font_helvR10_tr;   // 10px cap
+static const Font BoldSmall = u8g2_font_helvB08_tr;     // 8px cap
+static const Font BoldRegular = u8g2_font_helvB10_tr;   // 10px cap
+static const Font BoldLarge = u8g2_font_helvB12_tr;     // 12px cap
+static const Font HeadingWeekly = u8g2_font_helvB14_tr; // 14px cap
+static const Font HeadingAgenda = u8g2_font_helvB18_tr; // 18px cap
+
 constexpr size_t MaxPayload = 8192;
-constexpr int Left = 14;
-constexpr int Right = 386;
+constexpr int Left = 8;
+constexpr int Right = 392;
 constexpr uint16_t Ink = 0;
 constexpr uint16_t Paper = 1;
 using Json = const cJSON*;
@@ -105,132 +114,139 @@ inline bool boundedDepth(const char* json, size_t length) {
   return depth == 0 && !quoted;
 }
 
-inline int advance(const GFXfont& font, char ch) {
-  return font.glyph[ch - font.first].xAdvance;
+inline int width(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text) {
+  u8g2.setFont(font);
+  return u8g2.getUTF8Width(text);
 }
 
-inline int width(const GFXfont& font, const char* text) {
-  int total = 0;
-  for (; *text; ++text) total += advance(font, *text);
-  return total;
-}
-
-inline const char* line(GFXcanvas1& canvas, const GFXfont& font, const char* text,
+inline const char* line(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
                        int x, int y, int available, uint16_t color = Ink, bool wrap = false) {
-  canvas.setFont(&font);
-  canvas.setTextColor(color);
-  canvas.setCursor(x, y);
-  const char* end = text;
-  int used = 0;
-  while (*end && used + advance(font, *end) <= available) used += advance(font, *end++);
+  u8g2.setFont(font);
+  u8g2.setFontMode(1);
+  u8g2.setForegroundColor(color);
+  char buf[204];
+  int len = 0;
+  while (text[len] && len < 200) {
+    buf[len] = text[len];
+    buf[len + 1] = '\0';
+    if (u8g2.getUTF8Width(buf) > available) break;
+    ++len;
+  }
+  buf[len] = '\0';
 
-  bool ellipsis = *end && !wrap;
-  if (ellipsis) {
-    const int dots = width(font, "...");
-    while (end > text && used + dots > available) used -= advance(font, *--end);
-    ellipsis = used + dots <= available;
-  } else if (*end && *end != ' ') {
-    for (const char* split = end; split > text; --split) {
-      if (split[-1] == ' ') {
-        end = split - 1;
+  if (text[len] && !wrap) {
+    while (len > 0) {
+      memcpy(buf + len, "...", 4);
+      if (u8g2.getUTF8Width(buf) <= available) break;
+      --len;
+    }
+    if (len == 0) {
+      if (u8g2.getUTF8Width("...") <= available) memcpy(buf, "...", 4);
+      else buf[0] = '\0';
+    }
+  } else if (text[len] && text[len] != ' ') {
+    for (int split = len; split > 0; --split) {
+      if (text[split - 1] == ' ') {
+        len = split - 1;
+        buf[len] = '\0';
         break;
       }
     }
   }
-  for (const char* c = text; c < end; ++c) canvas.write(*c);
-  if (ellipsis) canvas.print("...");
+  u8g2.drawUTF8(x, y, buf);
+  const char* end = text + len;
   while (*end == ' ') ++end;
   return end;
 }
 
-inline void centered(GFXcanvas1& canvas, const GFXfont& font, const char* text,
+inline void centered(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
                      int x, int y, int available, uint16_t color = Ink) {
-  int padding = max(0, (available - width(font, text)) / 2);
-  line(canvas, font, text, x + padding, y, available - padding, color);
+  int padding = max(0, (available - width(u8g2, font, text)) / 2);
+  line(u8g2, font, text, x + padding, y, available - padding, color);
 }
 
-inline void chrome(GFXcanvas1& canvas, Json root, bool weekly) {
+inline void chrome(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json root, bool weekly) {
   const char* sync = label(root, "sync");
   char title[33], count[25];
   snprintf(title, sizeof(title), "%s", label(root, "title"));
   snprintf(count, sizeof(count), "%s", label(root, "count"));
   for (char* p = title; *p; ++p) *p = toupper(*p);
   for (char* p = count; *p; ++p) *p = toupper(*p);
-  line(canvas, weekly ? Heading17 : Heading19, title, Left, 27, 244);
-  const int countWidth = min(93, width(Body13, count));
-  line(canvas, Body13, count, 339 - countWidth, 26, countWidth);
-  canvas.fillRoundRect(346, 12, 40, 18, 2, Ink);
-  centered(canvas, Body11, "TDTU", 346, 25, 40, Paper);
-  canvas.fillRect(Left, 37, Right - Left, 2, Ink);
+  line(u8g2, weekly ? HeadingWeekly : HeadingAgenda, title, Left, 27, 240);
+  const int countWidth = min(98, width(u8g2, BodyRegular, count));
+  line(u8g2, BodyRegular, count, Right - 52 - countWidth, 26, countWidth);
+  canvas.fillRoundRect(Right - 46, 11, 46, 19, 2, Ink);
+  centered(u8g2, BoldSmall, "TDTU", Right - 46, 24, 46, Paper);
+  canvas.fillRect(Left, 36, Right - Left, 2, Ink);
 
   const int selected = field(root, "selectedDay")->valueint;
-  if (weekly) centered(canvas, Body11, "SES", Left, 60, 23);
+  if (weekly) centered(u8g2, BodySmall, "SES", Left, 56, 21);
   int i = 0;
   for (Json day = field(root, "days")->child; day; day = day->next, ++i) {
-    const int x = Left + (weekly ? 23 + i * 50 : i * 54);
-    const int w = weekly ? 47 : 48;
-    if (i == selected) canvas.fillRoundRect(x, 44, w, 22, 2, Ink);
-    centered(canvas, Body13, cJSON_GetStringValue(day), x, 60, w, i == selected ? Paper : Ink);
+    const int x = Left + (weekly ? 21 + i * 52 : i * 55);
+    const int w = weekly ? 50 : 52;
+    if (i == selected) canvas.fillRoundRect(x, 41, w, 22, 2, Ink);
+    const Font dayFont = weekly ? (i == selected ? BoldSmall : BodySmall)
+      : (i == selected ? BoldRegular : BodyRegular);
+    centered(u8g2, dayFont, cJSON_GetStringValue(day), x, weekly ? 56 : 57, w, i == selected ? Paper : Ink);
   }
 
   canvas.fillRect(Left, 268, Right - Left, 2, Ink);
-  canvas.fillRoundRect(Left, 275, 32, 15, 2, Ink);
-  centered(canvas, Body11, "NEXT", Left, 286, 32, Paper);
-  const int syncX = Right - width(Body11, sync);
-  line(canvas, Body11, sync, syncX, 286, Right - syncX);
+  canvas.fillRoundRect(Left, 275, 40, 16, 2, Ink);
+  centered(u8g2, BoldSmall, "NEXT", Left, 287, 40, Paper);
+  const int syncX = Right - width(u8g2, BodySmall, sync);
+  line(u8g2, BodySmall, sync, syncX, 287, Right - syncX);
   Json next = field(root, "next");
-  int x = Left + 38;
+  int x = Left + 45;
   if (cJSON_IsNull(next)) {
-    line(canvas, Body11, "No upcoming classes", x, 286, syncX - x - 6);
+    line(u8g2, BodySmall, "No upcoming classes", x, 287, syncX - x - 6);
   } else {
     const char* time = label(next, "time");
     const char* room = label(next, "room");
-    const int roomWidth = min(70, width(Body11, room));
+    const int roomWidth = min(72, width(u8g2, BodySmall, room));
     const int roomX = syncX - roomWidth - 9;
-    const int timeWidth = min(112, width(Body11, time));
-    line(canvas, Body11, time, x, 286, timeWidth);
+    const int timeWidth = min(116, width(u8g2, BodySmall, time));
+    line(u8g2, BodySmall, time, x, 287, timeWidth);
     x += timeWidth + 5;
     const char* name = label(next, "title");
-    const int nameWidth = min(width(Body11, name), roomX - x - 7);
-    line(canvas, Body11, name, x, 286, nameWidth);
-    canvas.drawPixel(x + nameWidth + 3, 283, Ink);
-    line(canvas, Body11, room, x + nameWidth + 7, 286, roomWidth);
+    const int nameWidth = max(0, min(width(u8g2, BodySmall, name), roomX - x - 7));
+    line(u8g2, BodySmall, name, x, 287, nameWidth);
+    if (nameWidth > 0) canvas.fillRect(x + nameWidth + 2, 283, 2, 2, Ink);
+    line(u8g2, BodySmall, room, x + (nameWidth > 0 ? nameWidth + 7 : 0), 287, roomWidth);
   }
 }
 
-inline void weeklyGrid(GFXcanvas1& canvas, Json columns) {
+inline void weeklyGrid(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json columns) {
   for (int i = 0; i < 5; ++i) {
     char number[] = { static_cast<char>('1' + i), '\0' };
-    centered(canvas, Body13, number, Left, 93 + i * 39, 20);
+    centered(u8g2, BodySmall, number, Left, 90 + i * 39, 20);
   }
   int col = 0;
   for (Json day = columns->child; day; day = day->next, ++col) {
-    const int x = Left + 23 + col * 50;
-    int y = 72;
+    const int x = Left + 21 + col * 52;
+    int y = 68;
     for (Json event = day->child; event; event = event->next, y += 39) {
       if (cJSON_IsNull(event)) continue;
       const bool active = cJSON_IsTrue(field(event, "active"));
       const uint16_t color = active ? Paper : Ink;
-      if (active) canvas.fillRoundRect(x, y, 47, 35, 2, Ink);
-      else canvas.fillRect(x, y, 2, 35, Ink);
+      if (active) canvas.fillRoundRect(x, y, 50, 36, 2, Ink);
+      else canvas.fillRect(x, y, 2, 36, Ink);
       const int other = field(event, "overflow")->valueint;
-      int nameWidth = 41;
+      int nameWidth = 46;
       if (other) {
         char overflow[10];
         snprintf(overflow, sizeof(overflow), "+%d", other);
-        const int countWidth = min(21, width(Body11, overflow));
-        line(canvas, Body11, overflow, x + 44 - countWidth, y + 15, countWidth, color);
+        const int countWidth = min(21, width(u8g2, BodySmall, overflow));
+        line(u8g2, BodySmall, overflow, x + 48 - countWidth, y + 15, countWidth, color);
         nameWidth -= countWidth + 2;
       }
-      const char* title = label(event, "title");
-      const GFXfont& titleFont = cJSON_IsTrue(field(event, "code")) || width(Body12, title) > nameWidth ? Body11 : Body12;
-      line(canvas, titleFont, title, x + 4, y + 15, nameWidth, color);
-      line(canvas, Body11, label(event, "room"), x + 4, y + 28, 41, color);
+      line(u8g2, BoldSmall, label(event, "title"), x + 4, y + 15, nameWidth, color);
+      line(u8g2, BodySmall, label(event, "room"), x + 4, y + 30, 46, color);
     }
   }
 }
 
-inline void agenda(GFXcanvas1& canvas, Json groups) {
+inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups) {
   constexpr int RowHeight = 36;
   constexpr int RowStep = RowHeight + 3;
   const bool compact = cJSON_GetArraySize(field(groups->child, "rows")) == 4;
@@ -238,25 +254,25 @@ inline void agenda(GFXcanvas1& canvas, Json groups) {
     Json rows = field(group, "rows");
     const int size = cJSON_GetArraySize(rows);
     const bool today = group == groups->child;
-    int y = today ? 71 : 260 - 14 - (size ? size * RowStep - 3 : (compact ? 0 : 24));
+    int y = today ? 69 : 260 - 15 - (size ? size * RowStep - 3 : (compact ? 0 : 24));
     char heading[41];
     snprintf(heading, sizeof(heading), "%s", label(group, "title"));
     for (char* p = heading; *p; ++p) *p = toupper(*p);
-    line(canvas, Body13, heading, Left, y + 11, 250);
+    line(u8g2, BoldRegular, heading, Left, y + 12, 260);
     const int other = field(group, "overflow")->valueint;
     if (other) {
       char overflow[16];
       snprintf(overflow, sizeof(overflow), "+%d more", other);
-      const int w = width(Body11, overflow);
-      line(canvas, Body11, overflow, Right - w, y + 11, w);
+      const int w = width(u8g2, BodyRegular, overflow);
+      line(u8g2, BodyRegular, overflow, Right - w, y + 12, w);
     }
     if (!size) {
-      const int x = compact && !today ? Left + width(Body13, heading) + 9 : Left;
-      const int top = compact && !today ? y : y + 14;
-      canvas.fillRect(x, top, 2, compact && !today ? 13 : 24, Ink);
-      line(canvas, Body13, label(group, "empty"), x + 8, top + (compact && !today ? 11 : 17), Right - x - 8);
+      const int x = compact && !today ? Left + width(u8g2, BoldRegular, heading) + 9 : Left;
+      const int top = compact && !today ? y : y + 15;
+      canvas.fillRect(x, top, 2, compact && !today ? 14 : 24, Ink);
+      line(u8g2, BodyRegular, label(group, "empty"), x + 8, top + (compact && !today ? 12 : 17), Right - x - 8);
     }
-    y += 14;
+    y += 15;
     for (Json event = rows->child; event; event = event->next, y += RowStep) {
       const bool active = cJSON_IsTrue(field(event, "active"));
       const uint16_t color = active ? Paper : Ink;
@@ -265,22 +281,22 @@ inline void agenda(GFXcanvas1& canvas, Json groups) {
       char time[16], session[14];
       snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
       snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
-      line(canvas, Body13, time, Left + 8, y + 15, 88, color);
-      line(canvas, Body11, session, Left + 8, y + 28, 88, color);
+      line(u8g2, BoldRegular, time, Left + 8, y + 15, 94, color);
+      line(u8g2, BodyRegular, session, Left + 8, y + 29, 94, color);
       const char* room = label(event, "room");
-      const int roomWidth = min(78, width(Body14, room) + 10);
+      const int roomWidth = min(82, width(u8g2, BoldLarge, room) + 12);
       const int roomX = Right - roomWidth - 6;
-      canvas.fillRoundRect(roomX, y + 8, roomWidth, 21, 2, Paper);
-      canvas.drawRoundRect(roomX, y + 8, roomWidth, 21, 2, color);
-      centered(canvas, Body14, room, roomX + 4, y + 23, roomWidth - 8);
+      canvas.fillRoundRect(roomX, y + 7, roomWidth, 22, 2, Paper);
+      canvas.drawRoundRect(roomX, y + 7, roomWidth, 22, 2, color);
+      centered(u8g2, BoldLarge, room, roomX + 4, y + 24, roomWidth - 8);
       const char* name = label(event, "title");
-      const int nameX = Left + 102;
+      const int nameX = Left + 106;
       const int nameWidth = roomX - nameX - 6;
-      if (width(Body15, name) <= nameWidth) {
-        line(canvas, Body15, name, nameX, y + 24, nameWidth, color);
+      if (width(u8g2, BoldLarge, name) <= nameWidth) {
+        line(u8g2, BoldLarge, name, nameX, y + 24, nameWidth, color);
       } else {
-        const char* next = line(canvas, Body15, name, nameX, y + 15, nameWidth, color, true);
-        line(canvas, Body15, next, nameX, y + 31, nameWidth, color);
+        const char* next = line(u8g2, BoldRegular, name, nameX, y + 15, nameWidth, color, true);
+        line(u8g2, BoldRegular, next, nameX, y + 31, nameWidth, color);
       }
     }
   }
@@ -291,11 +307,15 @@ inline bool draw(GFXcanvas1& canvas, const char* payload, size_t length, bool we
   std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
     cJSON_ParseWithLengthOpts(payload, length + 1, nullptr, true), cJSON_Delete);
   if (!validate(root.get(), weekly)) return false;
-  canvas.setTextWrap(false);
+  U8G2_FOR_ADAFRUIT_GFX u8g2;
+  u8g2.begin(canvas);
+  u8g2.setFontMode(1);
+  u8g2.setFontDirection(0);
+  u8g2.setBackgroundColor(Paper);
   canvas.fillScreen(Paper);
-  chrome(canvas, root.get(), weekly);
-  if (weekly) weeklyGrid(canvas, field(root.get(), "columns"));
-  else agenda(canvas, field(root.get(), "groups"));
+  chrome(canvas, u8g2, root.get(), weekly);
+  if (weekly) weeklyGrid(canvas, u8g2, field(root.get(), "columns"));
+  else agenda(canvas, u8g2, field(root.get(), "groups"));
   return true;
 }
 } // namespace ScheduleView

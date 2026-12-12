@@ -281,6 +281,7 @@ test('server: native schedule data is authenticated and changes at a class start
     ] });
     const url = `http://127.0.0.1:${port}/api/schedule.json`;
     const headers = { 'X-Device-Token': process.env.DEVICE_TOKEN };
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/ready`, { headers })).status, 200);
     assert.equal((await fetch(url + '?view=agenda')).status, 401);
     assert.equal((await fetch(url + '?view=unknown', { headers })).status, 400);
 

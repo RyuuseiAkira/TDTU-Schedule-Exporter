@@ -5,6 +5,7 @@ static String settingsPassword;
 static String setupPassword;
 static String formToken;
 static uint32_t nextRefreshAt = 0;
+static bool forceNextRefresh = false;
 static uint32_t settingsUntil = 0;
 static const char* refreshStatus = "Waiting for a schedule frame";
 
@@ -107,6 +108,7 @@ static void loadRuntimeConfig() {
 
 static void drawSetupPortalScreen() {
   displayStateKnown = false;
+  hasFullRefreshed = false;
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(0);
@@ -281,6 +283,7 @@ static void handleSettingsPost() {
 
   const String action = settingsServer.arg("action");
   if (action == "refresh" && !setupApMode) {
+    forceNextRefresh = true;
     nextRefreshAt = millis() + 300;
     settingsUntil = millis() + 60000;
     refreshStatus = "Refresh requested. Reload to check the result.";
@@ -360,6 +363,7 @@ static void handleSettingsPost() {
     return;
   }
 
+  forceNextRefresh = true;
   nextRefreshAt = millis() + 300;
   settingsUntil = millis() + 60000;
   refreshStatus = "Settings saved. Refreshing schedule...";

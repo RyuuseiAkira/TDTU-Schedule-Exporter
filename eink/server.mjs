@@ -202,6 +202,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && pathname === '/api/ready') {
         if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+        reloadFromDisk();
         const store = loadScheduleStore(state.config.dataDir);
         const lastSync = Date.parse(store.lastSuccessAt);
         const maxAge = Math.max(24 * 60, state.config.scrape.intervalMinutes * 2) * 60000;
@@ -209,11 +210,12 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           return sendJson(res, 503, { ok: false, error: 'Schedule sync is missing, failed or stale' });
         }
         try {
-          await getFreshFrame({ view: 'agenda' });
+          const vm = buildViewModel(store, state.config, new Date());
+          buildStudioPayload(vm, 'agenda', state.config.tz);
           return sendJson(res, 200, { ok: true });
         } catch (err) {
-          console.error('[ready] frame render failed:', err?.message || err);
-          return sendJson(res, 503, { ok: false, error: 'Frame render failed' });
+          console.error('[ready] schedule build failed:', err?.message || err);
+          return sendJson(res, 503, { ok: false, error: 'Schedule build failed' });
         }
       }
 

@@ -13,6 +13,7 @@ tests/
 scripts/
 firmware/
 eink/data/
+eink/test.mjs
 eink/.env
 eink/config.json
 *.zip
