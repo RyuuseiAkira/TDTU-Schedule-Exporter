@@ -61,6 +61,14 @@ function isInsideDir(targetPath, dirPath) {
   return resolvedTarget.startsWith(prefix);
 }
 
+function parseWeekParam(url) {
+  const raw = url.searchParams.get('week');
+  if (raw === null || raw === '') return 0;
+  if (!/^\d{1,2}$/.test(raw)) return null;
+  const week = Number.parseInt(raw, 10);
+  return week >= 0 && week <= 11 ? week : null;
+}
+
 function sendJson(res, status, data) {
   const body = Buffer.from(JSON.stringify(data) + '\n', 'utf8');
   res.writeHead(status, {
@@ -115,14 +123,15 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     return false;
   }
 
-  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '' } = {}) {
+  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0 } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
     const minute = frameMinute(Date.now());
-    const saved = frames.get(view);
+    const frameKey = `${view}:${weekOffset}`;
+    const saved = frames.get(frameKey);
     if (!force && !customQuery && saved?.minute === minute) {
       return saved.frame;
     }
-    const running = rendering.get(view);
+    const running = rendering.get(frameKey);
     if (!customQuery && running?.minute === minute) return running.task;
 
     const task = (async () => {
@@ -140,22 +149,23 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         config: effectiveConfig,
         secrets: state.secrets,
         now: Number.isFinite(now.getTime()) ? now : new Date(),
-        view
+        view,
+        weekOffset
       });
     })();
 
     if (!customQuery) {
       const entry = { minute, task };
-      rendering.set(view, entry);
+      rendering.set(frameKey, entry);
       try {
         const frame = await task;
-        if (rendering.get(view) === entry) {
-          frames.set(view, { minute, frame });
+        if (rendering.get(frameKey) === entry) {
+          frames.set(frameKey, { minute, frame });
           cachedFrame = frame;
         }
         return frame;
       } finally {
-        if (rendering.get(view) === entry) rendering.delete(view);
+        if (rendering.get(frameKey) === entry) rendering.delete(frameKey);
       }
     }
     return task;
@@ -246,14 +256,16 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
         const view = url.searchParams.get('view') || '';
         if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        const weekOffset = parseWeekParam(url);
+        if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
         let frame;
         if (native) {
           const now = new Date();
           const vm = buildViewModel(loadScheduleStore(state.config.dataDir), state.config, now);
-          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz));
+          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset }));
           frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
         } else {
-          frame = await getFreshFrame({ view });
+          frame = await getFreshFrame({ view, weekOffset });
         }
         const headers = {
           'ETag': frame.etag,
@@ -285,7 +297,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         const atIso = url.searchParams.get('at') || '';
         const view = url.searchParams.get('view') || '';
         if (view && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
-        const frame = await getFreshFrame({ modeOverride, atIso, view });
+        const weekOffset = parseWeekParam(url);
+        if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
+        const frame = await getFreshFrame({ modeOverride, atIso, view, weekOffset });
         res.writeHead(200, {
           'Content-Type': 'image/png',
           'Content-Length': String(frame.png.length),

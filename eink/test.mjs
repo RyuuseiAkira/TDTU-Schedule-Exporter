@@ -990,3 +990,61 @@ test('studio: multi-session class fills each spanned weekly slot and shows sessi
   assert.equal(agenda.groups[0].rows[0].session, 'SES 1-2');
   assert.match(renderStudio(morning, 'agenda', DEFAULT_CONFIG.tz), /<span>SES 1-2 · NOW<\/span>/);
 });
+
+test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, and rejects invalid offsets', async t => {
+  const tmp = makeTmpDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const prevDev = process.env.DEVICE_TOKEN;
+  process.env.DEVICE_TOKEN = 'week-test-token';
+  const RealDate = Date;
+  const fixedNow = Date.parse('2026-12-12T08:00:00+07:00');
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+    static now() { return fixedNow; }
+  };
+  const srv = createEinkServer({
+    configPath: path.join(tmp, 'config.json'),
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir: tmp, tz: 'Asia/Ho_Chi_Minh' }
+  });
+  try {
+    const { port } = await srv.start({ runInitialSync: false });
+    saveIngestedSchedule(tmp, {
+      classes: [
+        { name: 'This Week', engName: 'This Week Class', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 1, periodEnd: 3, room: 'A101' },
+        { name: 'Next Week', engName: 'Next Week Class', exactDate: '2026-12-14', dayOfWeek: 1, periodStart: 1, periodEnd: 3, room: 'E0512' }
+      ]
+    });
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'X-Device-Token': 'week-test-token' };
+
+    const week0 = await fetch(`${base}/api/schedule.json?view=weekly&week=0`, { headers });
+    const week1 = await fetch(`${base}/api/schedule.json?view=weekly&week=1`, { headers });
+    assert.equal(week0.status, 200);
+    assert.equal(week1.status, 200);
+    assert.notEqual(week1.headers.get('etag'), week0.headers.get('etag'));
+
+    const week0Json = await week0.json();
+    const week1Json = await week1.json();
+    assert.equal(week0Json.selectedDay, 5);
+    assert.equal(week1Json.selectedDay, -1);
+    assert.equal(week1Json.count, 'Next Week');
+    assert.equal(week1Json.title, 'Dec 14-20');
+    assert.equal(week1Json.columns[0][0].room, 'E0512');
+    assert.equal(week1Json.columns[0][0].active, false);
+
+    for (const bad of ['-1', 'abc', '12']) {
+      assert.equal((await fetch(`${base}/api/schedule.json?view=weekly&week=${bad}`, { headers })).status, 400);
+    }
+
+    const bin0 = await fetch(`${base}/api/schedule.bin?view=weekly&week=0`, { headers });
+    const bin1 = await fetch(`${base}/api/schedule.bin?view=weekly&week=1`, { headers });
+    assert.equal(bin0.status, 200);
+    assert.equal(bin1.status, 200);
+    assert.equal((await bin1.arrayBuffer()).byteLength, 15000);
+    assert.notEqual(bin1.headers.get('etag'), bin0.headers.get('etag'));
+  } finally {
+    globalThis.Date = RealDate;
+    await srv.stop();
+    if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+  }
+});

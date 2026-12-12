@@ -73,25 +73,29 @@ function agendaRow(event) {
   </div>`;
 }
 
-export function buildStudioView(vm, view, tz) {
+export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
   const active = today.find(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
   const next = list.find(event => event.exactDate > vm.todayIso ||
     event.exactDate === vm.todayIso && event.startMin > vm.now.minutesOfDay);
-  const monday = mondayOfIso(vm.todayIso);
+  const weekly = view === 'weekly';
+  const shiftDays = weekly && weekOffset > 0 ? weekOffset * 7 : 0;
+  const monday = offsetCalendarDate(mondayOfIso(vm.todayIso), shiftDays);
   const days = dayNames.map((name, index) => ({ name, iso: offsetCalendarDate(monday, index) }));
-  const todayName = days.find(day => day.iso === vm.todayIso).name;
+  const todayName = dayNames[(date(vm.todayIso).getUTCDay() + 6) % 7];
   const tomorrowName = dayNames[(dayNames.indexOf(todayName) + 1) % 7];
   const sunday = days[6].iso;
   const weekTitle = monday.slice(0, 7) === sunday.slice(0, 7)
     ? dayLabel(monday) + '–' + dateNum(sunday) : dayLabel(monday) + '–' + dayLabel(sunday);
   const syncDate = new Date(vm.sync.lastSuccessAt);
   const sync = Number.isFinite(syncDate.getTime()) ? 'Sync ' + nowParts(syncDate, tz).hhmm : 'Awaiting sync';
-  const weekly = view === 'weekly';
+  const count = shiftDays > 0
+    ? (weekOffset === 1 ? 'Next Week' : `+${weekOffset} Weeks`)
+    : today.length + (today.length === 1 ? ' Class' : ' Classes');
   const model = {
     title: weekly ? weekTitle : todayName + ', ' + dayLabel(vm.todayIso),
-    count: today.length + (today.length === 1 ? ' Class' : ' Classes'),
+    count,
     days: days.map(({ name, iso }) => `${name[0]} ${dateNum(iso)}`),
     selectedDay: days.findIndex(day => day.iso === vm.todayIso),
     sync,
@@ -104,7 +108,7 @@ export function buildStudioView(vm, view, tz) {
 
   const displayEvent = (event, title, isActive = event === active) => ({ title, room: event.roomShort, active: isActive });
   if (weekly) {
-    const activeSlot = active
+    const activeSlot = shiftDays === 0 && active
       ? Math.min(Math.max(periods.filter(p => PERIOD_TIMES[p].s <= vm.now.hhmm).length || 1, active.session), active.endSession)
       : 0;
     model.columns = days.map(({ iso }) => {
@@ -114,7 +118,8 @@ export function buildStudioView(vm, view, tz) {
         const matches = day.filter(event => event.session <= slot && slot <= event.endSession);
         if (!matches.length) return null;
         const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
-        return { ...displayEvent(event, event.shortTitle, event === active && slot === activeSlot), code: event.showCourseCode, overflow: matches.length - 1 };
+        const isActive = shiftDays === 0 && event === active && slot === activeSlot;
+        return { ...displayEvent(event, event.shortTitle, isActive), code: event.showCourseCode, overflow: matches.length - 1 };
       });
     });
   } else {
@@ -139,16 +144,16 @@ export function buildStudioView(vm, view, tz) {
   return model;
 }
 
-export function buildStudioPayload(vm, view, tz) {
-  const model = buildStudioView(vm, view, tz);
+export function buildStudioPayload(vm, view, tz, opts = {}) {
+  const model = buildStudioView(vm, view, tz, opts);
   // The panel fonts cover printable ASCII. Keep English names and readable fallbacks.
   return JSON.stringify({ version: 1, view, ...model }, (key, value) => typeof value === 'string'
     ? withoutAccents(value).replace(/[–—]/g, '-').replaceAll('·', '.').replace(/[^ -~]/gu, '?').slice(0, key === 'room' ? 40 : 200)
     : value);
 }
 
-export function renderStudio(vm, view, tz) {
-  const { title, count, days, selectedDay, sync, next, columns, groups } = buildStudioView(vm, view, tz);
+export function renderStudio(vm, view, tz, opts = {}) {
+  const { title, count, days, selectedDay, sync, next, columns, groups } = buildStudioView(vm, view, tz, opts);
   const strip = days.map((label, i) =>
     `<span${i === selectedDay ? ' class="selected" aria-current="date"' : ''}>${label}</span>`
   ).join('');

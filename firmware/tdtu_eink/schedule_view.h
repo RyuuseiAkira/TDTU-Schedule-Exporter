@@ -52,7 +52,7 @@ inline bool validEvent(Json event) {
 inline bool validate(Json root, bool weekly) {
   const char* view = label(root, "view");
   if (!validInt(field(root, "version"), 1, 1) || !view || strcmp(view, weekly ? "weekly" : "agenda") ||
-      !validInt(field(root, "selectedDay"), 0, 6) || !validText(label(root, "title"), 32) ||
+      !validInt(field(root, "selectedDay"), -1, 6) || !validText(label(root, "title"), 32) ||
       !validText(label(root, "count"), 24) || !validText(label(root, "sync"), 24)) return false;
 
   Json days = field(root, "days");

@@ -45,6 +45,7 @@ static Preferences prefs;
 static bool displayStateKnown = false;
 static bool hasFullRefreshed = false;
 static RTC_DATA_ATTR uint8_t panelView = 255;
+static RTC_DATA_ATTR uint8_t panelWeek = 255;
 static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
 
 static uint32_t clampSleepSec(long raw) {
@@ -422,7 +423,8 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   const bool native = settings.view != 2;
   const char* route = native ? "/api/schedule.json" : "/api/schedule.bin";
   const char* etagKey = native ? "jsonEtag" : "etag";
-  String lastEtag = displayStateKnown && panelView == settings.view ? prefs.getString(etagKey, "") : String();
+  String lastEtag = displayStateKnown && panelView == settings.view && panelWeek == cfgWeekOffset
+    ? prefs.getString(etagKey, "") : String();
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
   HttpTransport transport;
@@ -430,6 +432,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   if (native) {
     url += "?view=";
     url += views[settings.view];
+    if (settings.view == 1 && cfgWeekOffset > 0) {
+      url += "&week=";
+      url += cfgWeekOffset;
+    }
   }
 
   if (!transport.begin(url)) {
@@ -493,6 +499,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
             displayStateKnown = true;
             panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
               ? settings.view : 255;
+            panelWeek = panelView == settings.view ? cfgWeekOffset : 255;
           }
         } else {
           Serial.println("[http] short read or oversized schedule stream");
@@ -545,6 +552,7 @@ static void drawSettingsMenu(bool partial) {
 
 static void closeSettingsMenu(bool runClean) {
   const bool viewChanged = menuState.draft.view != settings.view;
+  const bool weekChanged = menuState.weekOffset != cfgWeekOffset;
   const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
   if (menuState.dirty) {
     if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
@@ -555,6 +563,14 @@ static void closeSettingsMenu(bool runClean) {
     } else {
       refreshStatus = "Could not save menu settings.";
       Serial.println("[menu] could not save settings");
+    }
+    if (weekChanged) {
+      if (saveWeekOffset(menuState.weekOffset)) {
+        cfgWeekOffset = menuState.weekOffset;
+        displayStateKnown = false;
+      } else {
+        Serial.println("[menu] could not save week offset");
+      }
     }
   }
   menuState.active = false;
@@ -610,13 +626,17 @@ void loop() {
       if (held >= 50) {
         if (!menuState.active) {
           if (held >= holdMs) {
-            SettingsMenu::open(menuState, settings, millis());
+            SettingsMenu::open(menuState, settings, cfgWeekOffset, millis());
             drawSettingsMenu(false);
           } else {
             DisplaySettings updated = settings;
             updated.view = settings.view == 0 ? 1 : 0;
             if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated)) {
               settings = updated;
+              if (updated.view == 0 && cfgWeekOffset != 0) {
+                cfgWeekOffset = 0;
+                saveWeekOffset(0);
+              }
               displayStateKnown = false;
             } else {
               refreshStatus = "Could not save the display view.";
@@ -651,6 +671,9 @@ void loop() {
             case SettingsMenu::Action::StartAp:
               if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
                 settings = menuState.draft;
+              }
+              if (menuState.dirty && menuState.weekOffset != cfgWeekOffset && saveWeekOffset(menuState.weekOffset)) {
+                cfgWeekOffset = menuState.weekOffset;
               }
               menuState.active = false;
               startSetupPortal();

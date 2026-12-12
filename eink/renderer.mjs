@@ -5,9 +5,9 @@ import { buildViewModel } from './schedule-logic.mjs';
 import { renderHtml } from './template.mjs';
 import { renderStudio } from './studio.mjs';
 
-export async function renderFrame({ store, config, secrets = {}, now = new Date(), view = '' }) {
+export async function renderFrame({ store, config, secrets = {}, now = new Date(), view = '', weekOffset = 0 }) {
   const vm = buildViewModel(store, config, now);
-  const html = view ? renderStudio(vm, view, config.tz) : renderHtml(vm, config.display);
+  const html = view ? renderStudio(vm, view, config.tz, { weekOffset }) : renderHtml(vm, config.display);
   const { width, height, threshold, invertBits } = config.display;
 
   const rawPng = await withBrowser({

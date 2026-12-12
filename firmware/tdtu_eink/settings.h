@@ -29,6 +29,7 @@ struct DisplaySettings {
 static_assert(sizeof(DisplaySettings) == 8, "DisplaySettings size must stay 8 bytes for NVS compatibility");
 
 static DisplaySettings settings;
+static uint8_t cfgWeekOffset = 0;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
 
 struct StoredConfig {
@@ -50,6 +51,11 @@ static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const 
   serverUrl.toCharArray(config.serverUrl, sizeof(config.serverUrl));
   deviceToken.toCharArray(config.deviceToken, sizeof(config.deviceToken));
   return prefs.putBytes("runtime-v1", &config, sizeof(config)) == sizeof(config);
+}
+
+static bool saveWeekOffset(uint8_t offset) {
+  const uint8_t clamped = offset > 2 ? 0 : offset;
+  return prefs.putUChar("weekOff", clamped) == 1;
 }
 
 static String randomToken() {
@@ -80,6 +86,8 @@ static void touchApDeadline() {
 }
 
 static void loadRuntimeConfig() {
+  cfgWeekOffset = prefs.getUChar("weekOff", 0);
+  if (cfgWeekOffset > 2) cfgWeekOffset = 0;
   StoredConfig config{};
   if (prefs.getBytesLength("runtime-v1") == sizeof(config) &&
       prefs.getBytes("runtime-v1", &config, sizeof(config)) == sizeof(config) &&
@@ -256,6 +264,13 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   page += F(R"HTML(>Weekly calendar</option><option value="server")HTML");
   if (settings.view == 2) page += F(" selected");
   page += F(R"HTML(>Server default</option></select></label>
+<label>Calendar week <select name="week"><option value="0")HTML");
+  if (cfgWeekOffset == 0) page += F(" selected");
+  page += F(R"HTML(>This week</option><option value="1")HTML");
+  if (cfgWeekOffset == 1) page += F(" selected");
+  page += F(R"HTML(>Next week</option><option value="2")HTML");
+  if (cfgWeekOffset == 2) page += F(" selected");
+  page += F(R"HTML(>+2 weeks</option></select></label>
 <label>Theme <select name="invert"><option value="0")HTML");
   if (!settings.invert) page += F(" selected");
   page += F(R"HTML(>Light (Black on White)</option><option value="1")HTML");
@@ -351,17 +366,23 @@ static void handleSettingsPost() {
   const String wifiPass = newPass.length() || newSsid != cfgWifiSsid ? newPass : cfgWifiPass;
   const String token = clearToken ? String() : (newToken.length() ? newToken : cfgDeviceToken);
   const bool wifiChanged = newSsid != cfgWifiSsid || wifiPass != cfgWifiPass;
-  const uint8_t newView = view == views[0] ? 0 : view == views[1] ? 1 : 2;
+  const uint8_t rawView = view == views[0] ? 0 : view == views[1] ? 1 : 2;
+  const String weekArg = settingsServer.arg("week");
   const String invertArg = settingsServer.arg("invert");
   const String rotArg = settingsServer.arg("rotation");
-  if ((invertArg != "0" && invertArg != "1") || (rotArg != "0" && rotArg != "1")) {
-    settingsServer.send(400, "text/plain", "Choose a valid theme and orientation.");
+  if ((weekArg != "0" && weekArg != "1" && weekArg != "2") ||
+      (invertArg != "0" && invertArg != "1") || (rotArg != "0" && rotArg != "1")) {
+    settingsServer.send(400, "text/plain", "Choose a valid week, theme, and orientation.");
     return;
   }
+  uint8_t newWeek = weekArg == "1" ? 1 : weekArg == "2" ? 2 : 0;
+  uint8_t newView = rawView;
+  if (newWeek != cfgWeekOffset && newWeek > 0) newView = 1;
+  else if (newView != 1) newWeek = 0;
   const uint8_t newInvert = invertArg == "1" ? 1 : 0;
   const uint8_t newRotation = rotArg == "1" ? 1 : 0;
   const bool themeOrRotChanged = (newInvert != settings.invert) || (newRotation != settings.rotation);
-  const bool invalidateEtag = (newUrl != cfgServerUrl) || (newView != settings.view) || themeOrRotChanged;
+  const bool invalidateEtag = (newUrl != cfgServerUrl) || (newView != settings.view) || (newWeek != cfgWeekOffset) || themeOrRotChanged;
 
   DisplaySettings updated;
   updated.intervalSec = static_cast<uint32_t>(seconds);
@@ -369,7 +390,7 @@ static void handleSettingsPost() {
   updated.deepSleep = settingsServer.hasArg("sleep");
   updated.invert = newInvert;
   updated.rotation = newRotation;
-  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated)) {
+  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated) || !saveWeekOffset(newWeek)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
   }
@@ -378,6 +399,7 @@ static void handleSettingsPost() {
   cfgServerUrl = newUrl;
   cfgDeviceToken = token;
   settings = updated;
+  cfgWeekOffset = newWeek;
   if (invalidateEtag) displayStateKnown = false;
   if (themeOrRotChanged) hasFullRefreshed = false;
 

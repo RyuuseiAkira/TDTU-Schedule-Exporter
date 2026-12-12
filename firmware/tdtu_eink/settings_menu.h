@@ -11,6 +11,7 @@ constexpr uint16_t Paper = 1;
 
 enum class Item : uint8_t {
   View = 0,
+  Week,
   Refresh,
   Theme,
   Rotate,
@@ -38,6 +39,7 @@ struct State {
   bool dirty = false;
   uint32_t lastActivityMs = 0;
   DisplaySettings draft{};
+  uint8_t weekOffset = 0;
 };
 
 inline void setFont(U8G2_FOR_ADAFRUIT_GFX& u8g2, const uint8_t* font) {
@@ -45,12 +47,13 @@ inline void setFont(U8G2_FOR_ADAFRUIT_GFX& u8g2, const uint8_t* font) {
   u8g2.setFontMode(1); // u8g2_SetFont resets is_transparent = 0
 }
 
-inline void open(State& state, const DisplaySettings& current, uint32_t nowMs) {
+inline void open(State& state, const DisplaySettings& current, uint8_t currentWeekOffset, uint32_t nowMs) {
   state.active = true;
   state.selected = 0;
   state.dirty = false;
   state.lastActivityMs = nowMs;
   state.draft = current;
+  state.weekOffset = currentWeekOffset > 2 ? 0 : currentWeekOffset;
 }
 
 inline Action onTap(State& state, uint32_t nowMs) {
@@ -64,6 +67,12 @@ inline Action onHold(State& state, uint32_t nowMs) {
   switch (static_cast<Item>(state.selected)) {
     case Item::View:
       state.draft.view = (state.draft.view + 1) % 3;
+      if (state.draft.view != 1) state.weekOffset = 0;
+      state.dirty = true;
+      return Action::RedrawPartial;
+    case Item::Week:
+      state.weekOffset = (state.weekOffset + 1) % 3;
+      if (state.weekOffset > 0) state.draft.view = 1;
       state.dirty = true;
       return Action::RedrawPartial;
     case Item::Refresh: {
@@ -122,6 +131,9 @@ inline void formatValue(const State& state, uint8_t index, char* out, size_t out
     case Item::View:
       snprintf(out, outSize, "%s", state.draft.view == 0 ? "Agenda" : state.draft.view == 1 ? "Weekly" : "Server");
       break;
+    case Item::Week:
+      snprintf(out, outSize, "%s", state.weekOffset == 0 ? "This week" : state.weekOffset == 1 ? "Next week" : "+2 weeks");
+      break;
     case Item::Refresh:
       formatRefresh(state.draft.intervalSec, out, outSize);
       break;
@@ -146,6 +158,7 @@ inline void formatValue(const State& state, uint8_t index, char* out, size_t out
 inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight) {
   static constexpr const char* labels[] = {
     "Display view",
+    "Calendar week",
     "Refresh interval",
     "Theme",
     "Orientation",
@@ -174,21 +187,21 @@ inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight
   canvas.fillRect(8, 30, 384, 2, Ink);
 
   for (uint8_t i = 0; i < static_cast<uint8_t>(Item::Count); ++i) {
-    const int rowY = 36 + i * 25;
+    const int rowY = 35 + i * 23;
     const bool sel = i == state.selected;
     const uint16_t color = sel ? Paper : Ink;
-    if (sel) canvas.fillRoundRect(8, rowY, 384, 23, 2, Ink);
-    else canvas.fillRect(8, rowY + 3, 2, 17, Ink);
+    if (sel) canvas.fillRoundRect(8, rowY, 384, 21, 2, Ink);
+    else canvas.fillRect(8, rowY + 3, 2, 15, Ink);
 
     u8g2.setForegroundColor(color);
     setFont(u8g2, u8g2_font_helvR10_tr);
-    u8g2.drawUTF8(16, rowY + 16, labels[i]);
+    u8g2.drawUTF8(16, rowY + 15, labels[i]);
 
     char val[16];
     formatValue(state, i, val, sizeof(val));
     setFont(u8g2, u8g2_font_helvB10_tr);
     const int vw = u8g2.getUTF8Width(val);
-    u8g2.drawUTF8(384 - vw, rowY + 16, val);
+    u8g2.drawUTF8(384 - vw, rowY + 15, val);
   }
 
   canvas.fillRect(8, 268, 384, 2, Ink);
