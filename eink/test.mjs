@@ -170,20 +170,29 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
   await withBrowser({}, async browser => {
     const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
     for (const [view, classes] of [
-      ['agenda', today], ['agenda', [...today, tomorrow]], ['weekly', [...today, overlap, tomorrow]]
+      ['agenda', today],
+      ['agenda', [...today, tomorrow]],
+      ['agenda', [...today.slice(0, 2), tomorrow, { ...tomorrow, periodStart: 4, periodEnd: 6 }]],
+      ['weekly', [...today, overlap, tomorrow]]
     ]) {
       const vm = buildViewModel({ classes }, DEFAULT_CONFIG, at);
       await page.setContent(renderStudio(vm, view, tz));
       await page.evaluate(() => document.fonts.ready);
       const layout = await page.locator('main').evaluate(el => {
         const footerTop = el.querySelector('footer').getBoundingClientRect().top;
+        const title = el.querySelector('.event .event-name');
         return {
           fits: [...el.querySelectorAll('.event, .empty')].every(row => row.getBoundingClientRect().bottom <= footerTop),
           roomsFit: [...el.querySelectorAll('.event-room')].every(room => room.scrollWidth <= room.clientWidth),
+          timesFit: [...el.querySelectorAll('.event-time')].every(time => time.scrollWidth <= time.clientWidth),
+          titleSize: getComputedStyle(title).fontSize,
+          rows: el.querySelectorAll('.agenda .event').length,
           roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize
         };
       });
-      assert.deepEqual(layout, { fits: true, roomsFit: true, roomSize: view === 'weekly' ? '11px' : '12px' });
+      assert.deepEqual(layout, view === 'weekly'
+        ? { fits: true, roomsFit: true, timesFit: true, titleSize: '12px', rows: 0, roomSize: '11px' }
+        : { fits: true, roomsFit: true, timesFit: true, titleSize: '15px', rows: 4, roomSize: '14px' });
     }
   });
 });

@@ -2,11 +2,13 @@
 html, body { margin: 0; background: white; color: black }
 body { font: 650 13px/1.2 "Atkinson Hyperlegible Next", "Inter", sans-serif; -webkit-font-smoothing: antialiased }
 main { width: 400px; height: 300px; display: flex; flex-direction: column; padding: 10px 14px; gap: 6px; overflow: hidden; font-variant-numeric: tabular-nums }
+main.daily { gap: 5px }
 main.weekly { gap: 8px }
 header, footer, .group-label { display: flex; align-items: baseline; justify-content: space-between }
 header { border-bottom: 2px solid; padding-bottom: 6px; text-transform: uppercase }
 h1, h2, p { margin: 0 }
 h1 { font-family: "Space Grotesk", "Inter", sans-serif; font-size: 17px; line-height: 1.1; letter-spacing: -.02em }
+.daily h1 { font-size: 19px }
 header span { font-size: 12px; letter-spacing: .02em; line-height: 1 }
 .badge { display: inline-block; background: black; color: white; border-radius: 2px; font-family: Inter, sans-serif; font-weight: 800; text-transform: uppercase; padding: 2px 4px; font-size: 11px; letter-spacing: .03em; line-height: 1.1 }
 header .badge { padding: 3px 5px; margin-left: 8px }
@@ -14,23 +16,34 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .weekly .days, .grid { grid-template-columns: 20px repeat(7, minmax(0, 1fr)); gap: 3px }
 .days { height: 22px; flex: none }
 .days span, .slot-label { display: grid; place-items: center; font-size: 12px; line-height: 1.1; border-radius: 2px }
+.daily .days span { font-size: 13px }
 .days .axis { font-size: 11px }
 .selected, .event.active { color: white; background: black; border-radius: 2px; font-weight: 700 }
 .agenda, .week-grid, .grid { flex: 1; min-height: 0 }
 .agenda, .week-grid { display: flex; flex-direction: column; justify-content: space-between; gap: 6px }
+.agenda { gap: 5px }
 .week-grid { gap: 4px }
-.agenda-group { display: grid; gap: 4px }
+.agenda-group { display: grid; gap: 3px }
 .agenda-group:has(.event:nth-child(5)) + .agenda-group { display: flex; align-items: baseline; gap: 8px }
 .agenda-group:has(.event:nth-child(5)) + .agenda-group .empty { padding: 0 6px }
-.group-label { font-size: 11px; letter-spacing: .03em; line-height: 1.1; text-transform: uppercase }
+.group-label { font-size: 12px; letter-spacing: .03em; line-height: 1.1; text-transform: uppercase }
 .group-label h2 { font-size: inherit; font-weight: 800 }
 .event { border-left: 2.5px solid black; min-width: 0 }
-.agenda .event { display: grid; grid-template-columns: 83px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 3px 6px }
-.agenda .event.active { padding: 5px 8px; border: 0 }
+.agenda .event { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 2px 6px }
+.agenda .event.active { padding: 3px 8px; border: 0 }
 .event-name, .event-room, .next-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.event-time { font-size: 12px; line-height: 1.1; white-space: nowrap }
-.event-time span { display: block; font-size: 11px; margin-top: 2px }
-.agenda .event-room { font-size: 12px; line-height: 1.1; border: 1.5px solid; border-radius: 2px; color: black; background: white; padding: 3px 5px; max-width: 78px }
+.agenda .event-name {
+  font-size: 15px;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.event-time { font-size: 13px; line-height: 1.1; white-space: nowrap }
+.event-time span { display: block; font-size: 11px; margin-top: 1px }
+.agenda .event-room { font-size: 14px; line-height: 1.1; border: 1.5px solid; border-radius: 2px; color: black; background: white; padding: 3px 4px; max-width: 78px }
 .agenda .active .event-room { border-color: white }
 .empty { border-left: 2.5px solid; padding: 6px; font-size: 12px }
 .day-column { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0 }
