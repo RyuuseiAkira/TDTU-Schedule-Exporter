@@ -71,6 +71,7 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 #include "settings.h"
+#include "settings_menu.h"
 
 struct ScopedGreenLed {
   bool on;
@@ -347,18 +348,47 @@ static void tryOtaUpdate(const String& expectedVersion) {
   ESP.restart();
 }
 
-static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = false) {
+static void rotate180InPlace(uint8_t* buf, size_t len) {
+  static constexpr uint8_t nibbleRev[16] = {
+    0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
+    0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
+  };
+  auto revByte = [&](uint8_t b) -> uint8_t {
+    return static_cast<uint8_t>((nibbleRev[b & 0x0F] << 4) | nibbleRev[b >> 4]);
+  };
+  for (size_t i = 0, j = len - 1; i <= j; ++i, --j) {
+    uint8_t a = revByte(buf[i]);
+    buf[i] = revByte(buf[j]);
+    buf[j] = a;
+  }
+}
+
+static void drawFrameAndHibernate(uint8_t* bitmap, bool partial = false, bool invert = false, bool flip180 = false) {
   const bool usePartial = partial && hasFullRefreshed;
+  if (flip180) rotate180InPlace(bitmap, EPD_BUF_SIZE);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, !usePartial, 2, false);
   display.setRotation(0);
   display.setFullWindow();
   // Both frame sources use 1=WHITE, 0=BLACK and are stored in RAM.
-  display.writeImage(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
+  display.writeImage(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, invert, false, false);
   display.refresh(usePartial);
   // Sync SSD1683 previous-frame RAM so subsequent partial updates stay ghost-free.
-  display.epd2.writeImageAgain(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
+  display.epd2.writeImageAgain(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, invert, false, false);
   if (!usePartial) hasFullRefreshed = true;
+  display.hibernate();
+  SPI.end();
+}
+
+static void cleanScreen() {
+  SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
+  display.init(115200, true, 2, false);
+  display.setRotation(0);
+  display.epd2.writeScreenBuffer(0x00);
+  display.refresh(false);
+  display.epd2.writeScreenBuffer(0xFF);
+  display.refresh(false);
+  hasFullRefreshed = false;
   display.hibernate();
   SPI.end();
 }
@@ -451,10 +481,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
             frameBuffer[payloadLen] = '\0';
             GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
             frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), payloadLen, settings.view == 1);
-            if (frameOk) drawFrameAndHibernate(canvas.getBuffer(), partial);
+            if (frameOk) drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
             else Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
           } else {
-            drawFrameAndHibernate(frameBuffer, partial);
+            drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
             frameOk = true;
           }
           if (frameOk) {
@@ -495,6 +525,48 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   return failedFetch();
 }
 
+static SettingsMenu::State menuState;
+
+static void drawSettingsMenu(bool partial) {
+  GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
+  if (!canvas.getBuffer()) {
+    Serial.println("[menu] could not allocate render buffer");
+    return;
+  }
+  char statusRight[32];
+  if (WiFi.status() == WL_CONNECTED) {
+    snprintf(statusRight, sizeof(statusRight), "%s", WiFi.localIP().toString().c_str());
+  } else {
+    snprintf(statusRight, sizeof(statusRight), "Offline");
+  }
+  SettingsMenu::draw(canvas, menuState, statusRight);
+  drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
+}
+
+static void closeSettingsMenu(bool runClean) {
+  const bool viewChanged = menuState.draft.view != settings.view;
+  const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
+  if (menuState.dirty) {
+    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
+      settings = menuState.draft;
+      if (viewChanged || themeOrRotChanged) displayStateKnown = false;
+      if (themeOrRotChanged) hasFullRefreshed = false;
+      Serial.println("[menu] settings saved");
+    } else {
+      refreshStatus = "Could not save menu settings.";
+      Serial.println("[menu] could not save settings");
+    }
+  }
+  menuState.active = false;
+  if (runClean) cleanScreen();
+  if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
+    startSetupPortal();
+    return;
+  }
+  const uint32_t delaySec = refreshFrame(true, false);
+  nextRefreshAt = millis() + delaySec * 1000;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(80);
@@ -519,38 +591,77 @@ void setup() {
 void loop() {
   static uint32_t bootLowSince = 0;
   if (!setupApMode) {
+    const uint32_t holdMs = menuState.active ? 700UL : 800UL;
     if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
       if (bootLowSince == 0) bootLowSince = millis();
       const uint32_t held = millis() - bootLowSince;
       if (held >= 5000) {
         bootLowSince = 0;
+        menuState.active = false;
+        setRgbLed(0, 0, 0);
         startSetupPortal();
         return;
       }
-      if (held >= 1000) setRgbLed(0, 0, 20);
+      if (held >= holdMs) setRgbLed(0, 0, 20);
     } else if (bootLowSince != 0) {
       const uint32_t held = millis() - bootLowSince;
       bootLowSince = 0;
       setRgbLed(0, 0, 0);
       if (held >= 50) {
-        const bool switchView = held >= 1000;
-        if (switchView) {
-          DisplaySettings updated = settings;
-          updated.view = settings.view == 0 ? 1 : 0;
-          if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated)) {
-            settings = updated;
+        if (!menuState.active) {
+          if (held >= holdMs) {
+            SettingsMenu::open(menuState, settings, millis());
+            drawSettingsMenu(false);
           } else {
-            refreshStatus = "Could not save the display view.";
-            Serial.println("[nvs] could not save display view");
-            return;
+            DisplaySettings updated = settings;
+            updated.view = settings.view == 0 ? 1 : 0;
+            if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated)) {
+              settings = updated;
+              displayStateKnown = false;
+            } else {
+              refreshStatus = "Could not save the display view.";
+              Serial.println("[nvs] could not save display view");
+              return;
+            }
+            if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
+              startSetupPortal();
+              return;
+            }
+            const uint32_t delaySec = refreshFrame(true, false);
+            nextRefreshAt = millis() + delaySec * 1000;
+          }
+        } else {
+          const SettingsMenu::Action act = held >= holdMs
+            ? SettingsMenu::onHold(menuState, millis())
+            : SettingsMenu::onTap(menuState, millis());
+          switch (act) {
+            case SettingsMenu::Action::RedrawPartial:
+              drawSettingsMenu(true);
+              break;
+            case SettingsMenu::Action::RedrawFull:
+              hasFullRefreshed = false;
+              drawSettingsMenu(false);
+              break;
+            case SettingsMenu::Action::RefreshNow:
+              closeSettingsMenu(false);
+              break;
+            case SettingsMenu::Action::CleanScreen:
+              closeSettingsMenu(true);
+              break;
+            case SettingsMenu::Action::StartAp:
+              if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
+                settings = menuState.draft;
+              }
+              menuState.active = false;
+              startSetupPortal();
+              return;
+            case SettingsMenu::Action::Exit:
+              closeSettingsMenu(false);
+              break;
+            default:
+              break;
           }
         }
-        if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
-          startSetupPortal();
-          return;
-        }
-        const uint32_t delaySec = refreshFrame(true, !switchView);
-        nextRefreshAt = millis() + delaySec * 1000;
       }
     }
   }
@@ -569,7 +680,10 @@ void loop() {
   }
 
   settingsServer.handleClient();
-  if (static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
+  if (menuState.active && bootLowSince == 0 && SettingsMenu::isTimedOut(menuState, millis())) {
+    closeSettingsMenu(false);
+  }
+  if (!menuState.active && bootLowSince == 0 && static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
     if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
       startSetupPortal();
       return;
@@ -584,7 +698,7 @@ void loop() {
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
   }
-  if (settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
+  if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
     const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
     if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
   }

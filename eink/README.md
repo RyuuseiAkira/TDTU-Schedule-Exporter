@@ -12,13 +12,14 @@ For PlatformIO, copy `../firmware/src/config.example.h` to `../firmware/src/conf
 
 On the same Wi-Fi network, open the ESP32 address printed as `[web] http://...` in the 115200 baud serial console after resetting the board. Sign in as `admin` with the generated password printed on the same line. Keep the settings page on your trusted LAN.
 
-If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password. To open setup manually, hold BOOT while the device is awake until the LED turns red, after about five seconds. Release BOOT at red. The LED stays red while the setup hotspot is active. The next normal boot redraws the timetable even if the server frame is unchanged.
+If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password.
 
+- **Single `BOOT` button controls:** tap once to toggle **Agenda ↔ Weekly calendar**; hold until the LED turns **blue** (~1s) to open the on-device **Settings Menu**; keep holding until **red** (~5s) for the Wi-Fi setup hotspot. Inside the Settings Menu, tap to move to the next item and hold (~1s, blue LED) to toggle or run it (**Display view**, **Refresh interval**, **Light/Dark theme**, **Flip 180° orientation**, **Deep sleep**, **Refresh schedule**, **Clean screen**, **Setup Wi-Fi AP**, or **Save & Exit**; exits and saves automatically after 30s idle).
 - **Agenda** and **Weekly calendar** draw the 400 × 300 schedule on the ESP32 from the server's schedule data. **Server default** downloads a bitmap for the server's auto, classes, exams, or note mode.
 - Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.
-- Set the refresh interval to **0** to follow the server's timing, or choose a fixed interval from 1 to 480 minutes. **Refresh now** checks for a new frame without saving form changes.
+- Set the refresh interval to **0** (or **Auto** in the menu) to follow the server's timing, or choose a fixed interval from 1 to 480 minutes (or cycle `Auto` / `15m` / `30m` / `1h` / `2h` on-device). **Refresh now** checks for a new frame without saving web form changes.
 - Three red blinks mean the schedule fetch failed. The panel keeps its last frame.
-- The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the settings page is unavailable while the device sleeps. Reset the board to get a 60-second settings window. Saved preferences survive a reset.
+- The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the web settings page is unavailable while the device sleeps. Reset the board for a 60-second web settings window, or hold `BOOT` (~1s, blue) while awake to use the on-device menu. Saved preferences survive a reset.
 
 Rebuild Docker with `docker compose up -d --build` before flashing the updated ESP32 firmware. The server still handles portal sign-in and sync. Older firmware can continue using `/api/schedule.bin`.
 

@@ -50,12 +50,15 @@ function events(vm) {
     const englishName = cleanStr(event.engName, 200);
     const code = englishName ? '' : cleanStr(event.code, 32);
     const name = englishName || code || withoutAccents(cleanStr(event.name, 200)) || 'Class';
+    const session = periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1;
+    const endSession = Math.max(session, event.endTime ? periods.filter(p => PERIOD_TIMES[p].s < event.endTime).length : session);
     return {
       ...event,
       title: event.exam ? 'Exam: ' + name : name,
       shortTitle: event.exam ? 'Exam' : code || shortenCourseName(name),
       showCourseCode: Boolean(!event.exam && code),
-      session: periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1
+      session,
+      endSession
     };
   }).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
 }
@@ -99,15 +102,19 @@ export function buildStudioView(vm, view, tz) {
     } : null
   };
 
-  const displayEvent = (event, title) => ({ title, room: event.roomShort, active: event === active });
+  const displayEvent = (event, title, isActive = event === active) => ({ title, room: event.roomShort, active: isActive });
   if (weekly) {
+    const activeSlot = active
+      ? Math.min(Math.max(periods.filter(p => PERIOD_TIMES[p].s <= vm.now.hhmm).length || 1, active.session), active.endSession)
+      : 0;
     model.columns = days.map(({ iso }) => {
       const day = list.filter(event => event.exactDate === iso);
       return periods.map((_, i) => {
-        const matches = day.filter(event => event.session === i + 1);
+        const slot = i + 1;
+        const matches = day.filter(event => event.session <= slot && slot <= event.endSession);
         if (!matches.length) return null;
         const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
-        return { ...displayEvent(event, event.shortTitle), code: event.showCourseCode, overflow: matches.length - 1 };
+        return { ...displayEvent(event, event.shortTitle, event === active && slot === activeSlot), code: event.showCourseCode, overflow: matches.length - 1 };
       });
     });
   } else {
@@ -118,7 +125,9 @@ export function buildStudioView(vm, view, tz) {
         ...displayEvent(event, event.title),
         start: event.startTime,
         end: event.endTime || '—',
-        session: event.exam ? 'EXAM' : 'SES ' + event.session
+        session: event.exam ? 'EXAM' : event.endSession > event.session
+          ? `SES ${event.session}-${event.endSession}`
+          : 'SES ' + event.session
       }))
     });
     const ordered = [...today.filter(event => event.endMin > vm.now.minutesOfDay), ...today.filter(event => event.endMin <= vm.now.minutesOfDay)];

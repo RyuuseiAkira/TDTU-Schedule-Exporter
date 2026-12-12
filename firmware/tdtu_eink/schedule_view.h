@@ -88,7 +88,7 @@ inline bool validate(Json root, bool weekly) {
       if (weekly) {
         if (!cJSON_IsBool(field(event, "code")) || !validInt(field(event, "overflow"), 0, 999999)) return false;
       } else if (!validText(label(event, "start"), 5) || !validText(label(event, "end"), 5) ||
-                 !validText(label(event, "session"), 6)) return false;
+                 !validText(label(event, "session"), 8)) return false;
     }
   }
   return activeCount <= 1;
@@ -278,7 +278,7 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
       const uint16_t color = active ? Paper : Ink;
       if (active) canvas.fillRoundRect(Left, y, Right - Left, RowHeight, 2, Ink);
       else canvas.fillRect(Left, y, 2, RowHeight, Ink);
-      char time[16], session[14];
+      char time[16], session[16];
       snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
       snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
       line(u8g2, BoldRegular, time, Left + 8, y + 15, 94, color);

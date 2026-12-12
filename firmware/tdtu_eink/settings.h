@@ -22,8 +22,11 @@ struct DisplaySettings {
   uint32_t intervalSec = 0;
   uint8_t view = 0;
   uint8_t deepSleep = 0;
-  uint8_t reserved[2] = {};
+  uint8_t invert = 0;   // 0 = Light (black on white), 1 = Dark (white on black)
+  uint8_t rotation = 0; // 0 = Normal (0 deg), 1 = Flip 180 deg
 };
+
+static_assert(sizeof(DisplaySettings) == 8, "DisplaySettings size must stay 8 bytes for NVS compatibility");
 
 static DisplaySettings settings;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
@@ -81,7 +84,8 @@ static void loadRuntimeConfig() {
   if (prefs.getBytesLength("runtime-v1") == sizeof(config) &&
       prefs.getBytes("runtime-v1", &config, sizeof(config)) == sizeof(config) &&
       config.ssid[32] == '\0' && config.wifiPass[64] == '\0' && config.serverUrl[200] == '\0' &&
-      config.deviceToken[128] == '\0' && config.display.view < 3) {
+      config.deviceToken[128] == '\0' && config.display.view < 3 &&
+      config.display.invert <= 1 && config.display.rotation <= 1) {
     cfgWifiSsid = config.ssid;
     cfgWifiPass = config.wifiPass;
     cfgServerUrl = config.serverUrl;
@@ -103,6 +107,8 @@ static void loadRuntimeConfig() {
   if (prefs.getBytesLength("display") == sizeof(settings)) {
     prefs.getBytes("display", &settings, sizeof(settings));
     if (settings.view > 2) settings.view = 0;
+    if (settings.invert > 1) settings.invert = 0;
+    if (settings.rotation > 1) settings.rotation = 0;
   }
 }
 
@@ -111,7 +117,7 @@ static void drawSetupPortalScreen() {
   hasFullRefreshed = false;
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
-  display.setRotation(0);
+  display.setRotation(settings.rotation ? 2 : 0);
   display.setFullWindow();
   display.firstPage();
   do {
@@ -250,13 +256,23 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   page += F(R"HTML(>Weekly calendar</option><option value="server")HTML");
   if (settings.view == 2) page += F(" selected");
   page += F(R"HTML(>Server default</option></select></label>
+<label>Theme <select name="invert"><option value="0")HTML");
+  if (!settings.invert) page += F(" selected");
+  page += F(R"HTML(>Light (Black on White)</option><option value="1")HTML");
+  if (settings.invert) page += F(" selected");
+  page += F(R"HTML(>Dark (White on Black)</option></select></label>
+<label>Orientation <select name="rotation"><option value="0")HTML");
+  if (!settings.rotation) page += F(" selected");
+  page += F(R"HTML(>Normal (0 deg)</option><option value="1")HTML");
+  if (settings.rotation) page += F(" selected");
+  page += F(R"HTML(>Flip 180 deg</option></select></label>
 <label>Refresh interval in minutes <input name="minutes" type="number" min="0" max="480" required value=")HTML");
   page += settings.intervalSec / 60;
   page += F(R"HTML("><br><small>0 = follow server X-Refresh-After.</small></label>
 <label><input type="checkbox" name="sleep" value="1")HTML");
   if (settings.deepSleep) page += F(" checked");
   page += F(R"HTML(> Deep sleep between refreshes</label>
-<p><small>BOOT: tap to refresh, release at blue to switch views, or keep holding until red to open setup.</small></p>
+<p><small>BOOT: tap to switch Agenda/Weekly, hold until blue (~1s) for Settings Menu, or keep holding until red (5s) for setup.</small></p>
 <button name="action" value="save">)HTML");
   page += setupApMode ? F("Save &amp; Connect") : F("Save &amp; Refresh");
   page += F("</button>");
@@ -336,12 +352,23 @@ static void handleSettingsPost() {
   const String token = clearToken ? String() : (newToken.length() ? newToken : cfgDeviceToken);
   const bool wifiChanged = newSsid != cfgWifiSsid || wifiPass != cfgWifiPass;
   const uint8_t newView = view == views[0] ? 0 : view == views[1] ? 1 : 2;
-  const bool invalidateEtag = (newUrl != cfgServerUrl) || (newView != settings.view);
+  const String invertArg = settingsServer.arg("invert");
+  const String rotArg = settingsServer.arg("rotation");
+  if ((invertArg != "0" && invertArg != "1") || (rotArg != "0" && rotArg != "1")) {
+    settingsServer.send(400, "text/plain", "Choose a valid theme and orientation.");
+    return;
+  }
+  const uint8_t newInvert = invertArg == "1" ? 1 : 0;
+  const uint8_t newRotation = rotArg == "1" ? 1 : 0;
+  const bool themeOrRotChanged = (newInvert != settings.invert) || (newRotation != settings.rotation);
+  const bool invalidateEtag = (newUrl != cfgServerUrl) || (newView != settings.view) || themeOrRotChanged;
 
   DisplaySettings updated;
   updated.intervalSec = static_cast<uint32_t>(seconds);
   updated.view = newView;
   updated.deepSleep = settingsServer.hasArg("sleep");
+  updated.invert = newInvert;
+  updated.rotation = newRotation;
   if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
@@ -352,6 +379,7 @@ static void handleSettingsPost() {
   cfgDeviceToken = token;
   settings = updated;
   if (invalidateEtag) displayStateKnown = false;
+  if (themeOrRotChanged) hasFullRefreshed = false;
 
   if (setupApMode || wifiChanged) {
     settingsServer.send(200, "text/html; charset=utf-8",

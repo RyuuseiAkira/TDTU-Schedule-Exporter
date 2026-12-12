@@ -17,7 +17,7 @@ import { buildViewModel, computeRefreshAfterSec } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
-import { renderStudio } from './studio.mjs';
+import { buildStudioPayload, renderStudio } from './studio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -963,4 +963,30 @@ test('cli: override and config set do not bake PORT/DATA_DIR env vars or transie
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('studio: multi-session class fills each spanned weekly slot and shows session range in agenda', () => {
+  const classes = [{
+    name: 'Tổ chức máy tính',
+    engName: 'Computer Organisation',
+    exactDate: '2026-12-13',
+    periodStart: 1,
+    periodEnd: 6,
+    room: 'E0512'
+  }];
+  const morning = buildViewModel({ classes }, DEFAULT_CONFIG, new Date('2026-12-13T07:30:00+07:00'));
+  const morningWeekly = JSON.parse(buildStudioPayload(morning, 'weekly', DEFAULT_CONFIG.tz));
+  assert.deepEqual(morningWeekly.columns[6], [
+    { title: 'CO', room: 'E0512', active: true, code: false, overflow: 0 },
+    { title: 'CO', room: 'E0512', active: false, code: false, overflow: 0 },
+    null, null, null
+  ]);
+
+  const lateMorning = buildViewModel({ classes }, DEFAULT_CONFIG, new Date('2026-12-13T10:00:00+07:00'));
+  const lateWeekly = JSON.parse(buildStudioPayload(lateMorning, 'weekly', DEFAULT_CONFIG.tz));
+  assert.deepEqual(lateWeekly.columns[6].slice(0, 2).map(slot => slot.active), [false, true]);
+
+  const agenda = JSON.parse(buildStudioPayload(morning, 'agenda', DEFAULT_CONFIG.tz));
+  assert.equal(agenda.groups[0].rows[0].session, 'SES 1-2');
+  assert.match(renderStudio(morning, 'agenda', DEFAULT_CONFIG.tz), /<span>SES 1-2 · NOW<\/span>/);
 });
