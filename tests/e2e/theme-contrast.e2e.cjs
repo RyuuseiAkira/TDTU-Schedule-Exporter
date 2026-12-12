@@ -24,7 +24,10 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
   let checks = 0;
 
   async function fetchPopupClasses(rows) {
-    await page.evaluate(data => { window.fixture = data; window.mode = 'normal'; }, rows);
+    await page.evaluate(classes => {
+      window.fixture = { from: '2026-11-09', last: '2026-11-15', classes };
+      window.mode = 'normal';
+    }, rows);
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
   }

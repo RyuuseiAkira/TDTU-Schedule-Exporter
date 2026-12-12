@@ -162,7 +162,7 @@ function installChromeExtensionMock() {
         }
         if (msg?.type === 'sync:purgePreview') {
           window.lastPurgePreview = msg;
-          return { total: 4, classes: 3, exams: 1 };
+          return { total: 4, classes: 3, exams: 1, perCalendar: [{ calendarId: 'primary', eventIds: ['a', 'b', 'c', 'd'] }] };
         }
         if (msg?.type === 'sync:purge') {
           window.lastPurgeExecute = msg;
@@ -176,6 +176,10 @@ function installChromeExtensionMock() {
         if (msg?.type === 'sync:cancel') {
           window.syncCancelCalls.push(msg);
           return { cancelled: true };
+        }
+        if (msg?.type === 'sync:start') {
+          window.lastSyncStart = msg;
+          return window.mockSyncStartResponse || { started: true };
         }
         return { started: true };
       }

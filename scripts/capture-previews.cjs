@@ -111,7 +111,7 @@ function resolveChromiumPath() {
           runtime: { openOptionsPage: () => {}, sendMessage: async () => ({ started: true }) },
           action: { setBadgeText: () => {} },
           identity: { getRedirectURL: () => 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/' },
-          scripting: { executeScript: async () => [{ result: fixtures }] }
+          scripting: { executeScript: async () => [{ result: { from: '2026-11-09', last: '2026-11-15', classes: fixtures } }] }
         };
       }, { language, fixtures, collectionSnapshot });
 

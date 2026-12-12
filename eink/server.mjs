@@ -423,9 +423,10 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
   }
 
   async function start({ runInitialSync = false } = {}) {
-    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_UNAUTHENTICATED_DEVICE !== '1' &&
+    const loopback = ['127.0.0.1', '::1', 'localhost'].includes(state.config.host);
+    if ((!loopback || process.env.NODE_ENV === 'production') && process.env.ALLOW_UNAUTHENTICATED_DEVICE !== '1' &&
         !state.secrets.deviceToken.trim()) {
-      throw new Error('DEVICE_TOKEN is required in production. Set ALLOW_UNAUTHENTICATED_DEVICE=1 only on a trusted LAN.');
+      throw new Error('DEVICE_TOKEN is required for network-facing or production servers. Set ALLOW_UNAUTHENTICATED_DEVICE=1 only on a trusted LAN.');
     }
     fs.mkdirSync(state.config.dataDir, { recursive: true });
     await new Promise((resolve, reject) => {

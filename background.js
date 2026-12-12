@@ -83,24 +83,13 @@ async function clearScheduleAlert() {
 }
 
 export async function syncFreshnessAlarm() {
-  await loadSettings();
-  const days = Number(SETTINGS.freshnessDays) || 0;
-  if (!ext.alarms) return { scheduled: false };
+  if (typeof ext.alarms?.create !== 'function') return { scheduled: false };
   try {
-    if (days > 0) {
-      const existing = await getAlarmCompat(FRESHNESS_ALARM_NAME);
-      if (existing && existing.periodInMinutes === FRESHNESS_PERIOD_MINUTES) {
-        return { scheduled: true, periodInMinutes: FRESHNESS_PERIOD_MINUTES };
-      }
-      if (typeof ext.alarms.create === 'function') {
-        await ext.alarms.create(FRESHNESS_ALARM_NAME, { periodInMinutes: FRESHNESS_PERIOD_MINUTES });
-      }
-      return { scheduled: true, periodInMinutes: FRESHNESS_PERIOD_MINUTES };
+    const existing = await getAlarmCompat(FRESHNESS_ALARM_NAME);
+    if (existing?.periodInMinutes !== FRESHNESS_PERIOD_MINUTES) {
+      await ext.alarms.create(FRESHNESS_ALARM_NAME, { periodInMinutes: FRESHNESS_PERIOD_MINUTES });
     }
-    if (typeof ext.alarms.clear === 'function') {
-      await ext.alarms.clear(FRESHNESS_ALARM_NAME);
-    }
-    return { scheduled: false };
+    return { scheduled: true, periodInMinutes: FRESHNESS_PERIOD_MINUTES };
   } catch {
     return { scheduled: false };
   }
@@ -303,7 +292,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     const jobId = nextId('purge');
     const controller = new AbortController();
     activeJob = { jobId, controller };
-    executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, signal: controller.signal })
+    executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, perCalendar: message.perCalendar, signal: controller.signal })
       .then(result => {
         if (activeJob?.jobId === jobId) activeJob = null;
         sendResponse(result);
@@ -356,12 +345,12 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'sync:start') {
     if (isSyncBusy()) {
-      sendResponse({ started: false, reason: 'busy' });
+      sendResponse({ started: false, reason: 'busy', ...(activeJob?.isSync ? { jobId: activeJob.jobId } : {}) });
       return false;
     }
     const jobId = String(message.jobId || nextId('job'));
     const controller = new AbortController();
-    activeJob = { jobId, controller };
+    activeJob = { jobId, controller, isSync: true };
 
     if (message.awaitResult) {
       runSyncJob(jobId, message, controller.signal)

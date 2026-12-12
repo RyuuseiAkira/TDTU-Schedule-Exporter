@@ -62,7 +62,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#scheduleFilterInput').click();
     await page.keyboard.type('g');
     assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
+    const firstWeekContent = page.locator('.review-week-body').first().locator('.review-cards-region > :first-child');
+    await firstWeekContent.evaluate(el => { el.dataset.beforeSearch = 'true'; });
     await page.locator('#scheduleFilterInput').fill('Database');
+    assert.equal(await secondWeek.locator('.class-card').count(), 1);
+    assert.equal(await firstWeekContent.getAttribute('data-before-search'), 'true');
+    await previous.click();
+    assert.equal(await firstWeekContent.getAttribute('data-before-search'), null);
+    await next.click();
     assert.equal(await secondWeek.locator('.class-card').count(), 1);
     await page.locator('#scheduleFilterInput').fill('');
     assert.equal(await secondWeek.locator('.class-card').count(), 3);

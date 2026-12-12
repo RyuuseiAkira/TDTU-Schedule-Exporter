@@ -42,7 +42,6 @@ static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
 
 static uint8_t frameBuffer[EPD_BUF_SIZE];
 static Preferences prefs;
-static bool displayStateKnown = false;
 static bool hasFullRefreshed = false;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static RTC_DATA_ATTR uint8_t panelWeek = 255;
@@ -65,6 +64,16 @@ static bool startsWithIgnoreCase(const String& str, const char* prefix) {
     if (a != b) return false;
   }
   return true;
+}
+
+static bool hasVerifiedServerTls(const String& url) {
+  const char* rootCa = SERVER_ROOT_CA;
+  return startsWithIgnoreCase(url, "https://") && rootCa != nullptr && rootCa[0] != '\0';
+}
+
+static void invalidatePanelSchedule() {
+  panelView = 255;
+  panelWeek = 255;
 }
 
 static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
@@ -249,8 +258,7 @@ static size_t readBoundedBytes(WiFiClient& stream, uint8_t* dst, size_t maxLen, 
 
 static void tryOtaUpdate(const String& expectedVersion) {
   String otaUrl = buildServerUrl("/api/firmware.bin");
-  const char* rootCa = SERVER_ROOT_CA;
-  if (!startsWithIgnoreCase(otaUrl, "https://") || rootCa == nullptr || rootCa[0] == '\0') {
+  if (!hasVerifiedServerTls(otaUrl)) {
     Serial.println("[ota] certificate-verified HTTPS required; update skipped");
     return;
   }
@@ -325,14 +333,7 @@ static void tryOtaUpdate(const String& expectedVersion) {
     return;
   }
 
-  if (!prefs.putString("otaImage", artifactTag)) {
-    Serial.println("[ota] failed to record image; update aborted");
-    Update.abort();
-    return;
-  }
   if (!Update.end()) {
-    if (lastArtifactTag.length() > 0) prefs.putString("otaImage", lastArtifactTag);
-    else prefs.remove("otaImage");
     Serial.printf("[ota] Update.end failed (%u): %s\n",
       static_cast<unsigned>(Update.getError()),
       Update.errorString());
@@ -340,6 +341,7 @@ static void tryOtaUpdate(const String& expectedVersion) {
     transport.end();
     return;
   }
+  if (!prefs.putString("otaImage", artifactTag)) Serial.println("[ota] failed to record installed image");
 
   Serial.printf("[ota] update succeeded (%u bytes), restarting...\n",
     static_cast<unsigned>(written));
@@ -365,6 +367,7 @@ static void rotate180InPlace(uint8_t* buf, size_t len) {
 }
 
 static void drawFrameAndHibernate(uint8_t* bitmap, bool partial = false, bool invert = false, bool flip180 = false) {
+  invalidatePanelSchedule();
   const bool usePartial = partial && hasFullRefreshed;
   if (flip180) rotate180InPlace(bitmap, EPD_BUF_SIZE);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
@@ -382,6 +385,7 @@ static void drawFrameAndHibernate(uint8_t* bitmap, bool partial = false, bool in
 }
 
 static void cleanScreen() {
+  invalidatePanelSchedule();
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(0);
@@ -408,8 +412,13 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   refreshStatus = "Schedule refresh failed. The panel keeps its previous frame.";
   if (WiFi.status() != WL_CONNECTED) return failedFetch();
 
-  const char* rootCa = SERVER_ROOT_CA;
-  if (startsWithIgnoreCase(cfgServerUrl, "https://") && rootCa != nullptr && rootCa[0] != '\0') {
+  const bool verifiedTls = hasVerifiedServerTls(cfgServerUrl);
+  if (cfgDeviceToken.length() && !verifiedTls) {
+    refreshStatus = "The device token requires HTTPS with SERVER_ROOT_CA.";
+    Serial.println("[tls] device token requires certificate-verified HTTPS");
+    return failedFetch();
+  }
+  if (verifiedTls) {
     struct tm clockTime;
     if (!getLocalTime(&clockTime, 0)) {
       configTime(0, 0, "pool.ntp.org", "time.nist.gov");
@@ -423,7 +432,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   const bool native = settings.view != 2;
   const char* route = native ? "/api/schedule.json" : "/api/schedule.bin";
   const char* etagKey = native ? "jsonEtag" : "etag";
-  String lastEtag = displayStateKnown && panelView == settings.view && panelWeek == cfgWeekOffset
+  String lastEtag = panelView == settings.view && panelWeek == cfgWeekOffset
     ? prefs.getString(etagKey, "") : String();
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
@@ -496,7 +505,6 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
           if (frameOk) {
             Serial.printf("[epd] drew %s mode=%s\n", native ? "native frame" : "server bitmap",
               transport.http.header("X-Display-Mode").c_str());
-            displayStateKnown = true;
             panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
               ? settings.view : 255;
             panelWeek = panelView == settings.view ? cfgWeekOffset : 255;
@@ -557,7 +565,7 @@ static void closeSettingsMenu(bool runClean) {
   if (menuState.dirty) {
     if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
       settings = menuState.draft;
-      if (viewChanged || themeOrRotChanged) displayStateKnown = false;
+      if (viewChanged || themeOrRotChanged) invalidatePanelSchedule();
       if (themeOrRotChanged) hasFullRefreshed = false;
       Serial.println("[menu] settings saved");
     } else {
@@ -567,7 +575,7 @@ static void closeSettingsMenu(bool runClean) {
     if (weekChanged) {
       if (saveWeekOffset(menuState.weekOffset)) {
         cfgWeekOffset = menuState.weekOffset;
-        displayStateKnown = false;
+        invalidatePanelSchedule();
       } else {
         Serial.println("[menu] could not save week offset");
       }
@@ -589,7 +597,7 @@ void setup() {
   Serial.printf("\n[boot] tdtu-eink fw=%s\n", FW_VERSION);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   setRgbLed(0, 0, 0);
-  displayStateKnown = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) invalidatePanelSchedule();
   if (!prefs.begin("eink", false)) {
     Serial.println("[nvs] prefs.begin failed");
   }
@@ -637,7 +645,7 @@ void loop() {
                 cfgWeekOffset = 0;
                 saveWeekOffset(0);
               }
-              displayStateKnown = false;
+              invalidatePanelSchedule();
             } else {
               refreshStatus = "Could not save the display view.";
               Serial.println("[nvs] could not save display view");

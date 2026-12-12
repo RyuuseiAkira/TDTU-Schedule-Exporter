@@ -35,6 +35,18 @@ jobs:
           "$RUNNER_TEMP/platformio/bin/python" -m pip install platformio
           cp firmware/src/config.example.h firmware/src/config.h
           "$RUNNER_TEMP/platformio/bin/pio" run --project-dir firmware
+          python3 - <<'PY'
+          from pathlib import Path
+          from struct import iter_unpack
+
+          build = Path("firmware/.pio/build/esp32-s3")
+          capacity = 16 << 20
+          for name in ("bootloader.bin", "firmware.bin"):
+              image = (build / name).read_bytes()
+              assert image[0] == 0xE9 and 1 << (20 + (image[3] >> 4)) == capacity, name
+          partitions = iter_unpack("<HBBII20x", (build / "partitions.bin").read_bytes())
+          assert max(offset + size for magic, _, _, offset, size in partitions if magic == 0x50AA) <= capacity
+          PY
       - name: Build browser packages
         shell: bash
         run: |

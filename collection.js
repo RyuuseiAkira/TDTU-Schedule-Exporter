@@ -267,8 +267,8 @@ async function startWorkspace() {
 
   function applyFilterRender() {
     closeFloatingPopovers();
-    (mode === 'exams' ? examPreviews : previews).forEach(p => p.renderView());
-    render();
+    (mode === 'exams' ? examPreviews : previews)[activeIndex]?.renderView();
+    els.filterConflictsBtn.setAttribute('aria-pressed', String(filterConflictsOnly));
   }
 
   runner = createCollectionRunner({
@@ -342,7 +342,6 @@ async function startWorkspace() {
     els.viewGridBtn.setAttribute('aria-pressed', String(viewMode === 'grid'));
 
     els.scheduleFilterBar.hidden = collecting || activeList.length === 0;
-    els.filterConflictsBtn.setAttribute('aria-pressed', String(filterConflictsOnly));
     els.jumpTodayBtn.hidden = mode !== 'classes' || previews.length <= 1 || collecting;
 
     renderWeekSummary({ strip: els.weekSummaryStrip, mode, currentItem, collecting });
@@ -400,7 +399,10 @@ async function startWorkspace() {
           .filter(Boolean).join(' · ');
       }
       activeList.forEach((entry, index) => { entry.body.hidden = index !== activeIndex; });
-      if (animateSwitch) markUIFeedback(currentItem.body);
+      if (animateSwitch) {
+        currentItem.renderView();
+        markUIFeedback(currentItem.body);
+      }
     }
 
     const hasData = activeList.length > 0;

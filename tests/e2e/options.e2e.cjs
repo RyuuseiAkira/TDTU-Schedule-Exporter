@@ -206,6 +206,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.match(await page.locator('#executePurgeBtn').innerText(), /Remove 4 synced events/);
     await page.locator('#executePurgeBtn').click();
     await page.locator('#purgeStatus').filter({ hasText: 'Removed 4 synced event(s)' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.lastPurgeExecute.perCalendar),
+      [{ calendarId: 'primary', eventIds: ['a', 'b', 'c', 'd'] }]);
     assert.equal(await page.locator('#executePurgeBtn').isVisible(), false);
     checks++;
 

@@ -11,6 +11,7 @@ const general = process.argv[2]
 
 (async () => {
   const {
+    sanitizeWeeklyCalendar,
     scrapeWeeklyCalendar,
     scrapeExamSchedule,
     scrapePortalOptions,
@@ -80,7 +81,8 @@ const general = process.argv[2]
       <button title="Next week">›</button>
       <table>
         <tr><th>Period</th>${dates.map(date => '<th>' + date + '</th>').join('')}</tr>
-        <tr><td>1</td><td><span>Algorithms</span><br><span>502044 - Nhóm 1</span><br><span>Phòng: F307</span></td>${dates.slice(1).map(() => '<td></td>').join('')}</tr>
+        <tr><td>7</td><td rowspan="3"><span>Pháp luật đại cương | <b>General Law</b> (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)</span><br>Room: C305<br><b>GV báo vắng</b></td>${'<td></td>'.repeat(6)}</tr>
+        ${[8, 9].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(6) + '</tr>').join('')}
       </table>`);
 
     const review = await page.evaluate(({ ctrlSrc, scrapeSrc }) => {
@@ -100,9 +102,19 @@ const general = process.argv[2]
     assert.equal(review.selectedVal, '21');
     assert.equal(review.week.from, '2026-12-28');
     assert.equal(review.week.last, '2027-01-03');
-    assert.equal(review.week.classes.length, 1);
-    assert.equal(review.week.classes[0].exactDate, '2026-12-28');
+    assert.deepEqual(sanitizeWeeklyCalendar(review.week), {
+      range: { from: '2026-12-28', to: '2027-01-04' },
+      classes: [{
+        name: 'Pháp luật đại cương', engName: 'General Law', code: 'LAW1002345', group: 'Nhóm 3 - Tổ 2',
+        room: 'C305', dayOfWeek: 1, periodStart: 7, periodEnd: 9, exactDate: '2026-12-28',
+        absent: true, note: 'GV báo vắng'
+      }]
+    });
     console.log('PASS: weekly, next, direct week-dropdown jump, and ISO exactDate across New Year');
+
+    await page.evaluate(() => document.querySelector('table tr:last-child').deleteCell(-1));
+    assert.equal(await page.evaluate(scrapeWeeklyCalendar, true), null);
+    console.log('PASS: verified weekly scrape rejects partial rows');
 
     // Synthetic exam tab control check matching real TDTU LichThi DOM
     await page.setContent(`

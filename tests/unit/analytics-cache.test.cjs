@@ -131,7 +131,7 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
     return { ok: true, status: 204, headers: new Map(), json: async () => null };
   };
   try {
-    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all', perCalendar: [{ calendarId: 'primary', eventIds: [] }] });
     assert.equal('lastCollection' in sessionData, false);
     assert.equal(typeof localData.purgeEpoch, 'number');
   } finally {

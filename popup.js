@@ -2,13 +2,13 @@
 import { PORTAL_URL } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded,
-  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, saveSettings,
+  loadSettings, markUIFeedback, offsetCalendarDate, saveSettings,
   schedulePage, SETTINGS
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
-import { sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar } from './lib/scrapers.mjs';
-import { buildGoogleEvents, weekRange } from './lib/export.mjs';
+import { sanitizeExamSchedule, sanitizeWeeklyCalendar, scrapeExamSchedule, scrapeWeeklyCalendar } from './lib/scrapers.mjs';
+import { buildGoogleEvents } from './lib/export.mjs';
 import {
   applyAppearancePrefs, bindExportActions, bindSystemThemeListener, fmtShortIso,
   hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
@@ -28,6 +28,7 @@ hydrateVersionBadges();
 const $ = id => document.getElementById(id);
 
 let scheduleData = [];
+let scheduleRange = null;
 let examSchedule = null;
 let activePage = 'outside';
 let lastOverlapCount = 0;
@@ -147,7 +148,7 @@ bindExportActions({
     const isExam = examSchedule !== null;
     const items = isExam ? visibleExams() : visibleData();
     if (format !== 'png') return { isExam, items, settings: SETTINGS };
-    const range = weekRange(scheduleData);
+    const range = scheduleRange;
     const title = range
       ? tr('popup.weekTitle', { from: fmtShortIso(range.from), to: fmtShortIso(offsetCalendarDate(range.to, -1)) })
       : tr('popup.scheduleLabel');
@@ -158,7 +159,7 @@ bindExportActions({
 
 const syncCtrl = createPopupSyncController({
   els,
-  getState: () => ({ examSchedule, scheduleData, visibleData, visibleExams, settings: SETTINGS }),
+  getState: () => ({ examSchedule, scheduleRange, visibleData, visibleExams, settings: SETTINGS }),
   onSyncRunningChange: () => syncModeToggleUI(),
   setStatus,
   onSettingsRefreshed: () => {
@@ -196,6 +197,7 @@ function renderSchedule(all) {
   const res = renderPopupScheduleView({
     els,
     all,
+    range: scheduleRange,
     selectedDayKey,
     cachedSchedule,
     settings: SETTINGS,
@@ -265,7 +267,7 @@ function updateWorkflow(stage) {
   } else {
     title.textContent = ready
       ? (() => {
-          const r = weekRange(scheduleData);
+          const r = scheduleRange;
           return r
             ? tr('popup.weekTitle', { from: fmtShortIso(r.from), to: fmtShortIso(offsetCalendarDate(r.to, -1)) })
             : tr('popup.scheduleLabel');
@@ -330,6 +332,7 @@ function clearScheduleView() {
   if (els.exportDialog.open) els.exportDialog.close();
   colorPopover.close(false);
   scheduleData = [];
+  scheduleRange = null;
   examSchedule = null;
   selectedDayKey = null;
   lastOverlapCount = 0;
@@ -392,7 +395,8 @@ async function handleFetchClick() {
   try {
     const result = await ext.scripting.executeScript({
       target: { tabId: tab.id },
-      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar
+      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar,
+      args: readingExams ? [] : [true]
     });
     const rawData = result[0] && result[0].result;
     if (readingExams) {
@@ -407,6 +411,7 @@ async function handleFetchClick() {
         return;
       }
       scheduleData = [];
+      scheduleRange = null;
       examSchedule = exams;
       renderExamSchedule();
       if (!exams.complete) setStatus('error', tr('exam.partialRead'));
@@ -425,8 +430,8 @@ async function handleFetchClick() {
       els.fetchBtn.textContent = tr('popup.retryBtn');
       return;
     }
-    const data = Array.isArray(rawData) ? rawData.slice(0, 200).map(sanitizeClass).filter(Boolean) : [];
-    if (!data.length) {
+    const week = sanitizeWeeklyCalendar(rawData);
+    if (!week?.classes.length) {
       clearScheduleView();
       setStatus('error', tr('popup.noDataError'));
       els.fetchBtn.disabled = false;
@@ -435,10 +440,10 @@ async function handleFetchClick() {
     }
     selectedDayKey = null;
     examSchedule = null;
-    scheduleData = data;
-    const scrapedRange = weekRange(data);
-    await cacheReadSchedule({ classes: data, replaceRanges: scrapedRange ? [scrapedRange] : null });
-    renderSchedule(data);
+    scheduleData = week.classes;
+    scheduleRange = week.range;
+    await cacheReadSchedule({ classes: scheduleData, replaceRanges: [scheduleRange] });
+    renderSchedule(scheduleData);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
     document.body.classList.add('schedule-ready');

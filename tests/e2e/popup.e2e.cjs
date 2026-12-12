@@ -44,7 +44,10 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
   }
 
   async function fetchClasses(rows) {
-    await page.evaluate(data => { window.fixture = data; window.mode = 'normal'; }, rows);
+    await page.evaluate(classes => {
+      window.fixture = { from: '2026-11-09', last: '2026-11-15', classes };
+      window.mode = 'normal';
+    }, rows);
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
   }
@@ -302,6 +305,23 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.match(await page.locator('#staleCacheText').innerText(), /1 room change/);
     assert.match(await page.locator('#staleCacheRefreshBtn').innerText(), /View schedule/);
     await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
+    checks++;
+
+    await fetchClasses([base, { ...base, periodEnd: 17 }]);
+    assert(!(await page.locator('#exportBtns').isVisible()));
+    assert.match(await page.locator('#statusText').innerText(), /No schedule data/);
+    await page.evaluate(async () => {
+      const { settings } = await chrome.storage.local.get('settings');
+      await chrome.storage.local.set({ settings: { ...settings, clientId: '12345-test.apps.googleusercontent.com' } });
+      window.mockSyncStartResponse = { started: false, reason: 'busy' };
+    });
+    await fetchClasses([base]);
+    await page.locator('#syncGoogle').click();
+    await page.getByText('Sync is already running. Please wait for it to finish.').waitFor();
+    assert(await page.locator('#fetchBtn').isEnabled());
+    assert(await page.locator('#syncGoogle').isEnabled());
+    assert(!(await page.locator('#cancelSyncBtn').isVisible()));
+    assert.deepEqual(await page.evaluate(() => window.lastSyncStart.range), { from: '2026-11-09', to: '2026-11-16' });
     checks++;
 
     assert.deepEqual(errors, []);

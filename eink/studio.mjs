@@ -90,7 +90,9 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
     ? dayLabel(monday) + '–' + dateNum(sunday) : dayLabel(monday) + '–' + dayLabel(sunday);
   const syncDate = new Date(vm.sync.lastSuccessAt);
   const sync = Number.isFinite(syncDate.getTime()) ? 'Sync ' + nowParts(syncDate, tz).hhmm : 'Awaiting sync';
-  const count = shiftDays > 0
+  const hasWeekData = !weekly || vm.weeks.some(week => week?.from === monday && week.last === sunday) ||
+    list.some(event => event.exactDate >= monday && event.exactDate <= sunday);
+  const count = !hasWeekData ? 'No week data' : shiftDays > 0
     ? (weekOffset === 1 ? 'Next Week' : `+${weekOffset} Weeks`)
     : today.length + (today.length === 1 ? ' Class' : ' Classes');
   const model = {

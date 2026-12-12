@@ -4,10 +4,10 @@ import path from 'node:path';
 import { PORTAL_URL, SCHEDULE_URL, SURVEY_HOST } from '../lib/config.mjs';
 import {
   detectPortalLoginError, fillAndSubmitPortalLogin,
-  sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar,
+  sanitizeExamSchedule, sanitizeWeeklyCalendar, scrapeExamSchedule, scrapeWeeklyCalendar,
   useExamTabControl, useTimetableControl
 } from '../lib/scrapers.mjs';
-import { hostOf, offsetCalendarDate, sanitizeClass, schedulePage, vietnamDate } from '../lib/shared.mjs';
+import { cleanStr, hostOf, offsetCalendarDate, sanitizeClass, schedulePage, vietnamDate } from '../lib/shared.mjs';
 import { withBrowser } from './browser.mjs';
 import { atomicWriteJson, readJsonSafe } from './config.mjs';
 
@@ -45,10 +45,16 @@ export function storePaths(dataDir) {
   };
 }
 
+function normalizeExamRoom(exam) {
+  if (exam?.room == null) return exam;
+  const room = typeof exam.room === 'number' ? String(exam.room) : exam.room;
+  return { ...exam, room: cleanStr(room, 100) };
+}
+
 export function loadScheduleStore(dataDir) {
   const existing = readJsonSafe(storePaths(dataDir).schedule, null);
   if (existing && Array.isArray(existing.classes) && Array.isArray(existing.exams)) {
-    return existing;
+    return { ...existing, exams: existing.exams.map(normalizeExamRoom) };
   }
   return {
     version: 1,
@@ -78,21 +84,24 @@ export function saveIngestedSchedule(dataDir, payload) {
   if (payload.classes && classes.some(entry => !entry?.exactDate)) {
     throw badImport('Each class needs a name, valid periods and an exact date');
   }
-  const exams = payload.exams ?? prev.exams;
   const validTime = value => {
     if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(value)) return false;
     const ms = Date.parse(value + 'Z');
     return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
   };
-  if (payload.exams && exams.some(exam => typeof exam?.name !== 'string' || !exam.name.trim() ||
+  if (payload.exams?.some(exam => typeof exam?.name !== 'string' || !exam.name.trim() ||
       !validTime(exam.start) || (exam.end != null && (!validTime(exam.end) || exam.end <= exam.start)))) {
     throw badImport('Each exam needs a name and valid local times');
+  }
+  if (payload.exams?.some(exam => exam.room != null && typeof exam.room !== 'string' && !Number.isFinite(exam.room))) {
+    throw badImport('Exam rooms must be text or a room number');
   }
   const nowIso = new Date().toISOString();
   const next = {
     ...prev,
     classes,
-    exams,
+    exams: payload.exams?.map(normalizeExamRoom) ?? prev.exams,
+    weeks: payload.classes ? [] : prev.weeks,
     examTerm: typeof payload.examTerm === 'string' ? payload.examTerm.slice(0, 80) : prev.examTerm,
     lastSuccessAt: nowIso,
     lastAttemptAt: nowIso,
@@ -291,12 +300,10 @@ async function scrapeWeeks(page, count, timeoutMs) {
   const weeks = [];
   const allClasses = [];
   for (let i = 0; i < count; i++) {
-    const classes = week.classes.map(sanitizeClass).filter(Boolean);
-    if (week.last !== offsetCalendarDate(week.from, 6) || classes.length > 300) {
-      throw new Error(`Invalid week bounds ${week.from}..${week.last}`);
-    }
-    weeks.push({ from: week.from, last: week.last, count: classes.length });
-    allClasses.push(...classes);
+    const verified = sanitizeWeeklyCalendar(week);
+    if (!verified) throw new Error(`Incomplete timetable for week ${week.from}`);
+    weeks.push({ from: week.from, last: week.last, count: verified.classes.length });
+    allClasses.push(...verified.classes);
     if (i + 1 < count) week = await move(7);
   }
   return { weeks, classes: allClasses };
@@ -329,7 +336,7 @@ async function scrapeExams(page, timeoutMs) {
     const clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.pendingTerm
       ? sanitizeExamSchedule(raw)
       : null;
-    if (!clean) {
+    if (!clean?.complete) {
       throw new Error(`Could not read the ${targetKind} exam tab`);
     }
     if (clean.termName) termName = clean.termName;

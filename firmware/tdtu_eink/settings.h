@@ -121,7 +121,7 @@ static void loadRuntimeConfig() {
 }
 
 static void drawSetupPortalScreen() {
-  displayStateKnown = false;
+  invalidatePanelSchedule();
   hasFullRefreshed = false;
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
@@ -365,6 +365,10 @@ static void handleSettingsPost() {
 
   const String wifiPass = newPass.length() || newSsid != cfgWifiSsid ? newPass : cfgWifiPass;
   const String token = clearToken ? String() : (newToken.length() ? newToken : cfgDeviceToken);
+  if (token.length() && !hasVerifiedServerTls(newUrl)) {
+    settingsServer.send(400, "text/plain", "The device token requires an HTTPS URL and SERVER_ROOT_CA.");
+    return;
+  }
   const bool wifiChanged = newSsid != cfgWifiSsid || wifiPass != cfgWifiPass;
   const uint8_t rawView = view == views[0] ? 0 : view == views[1] ? 1 : 2;
   const String weekArg = settingsServer.arg("week");
@@ -400,7 +404,7 @@ static void handleSettingsPost() {
   cfgDeviceToken = token;
   settings = updated;
   cfgWeekOffset = newWeek;
-  if (invalidateEtag) displayStateKnown = false;
+  if (invalidateEtag) invalidatePanelSchedule();
   if (themeOrRotChanged) hasFullRefreshed = false;
 
   if (setupApMode || wifiChanged) {

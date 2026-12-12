@@ -30,7 +30,7 @@
 
 // Explicit opt-in for self-signed HTTPS certificates without SERVER_ROOT_CA (1 = skip verification, 0 = require SERVER_ROOT_CA).
 // When SERVER_BASE_URL is "https://", connections are refused if SERVER_ROOT_CA is nullptr and SERVER_TLS_INSECURE is 0.
-// Pull OTA always requires HTTPS with SERVER_ROOT_CA.
+// A device token and pull OTA require HTTPS with SERVER_ROOT_CA.
 #define SERVER_TLS_INSECURE 0
 
 // Must match DEVICE_TOKEN in eink/.env.

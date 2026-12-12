@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const DEFAULT_CONFIG = Object.freeze({
-  host: '0.0.0.0',
+  host: '127.0.0.1',
   port: 8787,
   dataDir: path.join(__dirname, 'data'),
   tz: 'Asia/Ho_Chi_Minh',
@@ -175,7 +175,7 @@ export function sanitizeConfig(raw, baseDir = __dirname) {
   const maxSec = clampInt(m.sleep.maxSec, 28800, minSec, 86400);
 
   return {
-    host: strOf(m.host, '0.0.0.0', 64),
+    host: strOf(m.host, DEFAULT_CONFIG.host, 64),
     port: clampInt(m.port, 8787, 0, 65535),
     dataDir: resolveDataDir(m.dataDir, baseDir, { useEnv: false }),
     tz: strOf(m.tz, 'Asia/Ho_Chi_Minh', 64),

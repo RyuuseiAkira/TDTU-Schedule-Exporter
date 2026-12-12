@@ -26,7 +26,7 @@ TDTU-Schedule-Exporter/
 │   │   └── vi.mjs                # Leaf: Vietnamese dictionary
 │   ├── i18n.mjs                  # Semantic-key translator with cached DOM updates & {placeholder} interpolation
 │   ├── settings.mjs              # Schema v6 migration, sanitization, subject registry, skips, auto-palette, backup
-│   ├── scrapers.mjs              # Self-contained injectable TDTU DOM scrapers/controls/login + parseClassCell
+│   ├── scrapers.mjs              # Self-contained TDTU DOM scrapers, controls, login and schedule validation
 │   ├── shared.mjs                # Cross-browser ext Proxy, filters, overlaps, DOM helper h(), template wiring
 │   ├── templates.mjs             # Pure single-pass event title/description template renderer & TDTU room parser
 │   ├── schedule-cache.mjs        # Serialized storage.local.cachedSchedule write queue (classes & exams)
@@ -236,7 +236,7 @@ Input Payload
 | `recheck:now` | `options.html` | Triggers an immediate non-interactive background recheck (`runSilentRecheck({ force: true })`), returning status & change count. |
 | `history:clear` | `options.html` | Removes `storage.local.syncHistory` and returns `{ cleared: true }`. |
 | `sync:purgePreview` | `options.html` | Runs `scanSyncedEvents({ scope, kind })` under `previewInFlight` lock (zero deletions); returns `{ total, classes, exams, perCalendar }`. |
-| `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
+| `sync:purge` | `options.html` | Rechecks the reviewed `perCalendar` event set under `activeJob` before deleting, then writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
 | `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 diff planning (`previewSync`) under `previewInFlight` mutex (zero writes); returns `{ counts, breakdown, itemDiffs }`. |
 | `sync:start` | `popup.html`, `collection.html` | Starts a single `runSyncJob` (`kind: 'classes' \| 'classWeek' \| 'exams'`) under `AbortController`, writes throttled `syncJob` + `syncStatus` (`leaseUntil`), and appends `syncHistory`. |
 | `sync:cancel` | `popup.html`, `collection.html` | Aborts the matching `activeJob` immediately via `AbortController.abort()`. |

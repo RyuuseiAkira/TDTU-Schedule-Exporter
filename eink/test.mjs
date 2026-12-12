@@ -329,7 +329,7 @@ test('server: native schedule data is authenticated and changes at a class start
   }
 });
 
-test('server: production requires a device token unless private LAN access is explicit', async t => {
+test('server: network-facing and production binds require token or explicit LAN access', async t => {
   const tmp = makeTmpDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const previousEnv = {};
@@ -350,6 +350,16 @@ test('server: production requires a device token unless private LAN access is ex
     cliOverrides: { host: '127.0.0.1', port: 0, dataDir: tmp }
   });
   await assert.rejects(srv.start(), /DEVICE_TOKEN is required/);
+  process.env.NODE_ENV = 'development';
+  const network = createEinkServer({
+    configPath: path.join(tmp, 'config.json'),
+    envPath: path.join(tmp, '.env'),
+    cliOverrides: { host: '0.0.0.0', port: 0, dataDir: tmp }
+  });
+  t.after(() => network.stop());
+  await assert.rejects(network.start(), /DEVICE_TOKEN is required/);
+  assert.equal(DEFAULT_CONFIG.host, '127.0.0.1');
+  process.env.NODE_ENV = 'production';
   process.env.ALLOW_UNAUTHENTICATED_DEVICE = '1';
   try {
     const addr = await srv.start();
@@ -401,6 +411,7 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
   });
   const exam = { name: 'Saved exam', start: `${today}T08:00:00` };
   let canReadFinals = false;
+  let finalsComplete = false;
   let activeTab;
   const page = {
     async goto(url) { this.currentUrl = url; activeTab = '0'; },
@@ -418,7 +429,7 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
           return 'clicked';
         case 'scrapeExamSchedule':
           return { termId: '1', termName: 'Current term', availableTabs: ['0', '1'],
-            kind: activeTab === '0' ? 'midterm' : 'final', exams: [] };
+            kind: activeTab === '0' ? 'midterm' : 'final', complete: activeTab === '0' || finalsComplete, exams: [] };
         default:
           assert.fail(`Unexpected browser action ${fn.name}`);
       }
@@ -439,6 +450,12 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     assert.equal(partial.store.examTerm, 'Saved term');
     assert.equal(partial.store.lastSuccessAt, original.lastSuccessAt);
 
+    canReadFinals = true;
+    const incomplete = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(incomplete.ok, false);
+    assert.deepEqual(incomplete.store.exams, [exam]);
+    assert.equal(incomplete.store.lastSuccessAt, original.lastSuccessAt);
+
     let imported;
     const failed = await runPortalSync({ config, secrets: {}, async openBrowser() {
       imported = saveIngestedSchedule(dataDir, { classes: [makeClass('Imported class')] });
@@ -447,7 +464,7 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     assert.equal(failed.ok, false);
     assert.deepEqual(loadScheduleStore(dataDir), imported);
 
-    canReadFinals = true;
+    finalsComplete = true;
     const superseded = await runPortalSync({ config, secrets: {}, openBrowser(options, run) {
       imported = saveIngestedSchedule(dataDir, { classes: [makeClass('Latest import')] });
       return openBrowser(options, run);
@@ -462,6 +479,19 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('ingest and native payload accept room numbers as text', t => {
+  const tmp = makeTmpDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const exam = { name: 'Algorithms', room: 101, start: '2026-12-14T09:00:00', end: '2026-12-14T10:30:00' };
+  const saved = saveIngestedSchedule(tmp, { exams: [exam] });
+  assert.equal(saved.exams[0].room, '101');
+  assert.throws(() => saveIngestedSchedule(tmp, { exams: [{ ...exam, room: {} }] }), /Exam rooms/);
+  fs.writeFileSync(path.join(tmp, 'schedule.json'), JSON.stringify({ ...saved, exams: [exam] }));
+  const vm = buildViewModel(loadScheduleStore(tmp), DEFAULT_CONFIG, new Date('2026-12-14T08:00:00+07:00'));
+  const agenda = JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz));
+  assert.equal(agenda.groups[0].rows[0].room, '101');
 });
 
 test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 -> override invalidation', async () => {
@@ -1031,6 +1061,16 @@ test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, an
     assert.equal(week1Json.title, 'Dec 14-20');
     assert.equal(week1Json.columns[0][0].room, 'E0512');
     assert.equal(week1Json.columns[0][0].active, false);
+
+    const laterWeek = `${base}/api/schedule.json?view=weekly&week=2`;
+    const unavailable = await (await fetch(laterWeek, { headers })).json();
+    assert.equal(unavailable.count, 'No week data');
+    const saved = loadScheduleStore(tmp);
+    saved.weeks = [{ from: '2026-12-21', last: '2026-12-27', count: 0 }];
+    fs.writeFileSync(path.join(tmp, 'schedule.json'), JSON.stringify(saved));
+    const knownEmpty = await (await fetch(laterWeek, { headers })).json();
+    assert.deepEqual(knownEmpty.columns, unavailable.columns);
+    assert.equal(knownEmpty.count, '+2 Weeks');
 
     for (const bad of ['-1', 'abc', '12']) {
       assert.equal((await fetch(`${base}/api/schedule.json?view=weekly&week=${bad}`, { headers })).status, 400);

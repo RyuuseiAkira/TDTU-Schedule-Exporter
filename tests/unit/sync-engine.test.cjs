@@ -58,6 +58,36 @@ test('changing either destination makes the corresponding collection pending aga
   assert.equal(ctrl.buildPendingRequest('').pending.length, 1);
 });
 
+test('Calendar create retries keep the same ID and reconcile a committed insert', async () => {
+  const { sync } = await modPromise;
+  const plan = await sync.planClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: [{
+      key: 'class-key',
+      body: { summary: 'Class', colorId: '1', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+    }],
+    apiCall: async () => ({ items: [] })
+  });
+  const inserted = new Map();
+  const attempts = [];
+  const fetch = async (url, { method, body }) => {
+    if (method === 'GET') return Response.json(inserted.get(new URL(url).pathname.split('/').at(-1)));
+    assert.equal(method, 'POST');
+    const event = JSON.parse(body);
+    assert.match(event.id, /^[a-f0-9]{32}$/);
+    attempts.push(event.id);
+    if (inserted.has(event.id)) return Response.json({}, { status: 409 });
+    inserted.set(event.id, { ...event, status: 'confirmed' });
+    return Response.json({}, { status: 503, headers: { 'Retry-After': '0' } });
+  };
+
+  const result = await sync.applySyncPlan(plan, (...args) => sync.calendarRequest(fetch, 'primary', 'mock-token', ...args));
+  assert.equal(result.created, 1);
+  assert.equal(inserted.size, 1);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+});
+
 test('out-of-range events are rejected before requesting OAuth or changing calendars', async () => {
   const { bg } = await modPromise;
   let oauthRequested = false;
@@ -221,6 +251,12 @@ test('unified Job Protocol supports sync:preview (zero writes), sync:start (pool
       );
     });
     await new Promise(r => setTimeout(r, 30));
+    const busy = await new Promise(resolve => {
+      getListeners().messageListener(
+        { type: 'sync:start' }, { id: 'ext1', url: 'chrome-extension://ext1/popup.html' }, resolve
+      );
+    });
+    assert.deepEqual(busy, { started: false, reason: 'busy', jobId: 'cancel-me' });
     const cancelAck = await new Promise(resolve => {
       getListeners().messageListener(
         { type: 'sync:cancel', jobId: 'cancel-me' },
@@ -456,6 +492,7 @@ test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned even
 
   const deletedCalls = [];
   const realFetch = globalThis.fetch;
+  let newExam = [];
   globalThis.fetch = async (url, opts) => {
     if (opts.method === 'GET') {
       if (url.includes(encodeURIComponent('class-cal@group.calendar.google.com'))) {
@@ -474,7 +511,8 @@ test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned even
         json: async () => ({
           items: [
             { id: 'personal_exam_note', status: 'confirmed', summary: 'Study with friends', start: { dateTime: '2026-12-20T08:00:00+07:00' } },
-            { id: 'gcal_exam_1', status: 'confirmed', summary: 'Thi: Algo', start: { dateTime: '2026-12-20T08:00:00+07:00' }, extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'exam' } } }
+            { id: 'gcal_exam_1', status: 'confirmed', summary: 'Thi: Algo', start: { dateTime: '2026-12-20T08:00:00+07:00' }, extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'exam' } } },
+            ...newExam
           ]
         })
       };
@@ -496,7 +534,12 @@ test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned even
     assert.equal(preview.classes, 1);
     assert.equal(preview.exams, 1);
 
-    const purged = await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    const execute = () => bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all', perCalendar: preview.perCalendar });
+    newExam = [{ id: 'gcal_exam_2', status: 'confirmed', extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'exam' } } }];
+    await assert.rejects(execute, /reviewed events changed/);
+    assert.deepEqual(deletedCalls, []);
+    newExam = [];
+    const purged = await execute();
     assert.equal(purged.deleted, 2);
     assert.equal(deletedCalls.some(u => u.includes('personal_event_1')), false);
     assert.equal(deletedCalls.some(u => u.includes('personal_exam_note')), false);
@@ -568,7 +611,7 @@ test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth
     assert.equal(localData.syncHistory[0].counts.created, 1);
     assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
 
-    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all', perCalendar: [{ calendarId: 'primary', eventIds: [] }] });
     assert.equal(localData.syncHistory[0].action, 'purge');
     assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
   } finally {
@@ -586,7 +629,7 @@ test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth
   assert.equal(clearedRes.cleared, true);
   assert.equal('syncHistory' in localData, false);
 
-  // syncFreshnessAlarm schedules when freshnessDays > 0 and clears when 0
+  // The shared alarm handles stale schedules and exam reminders.
   const alarmCalls = getAlarmCalls();
   alarmCalls.created.length = 0;
   alarmCalls.cleared.length = 0;
@@ -611,11 +654,13 @@ test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth
   assert.equal('scheduleAlert' in localData, false);
   assert.equal(getBadgeText(), '');
 
-  // Disabling freshnessDays clears alarm and stale alert
   localData.settings.freshnessDays = 0;
-  const unscheduled = await bg.syncFreshnessAlarm();
-  assert.equal(unscheduled.scheduled, false);
-  assert.equal(alarmCalls.cleared.includes('tdtu-freshness-check'), true);
+  assert.equal((await bg.syncFreshnessAlarm()).scheduled, true);
+  assert.equal(alarmCalls.cleared.includes('tdtu-freshness-check'), false);
+  localData.cachedSchedule.updatedAt = nowMs - 9 * 86400000;
+  assert.equal((await bg.checkScheduleFreshness(nowMs)).stale, false);
+  localData.cachedSchedule.exams = [{ name: 'Exam', start: '2026-12-16T08:00:00', end: '2026-12-16T09:00:00' }];
+  assert.equal((await bg.checkScheduleFreshness(nowMs)).kind, 'exam-tomorrow');
 });
 
 test('Task 2: buildGoogleReminders("default") returns { useDefault: true } and computeClassSyncPlan patches reminder revert', async () => {
@@ -849,7 +894,8 @@ test('Task 2: executePurgeSyncedEvents records partial deleted count and error i
   };
 
   try {
-    await assert.rejects(() => bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' }), /HTTP 403/);
+    const { perCalendar } = await bg.scanSyncedEvents({ scope: 'all', kind: 'all' });
+    await assert.rejects(() => bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all', perCalendar }), /HTTP 403/);
     assert.equal(Array.isArray(localData.syncHistory), true);
     assert.equal(localData.syncHistory.length, 1);
     assert.equal(localData.syncHistory[0].action, 'purge');
@@ -1215,7 +1261,9 @@ test('v8 Task 1: sync:start, sync:preview, sync:purge, and sync:purgePreview rej
       }, { once: true });
     });
 
-    const purgeJobPromise = sendMsg({ type: 'sync:purge', scope: 'all', kind: 'all' }, 'options.html');
+    const purgeJobPromise = sendMsg({
+      type: 'sync:purge', scope: 'all', kind: 'all', perCalendar: [{ calendarId: 'primary', eventIds: [] }]
+    }, 'options.html');
     await new Promise(r => setTimeout(r, 15));
     const cancelRes = await sendMsg({ type: 'sync:cancel' }, 'options.html');
     assert.equal(cancelRes.cancelled, true);

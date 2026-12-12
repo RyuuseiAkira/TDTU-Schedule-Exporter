@@ -226,6 +226,7 @@ export function buildViewModel(store, config, now = new Date()) {
     mode,
     resolvedView,
     isOverride: Boolean(activeOverride),
+    weeks: Array.isArray(store?.weeks) ? store.weeks : [],
     classes,
     todayClasses,
     tomorrowClasses,
