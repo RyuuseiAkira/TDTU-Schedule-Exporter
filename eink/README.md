@@ -2,13 +2,17 @@
 
 From this directory on the server, copy `.env.example` to `.env`. Set your portal credentials, a unique admin token, and a device token. Build and start the service with `docker compose up --build -d`, then check `http://127.0.0.1:8787/api/health` from the VM.
 
+Docker requires `DEVICE_TOKEN` at startup. Set the same value on the ESP32. Private LAN deployments can explicitly set `ALLOW_UNAUTHENTICATED_DEVICE=1` to serve devices without a token. The Docker health check uses `/api/ready`, which requires a successful frame render and a recent successful scrape or import. If the portal is blocked or the schedule is stale, the container still serves the last saved schedule. Check `/api/status` with your token for the sync error. The Compose service enables the Chromium sandbox with the [Playwright seccomp profile](https://github.com/microsoft/playwright/blob/471930b1ceae03c9e66e0eb80c1364a1a788e7db/utils/docker/seccomp_profile.json).
+
 Point a reverse proxy on the VM at `127.0.0.1:8787` and give it an HTTPS hostname. To change the proxy’s upstream port, set `EINK_HOST_PORT` in `.env` and update the proxy. The container always listens on port 8787.
 
-Copy `../firmware/src/config.example.h` to `../firmware/src/config.h`. Set your Wi-Fi details, panel pins, the proxy’s HTTPS hostname in `SERVER_BASE_URL`, and the CA certificate that verifies it in `SERVER_ROOT_CA`. Set `DEVICE_TOKEN` to the same value as in `.env`. Flash the first build over USB. Later firmware updates require certificate-verified HTTPS.
+For PlatformIO, copy `../firmware/src/config.example.h` to `../firmware/src/config.h`. For Arduino IDE, open `../firmware/tdtu_eink/tdtu_eink.ino` and put the copy in that sketch folder as `config.h`. Both builds use the same firmware source. Set the panel pins, the proxy’s HTTPS hostname in `SERVER_BASE_URL`, and the CA certificate that verifies it in `SERVER_ROOT_CA`. You can set Wi-Fi and the device token in the configuration file or from the setup hotspot after flashing over USB. Later firmware updates require certificate-verified HTTPS.
 
 ## On-device settings
 
 On the same Wi-Fi network, open the ESP32 address printed as `[web] http://...` in the 115200 baud serial console after resetting the board. Sign in as `admin` with the generated password printed on the same line. Keep the settings page on your trusted LAN.
+
+If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password. Hold BOOT for five seconds while the firmware is running to open setup manually. The next normal boot redraws the timetable even if the server frame is unchanged.
 
 - **Agenda** and **Weekly calendar** use the approved 400 × 300 AI Studio layout with the actual schedule. **Server default** follows the existing auto, classes, exams, or note mode on the server.
 - Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.

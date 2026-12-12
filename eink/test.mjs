@@ -210,6 +210,73 @@ test('studio: only the active class is highlighted, including at class boundarie
   }
 });
 
+test('server: a cached frame expires when the class-start minute begins', async t => {
+  const tmp = makeTmpDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const srv = createEinkServer({
+    configPath: path.join(tmp, 'config.json'),
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir: tmp, tz: 'Asia/Ho_Chi_Minh' }
+  });
+  const RealDate = Date;
+  let now = Date.parse('2026-12-12T09:29:50+07:00');
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+  try {
+    const addr = await srv.start();
+    saveIngestedSchedule(tmp, {
+      classes: [{ name: 'Test Class', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 4, periodEnd: 6 }]
+    });
+    const before = await srv.getFreshFrame({ view: 'agenda' });
+    now += 5000;
+    assert.equal(await srv.getFreshFrame({ view: 'agenda' }), before);
+    const cached = await fetch(`http://127.0.0.1:${addr.port}/api/schedule.bin?view=agenda`, {
+      headers: { 'X-Device-Token': process.env.DEVICE_TOKEN || '', 'If-None-Match': before.etag }
+    });
+    assert.equal(cached.status, 304);
+    assert.equal(Number(cached.headers.get('x-refresh-after')), before.refreshAfterSec - 5);
+    now += 15000;
+    const after = await srv.getFreshFrame({ view: 'agenda' });
+    assert.equal(before.viewModel.todayClasses[0].state, 'next');
+    assert.equal(after.viewModel.todayClasses[0].state, 'now');
+    assert.notEqual(before.etag, after.etag);
+  } finally {
+    globalThis.Date = RealDate;
+    await srv.stop();
+  }
+});
+
+test('server: production requires a device token unless private LAN access is explicit', async t => {
+  const tmp = makeTmpDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const previousEnv = {};
+  for (const [key, value] of Object.entries({
+    NODE_ENV: 'production', DEVICE_TOKEN: '', ALLOW_UNAUTHENTICATED_DEVICE: '0'
+  })) {
+    previousEnv[key] = process.env[key];
+    process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const srv = createEinkServer({
+    configPath: path.join(tmp, 'config.json'),
+    envPath: path.join(tmp, '.env'),
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir: tmp }
+  });
+  await assert.rejects(srv.start(), /DEVICE_TOKEN is required/);
+  process.env.ALLOW_UNAUTHENTICATED_DEVICE = '1';
+  try {
+    const addr = await srv.start();
+    assert.ok(addr.port > 0);
+  } finally {
+    await srv.stop();
+  }
+});
+
 test('studio: English names, compact weekly labels and missing English names', () => {
   const at = new Date('2026-12-12T06:45:00+07:00');
   const classes = [
@@ -336,6 +403,8 @@ test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 
     // Unauthorized device request must fail 401
     const unauth = await fetch(`${base}/api/schedule.bin`);
     assert.equal(unauth.status, 401);
+    const deviceHeaders = { 'X-Device-Token': 'test-device-secret' };
+    assert.equal((await fetch(`${base}/api/ready`, { headers: deviceHeaders })).status, 503);
 
     // Ingest schedule via Bearer API_TOKEN
     const ingestRes = await fetch(`${base}/api/ingest`, {
@@ -357,6 +426,15 @@ test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 
       })
     });
     assert.equal(ingestRes.status, 200);
+    assert.equal((await fetch(`${base}/api/ready`, { headers: deviceHeaders })).status, 200);
+
+    const invalidImport = await fetch(`${base}/api/ingest`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-admin-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ classes: [{ name: 'Missing period fields' }] })
+    });
+    assert.equal(invalidImport.status, 400);
+    assert.equal(loadScheduleStore(dataDir).classes.length, 1);
 
     // First ESP32 fetch -> 200 OK, exact 15,000 bytes + ETag + X-Refresh-After
     const r1 = await fetch(`${base}/api/schedule.bin`, {

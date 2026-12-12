@@ -24,6 +24,7 @@ services:
       - eink-data:/data
     security_opt:
       - no-new-privileges:true
+      - seccomp=./chromium-seccomp.json
 
 volumes:
   eink-data:

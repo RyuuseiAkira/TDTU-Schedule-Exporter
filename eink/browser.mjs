@@ -22,14 +22,14 @@ export function resolveChromiumExecutable(explicitPath = '') {
 
 export async function withBrowser({ executablePath = '', headless = true, timeoutMs = 45000 } = {}, fn) {
   const execPath = resolveChromiumExecutable(executablePath);
+  const chromiumSandbox = process.env.CHROMIUM_SANDBOX === '1';
   const browser = await chromium.launch({
     headless,
     executablePath: execPath,
     timeout: timeoutMs,
+    chromiumSandbox,
     args: [
-      '--no-sandbox',
       '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
       '--disable-gpu',
       '--disable-extensions',
       '--font-render-hinting=full'

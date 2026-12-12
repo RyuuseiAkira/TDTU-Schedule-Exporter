@@ -1,0 +1,35 @@
+name: E-ink Docker smoke test
+
+on:
+  pull_request:
+    paths: ['eink/**', 'lib/**', '.dockerignore', '.github/workflows/eink-docker.yml']
+  push:
+    branches: [esp-firmware]
+    paths: ['eink/**', 'lib/**', '.dockerignore', '.github/workflows/eink-docker.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and render with the Chromium sandbox
+        working-directory: eink
+        run: |
+          printf 'DEVICE_TOKEN=smoke-device\nAPI_TOKEN=smoke-admin\n' > .env
+          docker compose up -d --build
+          base=http://127.0.0.1:8787
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$base/api/health"
+          curl -fsS -X POST -H 'Authorization: Bearer smoke-admin' \
+            -H 'Content-Type: application/json' -d '{"classes":[]}' "$base/api/ingest"
+          curl -fsS --max-time 40 -H 'X-Device-Token: smoke-device' "$base/api/ready"
+          curl -fsS -H 'X-Device-Token: smoke-device' "$base/api/schedule.bin?view=weekly" -o /tmp/schedule.bin
+          test "$(wc -c < /tmp/schedule.bin)" -eq 15000
+      - name: Container logs
+        if: failure()
+        working-directory: eink
+        run: docker compose logs

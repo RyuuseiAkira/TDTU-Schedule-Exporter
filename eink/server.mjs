@@ -9,8 +9,11 @@ import { nowParts } from './schedule-logic.mjs';
 import { loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap on JSON POSTs
-const FRAME_TTL_MS = 60 * 1000;
 const MAX_FIRMWARE_BYTES = 16 * 1024 * 1024;
+const frameMinute = time => Math.floor(time / 60000);
+const secondsUntilRefresh = frame => Math.max(1, Math.ceil(
+  (Date.parse(frame.renderedAt) + frame.refreshAfterSec * 1000 - Date.now()) / 1000
+));
 
 function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
@@ -112,11 +115,13 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
   async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '' } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
+    const minute = frameMinute(Date.now());
     const saved = frames.get(view);
-    if (!force && !customQuery && saved && (Date.now() - saved.at) < FRAME_TTL_MS) {
+    if (!force && !customQuery && saved?.minute === minute) {
       return saved.frame;
     }
-    if (!customQuery && rendering.has(view)) return rendering.get(view);
+    const running = rendering.get(view);
+    if (!customQuery && running?.minute === minute) return running.task;
 
     const task = (async () => {
       reloadFromDisk();
@@ -128,26 +133,27 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           }, path.dirname(state.configPath))
         : state.config;
       const now = atIso ? new Date(atIso) : new Date();
-        return renderFrame({
+      return renderFrame({
         store,
         config: effectiveConfig,
         secrets: state.secrets,
-          now: Number.isFinite(now.getTime()) ? now : new Date(),
-          view
+        now: Number.isFinite(now.getTime()) ? now : new Date(),
+        view
       });
     })();
 
     if (!customQuery) {
-      rendering.set(view, task);
+      const entry = { minute, task };
+      rendering.set(view, entry);
       try {
         const frame = await task;
-        if (rendering.get(view) === task) {
-          frames.set(view, { at: Date.now(), frame });
+        if (rendering.get(view) === entry) {
+          frames.set(view, { minute, frame });
           cachedFrame = frame;
         }
         return frame;
       } finally {
-        if (rendering.get(view) === task) rendering.delete(view);
+        if (rendering.get(view) === entry) rendering.delete(view);
       }
     }
     return task;
@@ -192,6 +198,23 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
       }
 
+      if (method === 'GET' && pathname === '/api/ready') {
+        if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+        const store = loadScheduleStore(state.config.dataDir);
+        const lastSync = Date.parse(store.lastSuccessAt);
+        const maxAge = Math.max(24 * 60, state.config.scrape.intervalMinutes * 2) * 60000;
+        if (store.syncStatus !== 'ok' || !Number.isFinite(lastSync) || Date.now() - lastSync > maxAge) {
+          return sendJson(res, 503, { ok: false, error: 'Schedule sync is missing, failed or stale' });
+        }
+        try {
+          await getFreshFrame({ view: 'agenda' });
+          return sendJson(res, 200, { ok: true });
+        } catch (err) {
+          console.error('[ready] frame render failed:', err?.message || err);
+          return sendJson(res, 503, { ok: false, error: 'Frame render failed' });
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/status') {
         if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
         reloadFromDisk();
@@ -222,7 +245,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(frame.bin.length),
           'ETag': frame.etag,
-          'X-Refresh-After': String(frame.refreshAfterSec),
+          'X-Refresh-After': String(secondsUntilRefresh(frame)),
           'X-Display-Mode': frame.mode,
           'X-Firmware-Version': state.config.firmware.version,
           'Cache-Control': 'no-cache'
@@ -231,7 +254,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (ifNoneMatch && ifNoneMatch === frame.etag) {
           res.writeHead(304, {
             'ETag': frame.etag,
-            'X-Refresh-After': String(frame.refreshAfterSec),
+            'X-Refresh-After': headers['X-Refresh-After'],
             'X-Display-Mode': frame.mode,
             'X-Firmware-Version': state.config.firmware.version,
             'Cache-Control': 'no-cache'
@@ -376,6 +399,10 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
   }
 
   async function start({ runInitialSync = false } = {}) {
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_UNAUTHENTICATED_DEVICE !== '1' &&
+        !state.secrets.deviceToken.trim()) {
+      throw new Error('DEVICE_TOKEN is required in production. Set ALLOW_UNAUTHENTICATED_DEVICE=1 only on a trusted LAN.');
+    }
     fs.mkdirSync(state.config.dataDir, { recursive: true });
     await new Promise((resolve, reject) => {
       server.once('error', reject);

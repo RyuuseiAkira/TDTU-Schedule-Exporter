@@ -64,13 +64,30 @@ export function loadScheduleStore(dataDir) {
 }
 
 export function saveIngestedSchedule(dataDir, payload) {
+  const badImport = message => Object.assign(new Error(message), { status: 400 });
+  if (!payload || (!Array.isArray(payload.classes) && !Array.isArray(payload.exams))) {
+    throw badImport('Supply a classes or exams array');
+  }
+  for (const [field, limit] of [['classes', 1000], ['exams', 300]]) {
+    if (Object.hasOwn(payload, field) && (!Array.isArray(payload[field]) || payload[field].length > limit)) {
+      throw badImport(`Invalid ${field} array`);
+    }
+  }
   const prev = loadScheduleStore(dataDir);
-  const classes = Array.isArray(payload.classes)
-    ? payload.classes.map(sanitizeClass).filter(Boolean).slice(0, 1000)
-    : prev.classes;
-  const exams = Array.isArray(payload.exams)
-    ? payload.exams.filter(e => e && typeof e.start === 'string' && typeof e.name === 'string').slice(0, 300)
-    : prev.exams;
+  const classes = payload.classes?.map(sanitizeClass) ?? prev.classes;
+  if (payload.classes && classes.some(entry => !entry?.exactDate)) {
+    throw badImport('Each class needs a name, valid periods and an exact date');
+  }
+  const exams = payload.exams ?? prev.exams;
+  const validTime = value => {
+    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(value)) return false;
+    const ms = Date.parse(value + 'Z');
+    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
+  };
+  if (payload.exams && exams.some(exam => typeof exam?.name !== 'string' || !exam.name.trim() ||
+      !validTime(exam.start) || (exam.end != null && (!validTime(exam.end) || exam.end <= exam.start)))) {
+    throw badImport('Each exam needs a name and valid local times');
+  }
   const nowIso = new Date().toISOString();
   const next = {
     ...prev,

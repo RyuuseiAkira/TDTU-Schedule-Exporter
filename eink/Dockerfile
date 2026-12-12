@@ -4,6 +4,7 @@ FROM node:22-bookworm-slim
 ENV NODE_ENV=production \
     TZ=Asia/Ho_Chi_Minh \
     CHROMIUM_PATH=/usr/bin/chromium \
+    CHROMIUM_SANDBOX=1 \
     DATA_DIR=/data \
     CONFIG_PATH=/data/config.json \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -46,8 +47,8 @@ USER node
 EXPOSE 8787
 VOLUME ["/data"]
 
-HEALTHCHECK --interval=60s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+HEALTHCHECK --interval=5m --timeout=40s --start-period=10s --retries=2 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/api/ready', { headers: { 'X-Device-Token': process.env.DEVICE_TOKEN || '', 'X-Api-Token': process.env.API_TOKEN || '' } }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
 CMD ["node", "/app/eink/cli.mjs", "serve", "--sync-on-start"]

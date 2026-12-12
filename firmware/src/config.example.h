@@ -4,10 +4,17 @@
 // Firmware version string matched against X-Firmware-Version header for pull OTA.
 #define FW_VERSION "1.0.0"
 
-// Wi-Fi credentials
+// Wi-Fi credentials (used as initial defaults; editable anytime via the http://192.168.1.1 Setup AP)
 #define WIFI_SSID "YOUR_WIFI_SSID"
 #define WIFI_PASS "YOUR_WIFI_PASSWORD"
 #define WIFI_TIMEOUT_MS 12000
+
+// Built-in Setup AP + Captive Portal (connect to this Wi-Fi and open http://192.168.1.1)
+#define SETUP_AP_SSID "TDTU-EInk-Setup"
+#define SETUP_AP_TIMEOUT_MS 300000
+#define BOOT_BUTTON_PIN 0
+// Onboard WS2812 RGB LED: 48 on most ESP32-S3-N16R8, 38 on some v1.1 boards
+#define RGB_LED_PIN 48
 
 // Public HTTPS URL of the reverse proxy, without a trailing slash.
 #define SERVER_BASE_URL "https://eink.yourdomain.com"
@@ -26,7 +33,7 @@
 // Pull OTA always requires HTTPS with SERVER_ROOT_CA.
 #define SERVER_TLS_INSECURE 0
 
-// Must match DEVICE_TOKEN in eink/.env (leave "" if unauthenticated on Tailscale/LAN)
+// Must match DEVICE_TOKEN in eink/.env.
 #define DEVICE_TOKEN ""
 
 // HTTP timeouts & fallback deep-sleep bounds (seconds)

@@ -24,4 +24,5 @@ eink/config.json
 eink/data/
 eink/node_modules/
 firmware/src/config.h
+firmware/tdtu_eink/config.h
 firmware/.pio/
