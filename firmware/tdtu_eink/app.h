@@ -421,8 +421,9 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   if (verifiedTls) {
     struct tm clockTime;
     if (!getLocalTime(&clockTime, 0)) {
-      configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-      if (!getLocalTime(&clockTime, 5000)) {
+      configTime(0, 0, "time.nist.gov", "pool.ntp.org");
+      // Allow the fallback server to reply after SNTP's 15-second receive timeout.
+      if (!getLocalTime(&clockTime, 20000)) {
         Serial.println("[tls] time sync failed");
         return failedFetch();
       }
