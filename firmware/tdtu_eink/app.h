@@ -337,10 +337,19 @@ static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = false) {
   SPI.end();
 }
 
+static bool fetchErrorBlink = false;
+static uint32_t fetchErrorBlinkAt = 0;
+
+static uint32_t failedFetch() {
+  fetchErrorBlinkAt = millis();
+  fetchErrorBlink = true;
+  return FAIL_SLEEP_SEC;
+}
+
 static uint32_t refreshFrame(bool force = false, bool partial = false) {
   ScopedGreenLed greenLed(force);
   refreshStatus = "Schedule refresh failed. The panel keeps its previous frame.";
-  if (WiFi.status() != WL_CONNECTED) return FAIL_SLEEP_SEC;
+  if (WiFi.status() != WL_CONNECTED) return failedFetch();
 
   const char* rootCa = SERVER_ROOT_CA;
   if (startsWithIgnoreCase(cfgServerUrl, "https://") && rootCa != nullptr && rootCa[0] != '\0') {
@@ -349,7 +358,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
       configTime(0, 0, "pool.ntp.org", "time.nist.gov");
       if (!getLocalTime(&clockTime, 5000)) {
         Serial.println("[tls] time sync failed");
-        return FAIL_SLEEP_SEC;
+        return failedFetch();
       }
     }
   }
@@ -365,7 +374,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   }
 
   if (!transport.begin(url)) {
-    return FAIL_SLEEP_SEC;
+    return failedFetch();
   }
 
   const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode" };
@@ -413,14 +422,18 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
       tryOtaUpdate(serverFw);
     }
 
-    if (!frameOk) return FAIL_SLEEP_SEC;
+    if (!frameOk) return failedFetch();
+    if (fetchErrorBlink) {
+      fetchErrorBlink = false;
+      setRgbLed(0, 0, 0);
+    }
     refreshStatus = "Display is up to date.";
     return settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
   }
 
   Serial.printf("[http] request failed code=%d err=%s\n", code, transport.http.errorToString(code).c_str());
   transport.end();
-  return FAIL_SLEEP_SEC;
+  return failedFetch();
 }
 
 void setup() {
@@ -504,7 +517,12 @@ void loop() {
     const uint32_t delaySec = refreshFrame();
     nextRefreshAt = millis() + delaySec * 1000;
   }
-  if (settings.deepSleep && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
+  if (fetchErrorBlink && bootLowSince == 0) {
+    const uint32_t phase = (millis() - fetchErrorBlinkAt) / 150;
+    fetchErrorBlink = phase < 6;
+    setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
+  }
+  if (settings.deepSleep && !fetchErrorBlink && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
     const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
     if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
   }

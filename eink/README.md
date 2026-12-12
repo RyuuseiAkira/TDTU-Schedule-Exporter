@@ -17,6 +17,7 @@ If Wi-Fi isn’t configured or can’t connect, the panel shows the setup networ
 - **Agenda** and **Weekly calendar** use the approved 400 × 300 AI Studio layout with the actual schedule. **Server default** follows the existing auto, classes, exams, or note mode on the server.
 - Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.
 - Set the refresh interval to **0** to follow the server's timing, or choose a fixed interval from 1 to 480 minutes. **Refresh now** checks for a new frame without saving form changes.
+- Three red blinks mean the schedule fetch failed. The panel keeps its last frame.
 - The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the settings page is unavailable while the device sleeps. Reset the board to get a 60-second settings window. Saved preferences survive a reset.
 
 Update the server alongside the firmware. To inspect the one-bit screen from the server, open `/api/preview.png?view=agenda` or `/api/preview.png?view=weekly` with the configured device token.
