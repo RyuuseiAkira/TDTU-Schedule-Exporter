@@ -17,6 +17,7 @@ import { buildViewModel, computeRefreshAfterSec } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
+import { renderStudio } from './studio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -154,6 +155,59 @@ test('render: dense lists fit and keep their count, and a clock tick keeps the s
   const after = await renderFrame({ store: { classes }, config, now: new Date(at.getTime() + 60000) });
   assert.notEqual(before.refreshAfterSec, after.refreshAfterSec);
   assert.equal(before.etag, after.etag);
+});
+
+test('studio: full agenda and overlapping weekly slots fit at 400x300', async () => {
+  const { tz } = DEFAULT_CONFIG;
+  const at = new Date('2026-12-12T06:45:00+07:00');
+  const room = 'HT_10A';
+  const today = [1, 4, 7, 10, 13].map(periodStart => ({
+    name: 'Công nghệ phần mềm và quản lý dự án', exactDate: '2026-12-12',
+    periodStart, periodEnd: periodStart + 2, room
+  }));
+  const tomorrow = { ...today[0], exactDate: '2026-12-13' };
+  const overlap = { ...today[0], periodStart: 2 };
+  await withBrowser({}, async browser => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    for (const [view, classes] of [
+      ['agenda', today], ['agenda', [...today, tomorrow]], ['weekly', [...today, overlap, tomorrow]]
+    ]) {
+      const vm = buildViewModel({ classes }, DEFAULT_CONFIG, at);
+      await page.setContent(renderStudio(vm, view, tz));
+      await page.evaluate(() => document.fonts.ready);
+      const layout = await page.locator('main').evaluate(el => {
+        const footerTop = el.querySelector('footer').getBoundingClientRect().top;
+        return {
+          fits: [...el.querySelectorAll('.event, .empty')].every(row => row.getBoundingClientRect().bottom <= footerTop),
+          roomsFit: [...el.querySelectorAll('.event-room')].every(room => room.scrollWidth <= room.clientWidth),
+          roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize
+        };
+      });
+      assert.deepEqual(layout, { fits: true, roomsFit: true, roomSize: view === 'weekly' ? '11px' : '12px' });
+    }
+  });
+});
+
+test('studio: only the active class is highlighted, including at class boundaries', () => {
+  const classes = [
+    { name: 'First', periodStart: 1, periodEnd: 2, room: 'A101' },
+    { name: 'Overlap', periodStart: 2, periodEnd: 3, room: 'A102' },
+    { name: 'Later', periodStart: 4, periodEnd: 5, room: 'A103' }
+  ].map(event => ({ ...event, exactDate: '2026-12-12' }));
+
+  for (const [time, room] of [
+    ['06:49', null], ['06:50', 'A101'], ['07:40', 'A101'],
+    ['08:30', 'A102'], ['09:20', null], ['09:30', 'A103']
+  ]) {
+    const at = new Date(`2026-12-12T${time}:00+07:00`);
+    const vm = buildViewModel({ classes }, DEFAULT_CONFIG, at);
+    for (const view of ['agenda', 'weekly']) {
+      const html = renderStudio(vm, view, DEFAULT_CONFIG.tz);
+      const highlighted = [...html.matchAll(/<div class="event active">[\s\S]*?<span class="event-room">([^<]+)<\/span>/g)];
+      assert.deepEqual(highlighted.map(match => match[1]), room ? [room] : [], `${view} at ${time}`);
+      if (time === '08:30') assert.match(html, /<footer>[\s\S]*?class="next-label">Later</);
+    }
+  }
 });
 
 test('sync: a failed exam tab preserves exams, and an overlapping import wins', async () => {

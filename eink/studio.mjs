@@ -39,10 +39,10 @@ function shortTitle(event) {
   return event.exam ? 'Exam' : name;
 }
 
-function agendaRow(event, next, current) {
-  return `<div class="event${event === next ? ' next' : ''}">
+function agendaRow(event, active) {
+  return `<div class="event${active ? ' active' : ''}">
     <div class="event-time">${escape(event.startTime)} – ${escape(event.endTime || '—')}
-      <span>${event.exam ? 'EXAM' : 'SES ' + event.session}${event === next ? ' · NEXT' : current ? ' · NOW' : ''}</span>
+      <span>${event.exam ? 'EXAM' : 'SES ' + event.session}${active ? ' · NOW' : ''}</span>
     </div>
     <div class="event-name">${escape(event.title)}</div>
     <span class="event-room">${escape(event.roomShort)}</span>
@@ -52,6 +52,7 @@ function agendaRow(event, next, current) {
 export function renderStudio(vm, view, tz) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
+  const active = today.find(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
   const next = list.find(event => event.exactDate > vm.todayIso ||
     event.exactDate === vm.todayIso && event.startMin > vm.now.minutesOfDay);
   const monday = mondayOfIso(vm.todayIso);
@@ -75,11 +76,11 @@ export function renderStudio(vm, view, tz) {
       return `<div class="day-column">${periods.map((_, i) => {
         const matches = day.filter(event => event.session === i + 1);
         if (!matches.length) return '<div></div>';
-        const event = matches.includes(next) ? next : matches[0];
-        const details = matches.length > 1 ? `<span>+${matches.length - 1}</span>` : '';
-        return `<div class="event${event === next ? ' next' : ''}">
-          <div class="event-name">${escape(shortTitle(event))}</div>
-          <div class="slot-room"><span class="event-room">${escape(event.roomShort)}</span>${details}</div>
+        const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
+        const details = matches.length > 1 ? `<span class="slot-count">+${matches.length - 1}</span>` : '';
+        return `<div class="event${event === active ? ' active' : ''}">
+          <div class="slot-name"><span class="event-name">${escape(shortTitle(event))}</span>${details}</div>
+          <span class="event-room">${escape(event.roomShort)}</span>
         </div>`;
       }).join('')}</div>`;
     }).join('');
@@ -94,9 +95,7 @@ export function renderStudio(vm, view, tz) {
       const overflow = items.length - limit;
       return `<section class="agenda-group"><div class="group-label"><h2>${title}</h2>
         ${overflow > 0 ? `<b>+${overflow} more</b>` : ''}</div>
-        ${items.length ? items.slice(0, limit).map(event => agendaRow(event, next,
-          event.exactDate === vm.todayIso && event.startMin <= vm.now.minutesOfDay && event.endMin > vm.now.minutesOfDay
-        )).join('')
+        ${items.length ? items.slice(0, limit).map(event => agendaRow(event, event === active)).join('')
           : `<div class="empty">${empty}</div>`}</section>`;
     };
     const ordered = [...today.filter(event => event.endMin > vm.now.minutesOfDay), ...today.filter(event => event.endMin <= vm.now.minutesOfDay)];
@@ -108,14 +107,16 @@ export function renderStudio(vm, view, tz) {
   }
 
   const nextLabel = next
-    ? `${next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · '}${next.startTime} ${next.title} · ${next.roomShort}`
-    : 'No upcoming classes';
+    ? `<span>${next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · '}${escape(next.startTime)}</span>
+       <span class="next-label">${escape(next.title)}</span>
+       <span class="event-room next-room">· ${escape(next.roomShort)}</span>`
+    : '<span class="next-label">No upcoming classes</span>';
   return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${fonts}${css}</style>
     <main class="${weekly ? 'weekly' : 'daily'}">
       <header><h1>${weekly ? weekTitle : todayName + ', ' + dayLabel(vm.todayIso)}</h1>
         <div><span>${today.length} ${today.length === 1 ? 'Class' : 'Classes'}</span><b class="badge">TDTU</b></div>
       </header>
       ${content}
-      <footer><span class="badge">Next</span><span class="next-label" style="margin-right:auto">${escape(nextLabel)}</span><span class="sync">${sync}</span></footer>
+      <footer><span class="badge">Next</span><span class="next-summary">${nextLabel}</span><span class="sync">${sync}</span></footer>
     </main></html>`;
 }
