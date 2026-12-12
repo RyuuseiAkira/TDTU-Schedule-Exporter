@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { PERIOD_TIMES } from '../lib/config.mjs';
 import { mondayOfIso, offsetCalendarDate } from '../lib/dates.mjs';
+import { cleanStr } from '../lib/settings.mjs';
 import { nowParts } from './schedule-logic.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -19,24 +20,44 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[c]));
 
+const connectingWords = new Set(['a', 'an', 'and', 'for', 'in', 'of', 'the', 'to', 'with']);
+const conventionalShortNames = new Map([['database management systems', 'DBMS']]);
+
+function withoutAccents(name) {
+  return name.normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replaceAll('Đ', 'D');
+}
+
+function shortenCourseName(name) {
+  const words = withoutAccents(name).match(/[a-z0-9]+(?:\+\+|#)?/gi) || [];
+  const conventional = conventionalShortNames.get(words.join(' ').toLowerCase());
+  if (conventional) return conventional;
+
+  const terms = words.filter(word => !connectingWords.has(word.toLowerCase()));
+  const level = terms.length > 1 && /^(?:\d{1,2}|[IVX]{1,4})$/.test(terms.at(-1)) ? terms.pop() : '';
+  if (terms.length === 1) return level ? `${terms[0].slice(0, 4)} ${level}` : terms[0].slice(0, 5);
+  const initials = terms.map(word => /^(?:[A-Z]{2,3}|[A-Za-z](?:\+\+|#))$/.test(word) ? word : word[0].toUpperCase()).join('');
+  return initials ? initials.slice(0, 5 - level.length) + level : name.slice(0, 5);
+}
+
 function events(vm) {
   const exams = vm.upcomingExams.map(exam => ({
     ...exam,
-    title: 'Exam: ' + exam.title,
     exactDate: exam.dateIso,
     roomShort: exam.room || '—',
     exam: true
   }));
-  return [...vm.classes, ...exams].map(event => ({
-    ...event,
-    session: periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1
-  })).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
-}
-
-function shortTitle(event) {
-  const words = event.title.trim().split(/\s+/);
-  const name = words.length <= 1 || event.title.length <= 8 ? event.title : words.map(word => [...word][0]).join('');
-  return event.exam ? 'Exam' : name;
+  return [...vm.classes, ...exams].map(event => {
+    const englishName = cleanStr(event.engName, 200);
+    const code = englishName ? '' : cleanStr(event.code, 32);
+    const name = englishName || code || withoutAccents(cleanStr(event.name, 200)) || 'Class';
+    return {
+      ...event,
+      title: event.exam ? 'Exam: ' + name : name,
+      shortTitle: event.exam ? 'Exam' : code || shortenCourseName(name),
+      showCourseCode: Boolean(!event.exam && code),
+      session: periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1
+    };
+  }).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
 }
 
 function agendaRow(event, active) {
@@ -79,7 +100,7 @@ export function renderStudio(vm, view, tz) {
         const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
         const details = matches.length > 1 ? `<span class="slot-count">+${matches.length - 1}</span>` : '';
         return `<div class="event${event === active ? ' active' : ''}">
-          <div class="slot-name"><span class="event-name">${escape(shortTitle(event))}</span>${details}</div>
+          <div class="slot-name"><span class="event-name${event.showCourseCode ? ' course-code' : ''}">${escape(event.shortTitle)}</span>${details}</div>
           <span class="event-room">${escape(event.roomShort)}</span>
         </div>`;
       }).join('')}</div>`;

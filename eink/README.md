@@ -11,6 +11,7 @@ Copy `../firmware/src/config.example.h` to `../firmware/src/config.h`. Set your 
 On the same Wi-Fi network, open the ESP32 address printed as `[web] http://...` in the 115200 baud serial console after resetting the board. Sign in as `admin` with the generated password printed on the same line. Keep the settings page on your trusted LAN.
 
 - **Agenda** and **Weekly calendar** use the approved 400 × 300 AI Studio layout with the actual schedule. **Server default** follows the existing auto, classes, exams, or note mode on the server.
+- Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.
 - Set the refresh interval to **0** to follow the server's timing, or choose a fixed interval from 1 to 480 minutes. **Refresh now** checks for a new frame without saving form changes.
 - The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the settings page is unavailable while the device sleeps. Reset the board to get a 60-second settings window. Saved preferences survive a reset.
 

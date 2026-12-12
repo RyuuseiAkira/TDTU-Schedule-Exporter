@@ -38,6 +38,7 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .grid .event.active { border-color: transparent }
 .grid .event-room { font-size: 11px; line-height: 1.15 }
 .slot-name { display: flex; align-items: baseline; justify-content: space-between; gap: 2px }
+.slot-name .course-code { font-size: 11px; letter-spacing: -.02em }
 .slot-count { flex: none; font-size: 11px }
 footer { border-top: 1.5px solid; padding-top: 6px; gap: 6px; font-size: 11px; line-height: 1.2 }
 .next-summary { flex: 1; min-width: 0; display: flex; gap: 4px; white-space: nowrap }

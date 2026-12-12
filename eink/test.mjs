@@ -210,6 +210,38 @@ test('studio: only the active class is highlighted, including at class boundarie
   }
 });
 
+test('studio: English names, compact weekly labels and missing English names', () => {
+  const at = new Date('2026-12-12T06:45:00+07:00');
+  const classes = [
+    { exactDate: '2026-12-12', periodStart: 1, name: 'Lập trình hướng đối tượng', engName: ' Object-Oriented Programming ' },
+    { exactDate: '2026-12-12', periodStart: 4, name: 'Cấu trúc dữ liệu và giải thuật', engName: 'Data Structures & Algorithms' },
+    { exactDate: '2026-12-12', periodStart: 7, name: 'Môn học', engName: '  ', code: '501042' },
+    { exactDate: '2026-12-13', periodStart: 1, name: 'Môn học', engName: 'Calculus II' },
+    { exactDate: '2026-12-13', periodStart: 4, name: 'Pháp luật đại cương' },
+    { exactDate: '2026-12-13', periodStart: 7, name: 'Môn học', engName: 'Database Management Systems' },
+    { exactDate: '2026-12-13', periodStart: 10, name: 'Môn học', engName: 'C++ Programming' }
+  ].map(event => ({ ...event, periodEnd: event.periodStart + 1 }));
+  const exams = [{
+    name: 'Mạng máy tính', engName: 'Computer Networks', start: '2026-12-12T15:25:00', end: '2026-12-12T17:05:00'
+  }];
+  const config = sanitizeConfig({ display: { titleFormat: 'vi' } });
+  const vm = buildViewModel({ classes, exams }, config, at);
+  const agenda = renderStudio(vm, 'agenda', config.tz);
+  assert.match(agenda, /class="event-name">Object-Oriented Programming</);
+  assert.match(agenda, /class="event-name">Data Structures &amp; Algorithms</);
+  assert.match(agenda, /class="event-name">501042</);
+  assert.match(agenda, /class="next-label">Object-Oriented Programming</);
+  assert.doesNotMatch(agenda, /Lập trình hướng đối tượng/);
+
+  const weekly = renderStudio(vm, 'weekly', config.tz);
+  const labels = [...weekly.matchAll(/class="event-name(?: course-code)?">([^<]+)/g)].map(match => match[1]);
+  assert.deepEqual(labels, ['OOP', 'DSA', '501042', 'Exam', 'Calc II', 'PLDC', 'DBMS', 'C++P']);
+  const examAgenda = renderStudio(buildViewModel({ exams }, config, at), 'agenda', config.tz);
+  assert.match(examAgenda, /class="event-name">Exam: Computer Networks</);
+  const fallbackAgenda = renderStudio(buildViewModel({ classes: [classes[4]] }, config, at), 'agenda', config.tz);
+  assert.match(fallbackAgenda, /class="event-name">Phap luat dai cuong</);
+});
+
 test('sync: a failed exam tab preserves exams, and an overlapping import wins', async () => {
   const dataDir = makeTmpDir();
   const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1 } });
