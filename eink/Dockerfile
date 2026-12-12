@@ -36,6 +36,8 @@ COPY lib/locales/vi.mjs /app/lib/locales/vi.mjs
 
 # Copy minimal headless server & CLI
 COPY eink/*.mjs /app/eink/
+COPY eink/studio.css /app/eink/studio.css
+COPY eink/fonts /app/eink/fonts
 COPY eink/config.example.json /app/eink/config.example.json
 
 RUN mkdir -p /data && touch /data/.keep && chown -R node:node /app /data

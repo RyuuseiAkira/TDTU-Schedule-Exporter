@@ -68,9 +68,9 @@ function sendJson(res, status, data) {
 
 export function createEinkServer({ configPath = null, envPath = null, cliOverrides = {} } = {}) {
   let state = loadConfig({ configPath, envPath, cliOverrides });
+  const frames = new Map();
+  const rendering = new Map();
   let cachedFrame = null;
-  let cachedAt = 0;
-  let renderInFlight = null;
   let syncInFlight = null;
   let cronTimer = null;
 
@@ -82,7 +82,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
   function invalidateCache() {
     cachedFrame = null;
-    cachedAt = 0;
+    frames.clear();
+    rendering.clear();
   }
 
   function checkApiAuth(req) {
@@ -109,12 +110,13 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     return false;
   }
 
-  async function getFreshFrame({ force = false, modeOverride = '', atIso = '' } = {}) {
+  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '' } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
-    if (!force && !customQuery && cachedFrame && (Date.now() - cachedAt) < FRAME_TTL_MS) {
-      return cachedFrame;
+    const saved = frames.get(view);
+    if (!force && !customQuery && saved && (Date.now() - saved.at) < FRAME_TTL_MS) {
+      return saved.frame;
     }
-    if (!customQuery && renderInFlight) return renderInFlight;
+    if (!customQuery && rendering.has(view)) return rendering.get(view);
 
     const task = (async () => {
       reloadFromDisk();
@@ -126,25 +128,26 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           }, path.dirname(state.configPath))
         : state.config;
       const now = atIso ? new Date(atIso) : new Date();
-      const frame = await renderFrame({
+        return renderFrame({
         store,
         config: effectiveConfig,
         secrets: state.secrets,
-        now: Number.isFinite(now.getTime()) ? now : new Date()
+          now: Number.isFinite(now.getTime()) ? now : new Date(),
+          view
       });
-      if (!customQuery) {
-        cachedFrame = frame;
-        cachedAt = Date.now();
-      }
-      return frame;
     })();
 
     if (!customQuery) {
-      renderInFlight = task;
+      rendering.set(view, task);
       try {
-        return await task;
+        const frame = await task;
+        if (rendering.get(view) === task) {
+          frames.set(view, { at: Date.now(), frame });
+          cachedFrame = frame;
+        }
+        return frame;
       } finally {
-        renderInFlight = null;
+        if (rendering.get(view) === task) rendering.delete(view);
       }
     }
     return task;
@@ -212,7 +215,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && pathname === '/api/schedule.bin') {
         if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
-        const frame = await getFreshFrame();
+        const view = url.searchParams.get('view') || '';
+        if (view && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        const frame = await getFreshFrame({ view });
         const headers = {
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(frame.bin.length),
@@ -245,7 +250,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         }
         const modeOverride = url.searchParams.get('mode') || '';
         const atIso = url.searchParams.get('at') || '';
-        const frame = await getFreshFrame({ modeOverride, atIso });
+        const view = url.searchParams.get('view') || '';
+        if (view && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        const frame = await getFreshFrame({ modeOverride, atIso, view });
         res.writeHead(200, {
           'Content-Type': 'image/png',
           'Content-Length': String(frame.png.length),

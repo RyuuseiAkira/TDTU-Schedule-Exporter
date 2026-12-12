@@ -3,10 +3,11 @@ import { pngToEinkFrame } from './bitmap.mjs';
 import { withBrowser } from './browser.mjs';
 import { buildViewModel } from './schedule-logic.mjs';
 import { renderHtml } from './template.mjs';
+import { renderStudio } from './studio.mjs';
 
-export async function renderFrame({ store, config, secrets = {}, now = new Date() }) {
+export async function renderFrame({ store, config, secrets = {}, now = new Date(), view = '' }) {
   const vm = buildViewModel(store, config, now);
-  const html = renderHtml(vm, config.display);
+  const html = view ? renderStudio(vm, view, config.tz) : renderHtml(vm, config.display);
   const { width, height, threshold, invertBits } = config.display;
 
   const rawPng = await withBrowser({
@@ -22,6 +23,7 @@ export async function renderFrame({ store, config, secrets = {}, now = new Date(
     try {
       const page = await context.newPage();
       await page.setContent(html, { waitUntil: 'load' });
+      await page.evaluate(() => document.fonts.ready);
       return await page.screenshot({
         type: 'png',
         clip: { x: 0, y: 0, width, height }
@@ -41,7 +43,7 @@ export async function renderFrame({ store, config, secrets = {}, now = new Date(
   return {
     ...frame,
     refreshAfterSec: vm.refreshAfterSec,
-    mode: vm.resolvedView,
+    mode: view || vm.resolvedView,
     viewModel: vm,
     renderedAt: now.toISOString()
   };

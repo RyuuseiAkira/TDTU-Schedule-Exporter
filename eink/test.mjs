@@ -298,6 +298,20 @@ test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 
     const pngBuf = Buffer.from(await rPng.arrayBuffer());
     assert.equal(pngBuf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 
+    const headers = { 'X-Device-Token': 'test-device-secret' };
+    const agenda = await fetch(`${base}/api/schedule.bin?view=agenda`, { headers });
+    assert.equal(agenda.status, 200);
+    assert.equal(agenda.headers.get('x-display-mode'), 'agenda');
+    assert.equal((await agenda.arrayBuffer()).byteLength, 15000);
+    const switched = { ...headers, 'If-None-Match': agenda.headers.get('etag') };
+    const weekly = await fetch(`${base}/api/schedule.bin?view=weekly`, { headers: switched });
+    assert.equal(weekly.status, 200);
+    assert.equal(weekly.headers.get('x-display-mode'), 'weekly');
+    assert.notEqual(weekly.headers.get('etag'), agenda.headers.get('etag'));
+    assert.equal((await weekly.arrayBuffer()).byteLength, 15000);
+    assert.equal((await fetch(`${base}/api/schedule.bin?view=agenda`, { headers: switched })).status, 304);
+    assert.equal((await fetch(`${base}/api/schedule.bin?view=unknown`, { headers })).status, 400);
+
     // Remote override -> invalidates ETag
     const ov = await fetch(`${base}/api/override`, {
       method: 'POST',

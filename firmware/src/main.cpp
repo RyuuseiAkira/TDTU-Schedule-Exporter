@@ -1,6 +1,8 @@
 // firmware/src/main.cpp — C++ / Arduino ESP32-S3 / GxEPD2 4.2" 400x300 thin client (ETag 304, NVS, X-Refresh-After deep sleep, HTTP/HTTPS + Update.h OTA).
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WebServer.h>
+#include <esp_random.h>
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -33,9 +35,11 @@ static uint32_t clampSleepSec(long raw) {
   return static_cast<uint32_t>(raw);
 }
 
+#include "settings.inc"
+
 static void enterDeepSleep(uint32_t seconds) {
   uint32_t bounded = clampSleepSec(seconds);
-  Serial.printf("[sleep] entering deep sleep for %u s\n", bounded);
+  Serial.printf("[sleep] entering deep sleep for %lu s\n", static_cast<unsigned long>(bounded));
   Serial.flush();
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
@@ -45,7 +49,7 @@ static void enterDeepSleep(uint32_t seconds) {
 
 static bool connectWifi() {
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(false);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED) {
@@ -297,14 +301,9 @@ static void drawFrameAndHibernate(const uint8_t* bitmap) {
   SPI.end();
 }
 
-void setup() {
-  Serial.begin(115200);
-  delay(80);
-  Serial.printf("\n[boot] tdtu-eink fw=%s\n", FW_VERSION);
-
-  if (!connectWifi()) {
-    enterDeepSleep(FAIL_SLEEP_SEC);
-  }
+static uint32_t refreshFrame() {
+  refreshStatus = "Schedule refresh failed. The panel keeps its previous frame.";
+  if (WiFi.status() != WL_CONNECTED) return FAIL_SLEEP_SEC;
 
   const char* rootCa = SERVER_ROOT_CA;
   if (startsWithIgnoreCase(SERVER_BASE_URL, "https://") && rootCa != nullptr && rootCa[0] != '\0') {
@@ -313,21 +312,23 @@ void setup() {
       configTime(0, 0, "pool.ntp.org", "time.nist.gov");
       if (!getLocalTime(&clockTime, 5000)) {
         Serial.println("[tls] time sync failed");
-        enterDeepSleep(FAIL_SLEEP_SEC);
+        return FAIL_SLEEP_SEC;
       }
     }
   }
 
-  prefs.begin("eink", false);
   String lastEtag = prefs.getString("etag", "");
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
   HttpTransport transport;
   String url = buildServerUrl("/api/schedule.bin");
+  if (settings.view != 2) {
+    url += "?view=";
+    url += views[settings.view];
+  }
 
   if (!transport.begin(url)) {
-    prefs.end();
-    enterDeepSleep(FAIL_SLEEP_SEC);
+    return FAIL_SLEEP_SEC;
   }
 
   const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode" };
@@ -340,6 +341,7 @@ void setup() {
   Serial.printf("[http] GET /api/schedule.bin -> %d\n", code);
 
   if (code == HTTP_CODE_NOT_MODIFIED || code == HTTP_CODE_OK) {
+    bool frameOk = code == HTTP_CODE_NOT_MODIFIED;
     String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
 
@@ -350,17 +352,16 @@ void setup() {
       int contentLen = transport.http.getSize();
       if (contentLen != EPD_BUF_SIZE) {
         Serial.printf("[http] unexpected payload size=%d expected=%d\n", contentLen, EPD_BUF_SIZE);
-        nextSleepSec = FAIL_SLEEP_SEC;
       } else {
         WiFiClient* stream = transport.http.getStreamPtr();
         if (stream != nullptr && readExactBytes(*stream, frameBuffer, EPD_BUF_SIZE, HTTP_TIMEOUT_MS)) {
           Serial.printf("[epd] drawing %d bytes etag=%s mode=%s\n",
             EPD_BUF_SIZE, newEtag.c_str(), transport.http.header("X-Display-Mode").c_str());
           drawFrameAndHibernate(frameBuffer);
+          frameOk = true;
           if (newEtag.length() > 0) prefs.putString("etag", newEtag);
         } else {
           Serial.println("[http] short read on bitmap stream");
-          nextSleepSec = FAIL_SLEEP_SEC;
         }
       }
     } else {
@@ -374,16 +375,34 @@ void setup() {
       tryOtaUpdate(serverFw);
     }
 
-    prefs.end();
-    enterDeepSleep(nextSleepSec);
+    if (!frameOk) return FAIL_SLEEP_SEC;
+    refreshStatus = "Display is up to date.";
+    return settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
   }
 
   Serial.printf("[http] request failed code=%d err=%s\n", code, transport.http.errorToString(code).c_str());
   transport.end();
-  prefs.end();
-  enterDeepSleep(FAIL_SLEEP_SEC);
+  return FAIL_SLEEP_SEC;
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(80);
+  Serial.printf("\n[boot] tdtu-eink fw=%s\n", FW_VERSION);
+  connectWifi();
+  if (prefs.begin("eink", false)) startSettingsServer();
+  nextRefreshAt = millis();
 }
 
 void loop() {
-  // Never reached; device deep-sleeps at the end of setup().
+  settingsServer.handleClient();
+  if (static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
+    const uint32_t delaySec = refreshFrame();
+    nextRefreshAt = millis() + delaySec * 1000;
+  }
+  if (settings.deepSleep && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
+    const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
+    if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
+  }
+  delay(5);
 }
