@@ -12,7 +12,7 @@ For PlatformIO, copy `../firmware/src/config.example.h` to `../firmware/src/conf
 
 On the same Wi-Fi network, open the ESP32 address printed as `[web] http://...` in the 115200 baud serial console after resetting the board. Sign in as `admin` with the generated password printed on the same line. Keep the settings page on your trusted LAN.
 
-If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password. Hold BOOT for five seconds while the firmware is running to open setup manually. The next normal boot redraws the timetable even if the server frame is unchanged.
+If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password. To open setup manually, hold BOOT while the device is awake until the LED turns red, after about five seconds. Release BOOT at red. The LED stays red while the setup hotspot is active. The next normal boot redraws the timetable even if the server frame is unchanged.
 
 - **Agenda** and **Weekly calendar** use the approved 400 × 300 AI Studio layout with the actual schedule. **Server default** follows the existing auto, classes, exams, or note mode on the server.
 - Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.

@@ -141,7 +141,7 @@ static void drawSetupPortalScreen() {
     display.print("Login: admin / same pass");
 
     display.setCursor(24, 260);
-    display.print("Hold BOOT 5s anytime");
+    display.print("Red LED = setup active");
   } while (display.nextPage());
   display.hibernate();
   SPI.end();
@@ -193,7 +193,6 @@ static void startSetupPortal() {
 
   dnsServer.stop();
   dnsServer.start(53, "*", apIp);
-  drawSetupPortalScreen();
 
   formToken = randomToken();
   setupApMode = true;
@@ -202,6 +201,8 @@ static void startSetupPortal() {
 
   registerRoutes();
   settingsServer.begin();
+  setRgbLed(24, 0, 0);
+  drawSetupPortalScreen();
 }
 
 static void showSettings() {
@@ -253,7 +254,7 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
 <label><input type="checkbox" name="sleep" value="1")HTML");
   if (settings.deepSleep) page += F(" checked");
   page += F(R"HTML(> Deep sleep between refreshes</label>
-<p><small>BOOT: tap = force partial refresh, hold 1s = toggle Agenda/Weekly, hold 5s = Setup AP</small></p>
+<p><small>BOOT: tap to refresh, release at blue to switch views, or keep holding until red to open setup.</small></p>
 <button name="action" value="save">)HTML");
   page += setupApMode ? F("Save &amp; Connect") : F("Save &amp; Refresh");
   page += F("</button>");

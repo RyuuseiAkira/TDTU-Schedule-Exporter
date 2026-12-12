@@ -62,11 +62,11 @@ static bool startsWithIgnoreCase(const String& str, const char* prefix) {
   return true;
 }
 
-#include "settings.h"
-
 static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
   neopixelWrite(RGB_LED_PIN, r, g, b);
 }
+
+#include "settings.h"
 
 struct ScopedGreenLed {
   bool on;
@@ -452,7 +452,6 @@ void loop() {
       const uint32_t held = millis() - bootLowSince;
       if (held >= 5000) {
         bootLowSince = 0;
-        setRgbLed(0, 0, 0);
         startSetupPortal();
         return;
       }
