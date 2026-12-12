@@ -256,6 +256,78 @@ test('server: a cached frame expires when the class-start minute begins', async 
   }
 });
 
+test('server: native schedule data is authenticated and changes at a class start without Chromium', async () => {
+  const tmp = makeTmpDir();
+  const previous = { DEVICE_TOKEN: process.env.DEVICE_TOKEN, CHROMIUM_PATH: process.env.CHROMIUM_PATH };
+  process.env.DEVICE_TOKEN = 'native-test-device';
+  process.env.CHROMIUM_PATH = path.join(tmp, 'unlaunchable-browser');
+  fs.writeFileSync(process.env.CHROMIUM_PATH, '');
+  const realDate = Date;
+  let now = Date.parse('2026-12-12T09:28:00+07:00');
+  globalThis.Date = class extends realDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+  const srv = createEinkServer({
+    configPath: path.join(tmp, 'config.json'),
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir: tmp, tz: 'Asia/Ho_Chi_Minh' }
+  });
+  try {
+    const { port } = await srv.start({ runInitialSync: false });
+    saveIngestedSchedule(tmp, { classes: [
+      { name: 'Lập trình hướng đối tượng', engName: 'Object-Oriented Programming', exactDate: '2026-12-12',
+        dayOfWeek: 6, periodStart: 4, periodEnd: 6, room: 'A401' },
+      { name: 'Pháp luật đại cương', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 5, periodEnd: 6 }
+    ] });
+    const url = `http://127.0.0.1:${port}/api/schedule.json`;
+    const headers = { 'X-Device-Token': process.env.DEVICE_TOKEN };
+    assert.equal((await fetch(url + '?view=agenda')).status, 401);
+    assert.equal((await fetch(url + '?view=unknown', { headers })).status, 400);
+
+    const agenda = await fetch(url + '?view=agenda', { headers });
+    const tag = agenda.headers.get('etag');
+    assert.equal(agenda.status, 200);
+    assert.match(agenda.headers.get('content-type'), /^application\/json/);
+    assert.equal(agenda.headers.get('x-display-mode'), 'agenda');
+    assert.ok(agenda.headers.get('x-firmware-version'));
+    const data = await agenda.json();
+    assert.equal(data.version, 1);
+    assert.equal(data.selectedDay, 5);
+    assert.equal(data.next.title, 'Object-Oriented Programming');
+    assert.deepEqual(data.groups[0].rows.map(({ title, active }) => [title, active]), [
+      ['Object-Oriented Programming', false], ['Phap luat dai cuong', false]
+    ]);
+
+    now += 5000;
+    const conditional = { ...headers, 'If-None-Match': tag };
+    const cached = await fetch(url + '?view=agenda', { headers: conditional });
+    assert.equal(cached.status, 304);
+    assert.equal(await cached.text(), '');
+    assert.equal(cached.headers.get('etag'), tag);
+    assert.equal(Number(cached.headers.get('x-refresh-after')), Number(agenda.headers.get('x-refresh-after')) - 5);
+    const weekly = await fetch(url + '?view=weekly', { headers: conditional });
+    assert.equal(weekly.status, 200);
+    assert.deepEqual((await weekly.json()).columns[5][1], {
+      title: 'OOP', room: 'A401', active: false, code: false, overflow: 1
+    });
+
+    now += 115000;
+    const changed = await fetch(url + '?view=agenda', { headers: conditional });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get('etag'), tag);
+    const active = await changed.json();
+    assert.deepEqual(active.groups[0].rows.map(row => row.active), [true, false]);
+    assert.equal(active.next.title, 'Phap luat dai cuong');
+  } finally {
+    globalThis.Date = realDate;
+    await srv.stop();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('server: production requires a device token unless private LAN access is explicit', async t => {
   const tmp = makeTmpDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

@@ -3,10 +3,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { computeEtag } from './bitmap.mjs';
 import { applyMutableConfigPatch, loadConfig, loadPersistedConfig, persistConfig, sanitizeConfig } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
-import { nowParts } from './schedule-logic.mjs';
+import { buildViewModel, nowParts } from './schedule-logic.mjs';
 import { loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
+import { buildStudioPayload } from './studio.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap on JSON POSTs
 const MAX_FIRMWARE_BYTES = 16 * 1024 * 1024;
@@ -236,14 +238,22 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         });
       }
 
-      if (method === 'GET' && pathname === '/api/schedule.bin') {
+      if (method === 'GET' && ['/api/schedule.bin', '/api/schedule.json'].includes(pathname)) {
+        const native = pathname === '/api/schedule.json';
+        if (native) reloadFromDisk();
         if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
         const view = url.searchParams.get('view') || '';
-        if (view && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
-        const frame = await getFreshFrame({ view });
+        if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        let frame;
+        if (native) {
+          const now = new Date();
+          const vm = buildViewModel(loadScheduleStore(state.config.dataDir), state.config, now);
+          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz));
+          frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
+        } else {
+          frame = await getFreshFrame({ view });
+        }
         const headers = {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(frame.bin.length),
           'ETag': frame.etag,
           'X-Refresh-After': String(secondsUntilRefresh(frame)),
           'X-Display-Mode': frame.mode,
@@ -252,17 +262,15 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         };
         const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
         if (ifNoneMatch && ifNoneMatch === frame.etag) {
-          res.writeHead(304, {
-            'ETag': frame.etag,
-            'X-Refresh-After': headers['X-Refresh-After'],
-            'X-Display-Mode': frame.mode,
-            'X-Firmware-Version': state.config.firmware.version,
-            'Cache-Control': 'no-cache'
-          });
+          res.writeHead(304, headers);
           res.end();
           return;
         }
-        res.writeHead(200, headers);
+        res.writeHead(200, {
+          ...headers,
+          'Content-Type': native ? 'application/json; charset=utf-8' : 'application/octet-stream',
+          'Content-Length': frame.bin.length
+        });
         res.end(frame.bin);
         return;
       }

@@ -14,13 +14,15 @@ On the same Wi-Fi network, open the ESP32 address printed as `[web] http://...` 
 
 If Wi-Fi isn’t configured or can’t connect, the panel shows the setup network and a fresh password. Join that network, open `http://192.168.1.1/`, and sign in as `admin` with the same password. To open setup manually, hold BOOT while the device is awake until the LED turns red, after about five seconds. Release BOOT at red. The LED stays red while the setup hotspot is active. The next normal boot redraws the timetable even if the server frame is unchanged.
 
-- **Agenda** and **Weekly calendar** use the approved 400 × 300 AI Studio layout with the actual schedule. **Server default** follows the existing auto, classes, exams, or note mode on the server.
+- **Agenda** and **Weekly calendar** draw the 400 × 300 schedule on the ESP32 from the server's schedule data. **Server default** downloads a bitmap for the server's auto, classes, exams, or note mode.
 - Agenda and Weekly prefer the English names supplied by the portal. The weekly grid uses short names like OOP for Object-Oriented Programming. If an English name is missing, the display uses the course code or the original name with accents removed.
 - Set the refresh interval to **0** to follow the server's timing, or choose a fixed interval from 1 to 480 minutes. **Refresh now** checks for a new frame without saving form changes.
 - Three red blinks mean the schedule fetch failed. The panel keeps its last frame.
 - The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the settings page is unavailable while the device sleeps. Reset the board to get a 60-second settings window. Saved preferences survive a reset.
 
-Update the server alongside the firmware. To inspect the one-bit screen from the server, open `/api/preview.png?view=agenda` or `/api/preview.png?view=weekly` with the configured device token.
+Rebuild Docker with `docker compose up -d --build` before flashing the updated ESP32 firmware. The server still handles portal sign-in and sync. Older firmware can continue using `/api/schedule.bin`.
+
+With the configured device token in the `X-Device-Token` header, use `/api/schedule.json?view=agenda` or `?view=weekly` to inspect the versioned schedule data. The existing `/api/preview.png` route with the same view parameter shows the server-rendered reference layout.
 
 For each update, build with a new `FW_VERSION`, copy the binary into the data volume under a versioned filename, and set `firmware.version` and `firmware.binPath` together in `config.json`. The device remembers the last image it installed, so it skips that image if its advertised version still disagrees after reboot.
 

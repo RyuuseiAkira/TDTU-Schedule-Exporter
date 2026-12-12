@@ -15,6 +15,7 @@
 #include <Fonts/FreeMonoBold9pt7b.h>
 #include <memory>
 #include <time.h>
+#include "schedule_view.h"
 
 #ifndef SERVER_ROOT_CA
 #define SERVER_ROOT_CA nullptr
@@ -42,6 +43,8 @@ static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
 static uint8_t frameBuffer[EPD_BUF_SIZE];
 static Preferences prefs;
 static bool displayStateKnown = false;
+static RTC_DATA_ATTR uint8_t panelView = 255;
+static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
 
 static uint32_t clampSleepSec(long raw) {
   if (raw < MIN_SLEEP_SEC) return MIN_SLEEP_SEC;
@@ -327,7 +330,7 @@ static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = false) {
   display.init(115200, !usePartial, 2, false);
   display.setRotation(0);
   display.setFullWindow();
-  // Server sends 1=WHITE, 0=BLACK (invert=false, mirror_y=false, pgm=false since frameBuffer is in RAM).
+  // Both frame sources use 1=WHITE, 0=BLACK and are stored in RAM.
   display.writeImage(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   display.refresh(usePartial);
   // Sync SSD1683 previous-frame RAM so subsequent partial updates stay ghost-free.
@@ -363,12 +366,15 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
     }
   }
 
-  String lastEtag = displayStateKnown ? prefs.getString("etag", "") : String();
+  const bool native = settings.view != 2;
+  const char* route = native ? "/api/schedule.json" : "/api/schedule.bin";
+  const char* etagKey = native ? "jsonEtag" : "etag";
+  String lastEtag = displayStateKnown && panelView == settings.view ? prefs.getString(etagKey, "") : String();
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
   HttpTransport transport;
-  String url = buildServerUrl("/api/schedule.bin");
-  if (settings.view != 2) {
+  String url = buildServerUrl(route);
+  if (native) {
     url += "?view=";
     url += views[settings.view];
   }
@@ -384,10 +390,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   if (!force && lastEtag.length() > 0) transport.http.addHeader("If-None-Match", lastEtag);
 
   int code = transport.http.GET();
-  Serial.printf("[http] GET /api/schedule.bin -> %d\n", code);
+  Serial.printf("[http] GET %s -> %d\n", route, code);
 
   if (code == HTTP_CODE_NOT_MODIFIED || code == HTTP_CODE_OK) {
-    bool frameOk = code == HTTP_CODE_NOT_MODIFIED;
+    bool frameOk = false;
     String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
 
@@ -396,23 +402,38 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
 
     if (code == HTTP_CODE_OK) {
       int contentLen = transport.http.getSize();
-      if (contentLen != EPD_BUF_SIZE) {
-        Serial.printf("[http] unexpected payload size=%d expected=%d\n", contentLen, EPD_BUF_SIZE);
+      const bool validSize = native ? contentLen > 0 && contentLen <= static_cast<int>(ScheduleView::MaxPayload)
+                                    : contentLen == EPD_BUF_SIZE;
+      if (!validSize) {
+        Serial.printf("[http] unexpected payload size=%d\n", contentLen);
       } else {
         WiFiClient* stream = transport.http.getStreamPtr();
-        if (stream != nullptr && readExactBytes(*stream, frameBuffer, EPD_BUF_SIZE, HTTP_TIMEOUT_MS)) {
-          Serial.printf("[epd] drawing %d bytes etag=%s mode=%s\n",
-            EPD_BUF_SIZE, newEtag.c_str(), transport.http.header("X-Display-Mode").c_str());
-          drawFrameAndHibernate(frameBuffer, partial);
-          displayStateKnown = true;
-          frameOk = true;
-          if (newEtag.length() > 0) prefs.putString("etag", newEtag);
+        if (stream != nullptr && readExactBytes(*stream, frameBuffer, contentLen, HTTP_TIMEOUT_MS)) {
+          if (native) {
+            frameBuffer[contentLen] = '\0';
+            GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
+            frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), contentLen, settings.view == 1);
+            if (frameOk) drawFrameAndHibernate(canvas.getBuffer(), partial);
+            else Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
+          } else {
+            drawFrameAndHibernate(frameBuffer, partial);
+            frameOk = true;
+          }
+          if (frameOk) {
+            Serial.printf("[epd] drew %s mode=%s\n", native ? "native frame" : "server bitmap",
+              transport.http.header("X-Display-Mode").c_str());
+            displayStateKnown = true;
+            panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
+              ? settings.view : 255;
+          }
         } else {
-          Serial.println("[http] short read on bitmap stream");
+          Serial.println("[http] short read on schedule stream");
         }
       }
     } else {
-      Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
+      frameOk = !force && lastEtag.length() > 0 && newEtag == lastEtag;
+      if (frameOk) Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
+      else Serial.println("[http] unexpected 304");
     }
 
     transport.end();

@@ -60,17 +60,17 @@ function events(vm) {
   }).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
 }
 
-function agendaRow(event, active) {
-  return `<div class="event${active ? ' active' : ''}">
-    <div class="event-time">${escape(event.startTime)} – ${escape(event.endTime || '—')}
-      <span>${event.exam ? 'EXAM' : 'SES ' + event.session}${active ? ' · NOW' : ''}</span>
+function agendaRow(event) {
+  return `<div class="event${event.active ? ' active' : ''}">
+    <div class="event-time">${escape(event.start)} – ${escape(event.end)}
+      <span>${event.session}${event.active ? ' · NOW' : ''}</span>
     </div>
     <div class="event-name">${escape(event.title)}</div>
-    <span class="event-room">${escape(event.roomShort)}</span>
+    <span class="event-room">${escape(event.room)}</span>
   </div>`;
 }
 
-export function renderStudio(vm, view, tz) {
+export function buildStudioView(vm, view, tz) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
   const active = today.find(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
@@ -83,59 +83,93 @@ export function renderStudio(vm, view, tz) {
   const sunday = days[6].iso;
   const weekTitle = monday.slice(0, 7) === sunday.slice(0, 7)
     ? dayLabel(monday) + '–' + dateNum(sunday) : dayLabel(monday) + '–' + dayLabel(sunday);
-  const weekly = view === 'weekly';
-  const strip = days.map(({ name, iso }) =>
-    `<span${iso === vm.todayIso ? ' class="selected" aria-current="date"' : ''}>${name[0]} ${dateNum(iso)}</span>`
-  ).join('');
   const syncDate = new Date(vm.sync.lastSuccessAt);
   const sync = Number.isFinite(syncDate.getTime()) ? 'Sync ' + nowParts(syncDate, tz).hhmm : 'Awaiting sync';
+  const weekly = view === 'weekly';
+  const model = {
+    title: weekly ? weekTitle : todayName + ', ' + dayLabel(vm.todayIso),
+    count: today.length + (today.length === 1 ? ' Class' : ' Classes'),
+    days: days.map(({ name, iso }) => `${name[0]} ${dateNum(iso)}`),
+    selectedDay: days.findIndex(day => day.iso === vm.todayIso),
+    sync,
+    next: next ? {
+      time: (next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · ') + next.startTime,
+      title: next.title,
+      room: next.roomShort
+    } : null
+  };
 
-  let content;
+  const displayEvent = (event, title) => ({ title, room: event.roomShort, active: event === active });
   if (weekly) {
-    const columns = days.map(({ iso }) => {
+    model.columns = days.map(({ iso }) => {
       const day = list.filter(event => event.exactDate === iso);
-      return `<div class="day-column">${periods.map((_, i) => {
+      return periods.map((_, i) => {
         const matches = day.filter(event => event.session === i + 1);
-        if (!matches.length) return '<div></div>';
+        if (!matches.length) return null;
         const event = matches.includes(active) ? active : matches.includes(next) ? next : matches[0];
-        const details = matches.length > 1 ? `<span class="slot-count">+${matches.length - 1}</span>` : '';
-        return `<div class="event${event === active ? ' active' : ''}">
-          <div class="slot-name"><span class="event-name${event.showCourseCode ? ' course-code' : ''}">${escape(event.shortTitle)}</span>${details}</div>
-          <span class="event-room">${escape(event.roomShort)}</span>
-        </div>`;
-      }).join('')}</div>`;
-    }).join('');
-    const axis = periods.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('');
-    content = `<section class="week-grid">
-      <div class="days"><span class="axis">SES</span>${strip}</div>
-      <div class="grid"><div class="day-column">${axis}</div>${columns}</div>
-    </section>`;
+        return { ...displayEvent(event, event.shortTitle), code: event.showCourseCode, overflow: matches.length - 1 };
+      });
+    });
   } else {
     const tomorrow = list.filter(event => event.exactDate === vm.tomorrowIso);
-    const group = (items, title, limit, empty) => {
-      const overflow = items.length - limit;
-      return `<section class="agenda-group"><div class="group-label"><h2>${title}</h2>
-        ${overflow > 0 ? `<b>+${overflow} more</b>` : ''}</div>
-        ${items.length ? items.slice(0, limit).map(event => agendaRow(event, event === active)).join('')
-          : `<div class="empty">${empty}</div>`}</section>`;
-    };
+    const group = (items, title, limit, empty) => ({
+      title, empty, overflow: Math.max(0, items.length - limit),
+      rows: items.slice(0, limit).map(event => ({
+        ...displayEvent(event, event.title),
+        start: event.startTime,
+        end: event.endTime || '—',
+        session: event.exam ? 'EXAM' : 'SES ' + event.session
+      }))
+    });
     const ordered = [...today.filter(event => event.endMin > vm.now.minutesOfDay), ...today.filter(event => event.endMin <= vm.now.minutesOfDay)];
-    content = `<div class="days">${strip}</div>
-      <div class="agenda">
-        ${group(ordered, `Today · ${todayName} ${dateNum(vm.todayIso)}`, tomorrow.length ? 3 : 4, 'No classes scheduled')}
-        ${group(tomorrow, `Tomorrow · ${tomorrowName} ${dateNum(vm.tomorrowIso)}`, today.length <= 2 ? 2 : 1, 'No classes tomorrow')}
-      </div>`;
+    model.groups = [
+      group(ordered, `Today · ${todayName} ${dateNum(vm.todayIso)}`, tomorrow.length ? 3 : 4, 'No classes scheduled'),
+      group(tomorrow, `Tomorrow · ${tomorrowName} ${dateNum(vm.tomorrowIso)}`, today.length <= 2 ? 2 : 1, 'No classes tomorrow')
+    ];
   }
+  return model;
+}
+
+export function buildStudioPayload(vm, view, tz) {
+  const model = buildStudioView(vm, view, tz);
+  // The panel fonts cover printable ASCII. Keep English names and readable fallbacks.
+  return JSON.stringify({ version: 1, view, ...model }, (key, value) => typeof value === 'string'
+    ? withoutAccents(value).replace(/[–—]/g, '-').replaceAll('·', '.').replace(/[^ -~]/gu, '?').slice(0, key === 'room' ? 40 : 200)
+    : value);
+}
+
+export function renderStudio(vm, view, tz) {
+  const { title, count, days, selectedDay, sync, next, columns, groups } = buildStudioView(vm, view, tz);
+  const strip = days.map((label, i) =>
+    `<span${i === selectedDay ? ' class="selected" aria-current="date"' : ''}>${label}</span>`
+  ).join('');
+  const weekly = view === 'weekly';
+  const content = weekly ? `<section class="week-grid">
+    <div class="days"><span class="axis">SES</span>${strip}</div>
+    <div class="grid">
+      <div class="day-column">${periods.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('')}</div>
+      ${columns.map(day => `<div class="day-column">${day.map(event => event
+        ? `<div class="event${event.active ? ' active' : ''}">
+          <div class="slot-name"><span class="event-name${event.code ? ' course-code' : ''}">${escape(event.title)}</span>${event.overflow ? `<span class="slot-count">+${event.overflow}</span>` : ''}</div>
+          <span class="event-room">${escape(event.room)}</span>
+        </div>` : '<div></div>').join('')}</div>`).join('')}
+    </div>
+  </section>` : `<div class="days">${strip}</div>
+    <div class="agenda">${groups.map(group =>
+      `<section class="agenda-group"><div class="group-label"><h2>${group.title}</h2>
+        ${group.overflow ? `<b>+${group.overflow} more</b>` : ''}</div>
+        ${group.rows.length ? group.rows.map(agendaRow).join('') : `<div class="empty">${group.empty}</div>`}
+      </section>`).join('')}</div>`;
 
   const nextLabel = next
-    ? `<span>${next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · '}${escape(next.startTime)}</span>
+    ? `<span>${escape(next.time)}</span>
        <span class="next-label">${escape(next.title)}</span>
-       <span class="event-room next-room">· ${escape(next.roomShort)}</span>`
+       <span class="event-room next-room">· ${escape(next.room)}</span>`
     : '<span class="next-label">No upcoming classes</span>';
   return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${fonts}${css}</style>
     <main class="${weekly ? 'weekly' : 'daily'}">
-      <header><h1>${weekly ? weekTitle : todayName + ', ' + dayLabel(vm.todayIso)}</h1>
-        <div><span>${today.length} ${today.length === 1 ? 'Class' : 'Classes'}</span><b class="badge">TDTU</b></div>
+      <header><h1>${title}</h1>
+        <div><span>${count}</span><b class="badge">TDTU</b></div>
       </header>
       ${content}
       <footer><span class="badge">Next</span><span class="next-summary">${nextLabel}</span><span class="sync">${sync}</span></footer>
