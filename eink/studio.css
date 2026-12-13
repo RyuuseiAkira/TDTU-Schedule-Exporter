@@ -26,8 +26,6 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .agenda { gap: 5px }
 .week-grid { gap: 4px }
 .agenda-group { display: grid; gap: 3px }
-.agenda-group:has(.event:nth-child(5)) + .agenda-group { display: flex; align-items: baseline; gap: 8px }
-.agenda-group:has(.event:nth-child(5)) + .agenda-group .empty { padding: 0 6px }
 .group-label { font-size: 12px; letter-spacing: .03em; line-height: 1.1; text-transform: uppercase }
 .group-label h2 { font-size: inherit; font-weight: 800 }
 .event { border-left: 2.5px solid black; min-width: 0 }
@@ -48,6 +46,12 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .event-time span { display: block; font-size: 11px; margin-top: 1px }
 .agenda .event-room { font-size: 14px; line-height: 1.1; border: 1.5px solid; border-radius: 2px; color: black; background: white; padding: 3px 4px; max-width: 78px }
 .agenda .active .event-room { border-color: white }
+.agenda:is([data-days="3"], [data-days="4"]) { gap: 4px }
+.agenda[data-days="3"]:has(.event + .event) .event { padding-block: 1px }
+.agenda[data-days="3"]:has(.event + .event) .event-name { line-height: 15px }
+.agenda[data-days="4"] .agenda-group { gap: 1px }
+.agenda[data-days="4"] .event { padding-block: 1px }
+.agenda[data-days="4"] .event-name { line-height: 14px }
 .empty { border-left: 2.5px solid; padding: 6px; font-size: 12px }
 .day-column { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0 }
 .grid .event { display: flex; flex-direction: column; justify-content: center; padding: 2px; gap: 2px; font-size: 12px; line-height: 1.15 }

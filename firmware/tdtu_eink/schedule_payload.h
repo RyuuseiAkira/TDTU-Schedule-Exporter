@@ -59,7 +59,9 @@ inline bool validate(Json root, bool weekly) {
 
   int activeCount = 0;
   Json sections = field(root, weekly ? "columns" : "groups");
-  if (!cJSON_IsArray(sections) || cJSON_GetArraySize(sections) != (weekly ? 7 : 2)) return false;
+  if (!cJSON_IsArray(sections)) return false;
+  const int sectionCount = cJSON_GetArraySize(sections);
+  if (weekly ? sectionCount != 7 : (sectionCount < 1 || sectionCount > 4)) return false;
   int rowCount = 0;
   for (Json section = sections->child; section; section = section->next) {
     Json rows = weekly ? section : field(section, "rows");
@@ -68,7 +70,8 @@ inline bool validate(Json root, bool weekly) {
       if (cJSON_GetArraySize(rows) != 5) return false;
     } else {
       const int size = cJSON_GetArraySize(rows);
-      if (section != sections->child && size > 2) return false;
+      if (sectionCount > 2 && !size) return false;
+      if (section != sections->child && size == 4) return false;
       rowCount += size;
       if (rowCount > 4 || !validText(label(section, "title"), 40) ||
           !validText(label(section, "empty"), 40) || !validInt(field(section, "overflow"), 0, 999999)) return false;

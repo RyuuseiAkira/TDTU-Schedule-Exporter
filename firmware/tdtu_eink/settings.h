@@ -12,6 +12,7 @@ static const char* refreshStatus = "Waiting for a schedule frame";
 static bool setupApMode = false;
 static uint32_t setupApDeadline = 0;
 static bool routesReady = false;
+static bool webServerStarted = false;
 
 static String cfgWifiSsid;
 static String cfgWifiPass;
@@ -22,15 +23,19 @@ static String cfgDeviceToken;
 
 static DisplaySettings settings;
 static uint8_t cfgWeekOffset = 0;
+static uint8_t cfgFullOnSwitch = 0;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
 
 static String randomToken();
 
 static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const String& serverUrl,
-                              const String& deviceToken, const DisplaySettings& displaySettings, uint8_t weekOffset) {
+                              const String& deviceToken, const DisplaySettings& displaySettings,
+                              uint8_t weekOffset, uint8_t fullOnSwitch) {
   StoredConfig config{};
+  memset(&config, 0, sizeof(config));
   config.display = displaySettings;
   config.weekOffset = weekOffset;
+  config.fullOnSwitch = fullOnSwitch ? 1 : 0;
   if (ssid.length() >= sizeof(config.ssid) || wifiPass.length() >= sizeof(config.wifiPass) ||
       serverUrl.length() >= sizeof(config.serverUrl) || deviceToken.length() >= sizeof(config.deviceToken)) return false;
   ssid.toCharArray(config.ssid, sizeof(config.ssid));
@@ -73,6 +78,7 @@ static void loadRuntimeConfig() {
   StoredConfig config{};
   if (readRuntimeBlob(prefs, config)) {
     cfgWeekOffset = config.weekOffset;
+    cfgFullOnSwitch = config.fullOnSwitch;
     cfgWifiSsid = config.ssid;
     cfgWifiPass = config.wifiPass;
     cfgServerUrl = config.serverUrl;
@@ -80,6 +86,8 @@ static void loadRuntimeConfig() {
     settings = config.display;
     return;
   }
+
+  cfgFullOnSwitch = 0;
 
   String defSsid(WIFI_SSID);
   if (defSsid == "YOUR_WIFI_SSID") defSsid = "";
@@ -103,7 +111,7 @@ static void loadRuntimeConfig() {
 
 static void drawSetupPortalScreen() {
   invalidatePanelSchedule();
-  hasFullRefreshed = false;
+  panelFrame.invalidate();
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(settings.rotation ? 2 : 0);
@@ -149,7 +157,9 @@ static bool authorizeSettings() {
   settingsServer.sendHeader("X-Frame-Options", "DENY");
   const String& password = setupApMode ? setupPassword : settingsPassword;
   if (password.length() && settingsServer.authenticate("admin", password.c_str())) return true;
-  settingsServer.requestAuthentication(DIGEST_AUTH, setupApMode ? "TDTU E-Ink Setup" : "TDTU E-Ink");
+  // Captive-portal OS probes hit GET / unauthenticated and clobber WebServer's single Digest nonce; Setup AP is already WPA2-protected by setupPassword.
+  settingsServer.requestAuthentication(setupApMode ? BASIC_AUTH : DIGEST_AUTH,
+                                       setupApMode ? "TDTU E-Ink Setup" : "TDTU E-Ink");
   return false;
 }
 
@@ -162,6 +172,7 @@ static void registerRoutes() {
   settingsServer.on("/", HTTP_GET, showSettings);
   settingsServer.on("/settings", HTTP_POST, handleSettingsPost);
   settingsServer.on("/ap", HTTP_POST, handleStartApPost);
+  settingsServer.on("/favicon.ico", HTTP_GET, []() { settingsServer.send(204); });
   settingsServer.onNotFound([]() {
     if (setupApMode) {
       settingsServer.sendHeader("Location", "http://192.168.1.1/");
@@ -175,12 +186,13 @@ static void registerRoutes() {
 
 static void startSetupPortal() {
   Serial.println("[ap] starting setup portal at http://192.168.1.1");
+  if (!prefs.getBool("setupAp", false)) prefs.putBool("setupAp", true);
   WiFi.disconnect(false, false);
   delay(100);
   WiFi.mode(WIFI_AP);
   IPAddress apIp(192, 168, 1, 1);
-  setupPassword = randomToken().substring(0, 16);
-  if (setupPassword.length() != 16 || !WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0)) ||
+  setupPassword = randomToken().substring(0, 8);
+  if (setupPassword.length() != 8 || !WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0)) ||
       !WiFi.softAP(SETUP_AP_SSID, setupPassword.c_str())) {
     Serial.println("[ap] setup hotspot could not start, retrying");
     delay(5000);
@@ -192,6 +204,7 @@ static void startSetupPortal() {
   dnsServer.start(53, "*", apIp);
 
   formToken = randomToken();
+  resetButtonInput();
   setupApMode = true;
   touchApDeadline();
   refreshStatus = "Setup AP active at http://192.168.1.1";
@@ -205,6 +218,7 @@ static void startSetupPortal() {
 static void showSettings() {
   if (!authorizeSettings()) return;
   touchApDeadline();
+  if (!setupApMode) settingsUntil = millis() + 60000;
   String page;
   page.reserve(2400);
   page += F(R"HTML(<!doctype html><html lang="en"><meta charset="utf-8">
@@ -268,6 +282,9 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
 <label><input type="checkbox" name="sleep" value="1")HTML");
   if (settings.deepSleep) page += F(" checked");
   page += F(R"HTML(> Deep sleep between refreshes</label>
+<label><input type="checkbox" name="fullSwitch" value="1")HTML");
+  if (cfgFullOnSwitch) page += F(" checked");
+  page += F(R"HTML(> Full screen reset on view switch</label>
 <p><small>BOOT: tap to switch Agenda/Weekly, hold until blue (~1s) for Settings Menu, or keep holding until red (5s) for setup.</small></p>
 <button name="action" value="save">)HTML");
   page += setupApMode ? F("Save &amp; Connect") : F("Save &amp; Refresh");
@@ -299,6 +316,7 @@ static void handleSettingsPost() {
   }
   const String action = settingsServer.arg("action");
   if (action == "refresh" && !setupApMode) {
+    viewCache.clear();
     forceNextRefresh = true;
     nextRefreshAt = millis() + 300;
     settingsUntil = millis() + 60000;
@@ -370,8 +388,10 @@ static void handleSettingsPost() {
   else if (newView != 1) newWeek = 0;
   const uint8_t newInvert = invertArg == "1" ? 1 : 0;
   const uint8_t newRotation = rotArg == "1" ? 1 : 0;
+  const uint8_t newFullOnSwitch = settingsServer.hasArg("fullSwitch") ? 1 : 0;
+  const bool viewOrWeekChanged = (newView != settings.view) || (newWeek != cfgWeekOffset);
   const bool themeOrRotChanged = (newInvert != settings.invert) || (newRotation != settings.rotation);
-  const bool invalidateEtag = (newUrl != cfgServerUrl) || (newView != settings.view) || (newWeek != cfgWeekOffset) || themeOrRotChanged;
+  const bool invalidateEtag = (newUrl != cfgServerUrl) || viewOrWeekChanged || themeOrRotChanged;
 
   DisplaySettings updated;
   updated.intervalSec = static_cast<uint32_t>(seconds);
@@ -379,20 +399,24 @@ static void handleSettingsPost() {
   updated.deepSleep = settingsServer.hasArg("sleep");
   updated.invert = newInvert;
   updated.rotation = newRotation;
-  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek)) {
+  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek, newFullOnSwitch)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
   }
+  const bool serverChanged = newUrl != cfgServerUrl || token != cfgDeviceToken;
   cfgWifiSsid = newSsid;
   cfgWifiPass = wifiPass;
   cfgServerUrl = newUrl;
   cfgDeviceToken = token;
   settings = updated;
   cfgWeekOffset = newWeek;
+  cfgFullOnSwitch = newFullOnSwitch;
+  if (serverChanged) viewCache.clear();
   if (invalidateEtag) invalidatePanelSchedule();
-  if (themeOrRotChanged) hasFullRefreshed = false;
+  if (themeOrRotChanged || (newFullOnSwitch && viewOrWeekChanged)) panelFrame.invalidate();
 
   if (setupApMode || wifiChanged) {
+    if (setupApMode) prefs.putBool("setupAp", false);
     settingsServer.send(200, "text/html; charset=utf-8",
       F("<!doctype html><meta charset='utf-8'><body style='font:16px system-ui;margin:32px'>"
         "<h2>Saved!</h2><p>Rebooting and connecting to Wi-Fi...</p></body>"));
@@ -439,6 +463,7 @@ static void startSettingsServer() {
   formToken = randomToken();
   registerRoutes();
   settingsServer.begin();
+  webServerStarted = true;
   if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
     settingsUntil = millis() + 60000;
     Serial.printf("[web] http://%s/ login=admin password=%s\n",

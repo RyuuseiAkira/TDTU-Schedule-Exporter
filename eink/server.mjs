@@ -259,8 +259,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && ['/api/schedule.bin', '/api/schedule.json'].includes(pathname)) {
         const native = pathname === '/api/schedule.json';
-        reloadFromDisk();
         if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
+        reloadFromDisk();
         const view = url.searchParams.get('view') || '';
         if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
         const weekOffset = parseWeekParam(url);
@@ -273,7 +273,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (native) {
           const now = new Date();
           const vm = buildViewModel(store, state.config, now);
-          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset }));
+          // Older panels accept exactly two groups and at most two rows in the second.
+          const legacyAgenda = url.searchParams.get('days') !== '4';
+          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, legacyAgenda }));
           frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
         } else {
           frame = await getFreshFrame({ view, weekOffset, store });

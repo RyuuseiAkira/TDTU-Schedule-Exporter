@@ -4,11 +4,17 @@ import { cleanStr } from '../lib/settings.mjs';
 import { nowParts, sessionStarts } from './schedule-logic.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
-const fonts = read('./fonts/fonts.css').replace(/url\(([^)]+)\)/g, (_, file) => {
-  const font = readFileSync(new URL('./fonts/' + file, import.meta.url));
-  return 'url(data:font/woff2;base64,' + font.toString('base64') + ')';
-});
-const css = read('./studio.css');
+let cachedStyles = '';
+function studioStyles() {
+  if (!cachedStyles) {
+    const fonts = read('./fonts/fonts.css').replace(/url\(([^)]+)\)/g, (_, file) => {
+      const font = readFileSync(new URL('./fonts/' + file, import.meta.url));
+      return 'url(data:font/woff2;base64,' + font.toString('base64') + ')';
+    });
+    cachedStyles = fonts + read('./studio.css');
+  }
+  return cachedStyles;
+}
 const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const date = iso => new Date(iso + 'T00:00:00Z');
@@ -100,7 +106,7 @@ function weeklySlot(event) {
   </div>`;
 }
 
-export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
+export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = false } = {}) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
   const ongoing = today.filter(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
@@ -154,8 +160,26 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
       });
     });
   } else {
-    const tomorrow = list.filter(event => event.exactDate === vm.tomorrowIso);
-    const group = (items, title, limit, empty) => ({
+    const byDate = new Map();
+    for (const event of list) {
+      if (event.exactDate < vm.todayIso) continue;
+      const until = event.endTime ? event.endMin : event.startMin;
+      if (event.exactDate === vm.todayIso && until <= vm.now.minutesOfDay) continue;
+      if (!byDate.has(event.exactDate)) {
+        if (byDate.size === (legacyAgenda ? 2 : 4)) break;
+        byDate.set(event.exactDate, []);
+      }
+      const rows = byDate.get(event.exactDate);
+      if (event === active) rows.unshift(event);
+      else rows.push(event);
+    }
+    model.count = today.length + ' Today';
+    const heading = iso => {
+      if (iso === vm.todayIso) return `Today · ${todayName} ${dateNum(iso)}`;
+      if (iso === vm.tomorrowIso) return `Tomorrow · ${tomorrowName} ${dateNum(iso)}`;
+      return dayNames[(date(iso).getUTCDay() + 6) % 7] + ' · ' + dayLabel(iso);
+    };
+    const group = (items, title, limit, empty = 'No classes scheduled') => ({
       title, empty, overflow: Math.max(0, items.length - limit),
       rows: items.slice(0, limit).map(event => ({
         ...displayEvent(event),
@@ -167,13 +191,25 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
           : 'SES ' + event.session
       }))
     });
-    const ordered = today.filter(event => event !== active && event.endMin > vm.now.minutesOfDay);
-    if (active) ordered.unshift(active);
-    ordered.push(...today.filter(event => event.endMin <= vm.now.minutesOfDay));
-    model.groups = [
-      group(ordered, `Today · ${todayName} ${dateNum(vm.todayIso)}`, tomorrow.length ? 3 : 4, 'No classes scheduled'),
-      group(tomorrow, `Tomorrow · ${tomorrowName} ${dateNum(vm.tomorrowIso)}`, today.length <= 2 ? 2 : 1, 'No classes tomorrow')
-    ];
+    model.groups = [];
+    let remaining = 4;
+    for (const [iso, events] of byDate) {
+      if (!remaining) break;
+      const limit = legacyAgenda && byDate.size === 2
+        ? Math.min(remaining, model.groups.length ? 2 : 3)
+        : remaining;
+      const section = group(events, heading(iso), limit);
+      model.groups.push(section);
+      remaining -= section.rows.length;
+    }
+    if (!model.groups.length) {
+      model.groups.push(group([], heading(vm.todayIso), 0, today.length ? 'No more classes today' : 'No classes scheduled'));
+    }
+    if (model.groups.length === 1 && (legacyAgenda || !byDate.size)) {
+      model.groups.push(byDate.size && !byDate.has(vm.todayIso)
+        ? group([], 'Later', 0, 'No later dates')
+        : group([], heading(vm.tomorrowIso), 0, 'No classes tomorrow'));
+    }
   }
   return model;
 }
@@ -199,7 +235,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
       ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}
     </div>
   </section>` : `<div class="days">${strip}</div>
-    <div class="agenda">${groups.map(group =>
+    <div class="agenda" data-days="${groups.length}">${groups.map(group =>
       `<section class="agenda-group"><div class="group-label"><h2>${group.title}</h2>
         ${group.overflow ? `<b>+${group.overflow} more</b>` : ''}</div>
         ${group.rows.length ? group.rows.map(agendaRow).join('') : `<div class="empty">${group.empty}</div>`}
@@ -210,7 +246,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
        ${eventBadge(next.badge)}<span class="next-label">${escape(next.title)}</span>
        <span class="event-room next-room">· ${escape(next.room)}</span>`
     : '<span class="next-label">No upcoming classes</span>';
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${fonts}${css}</style>
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><style>${studioStyles()}</style>
     <main class="${weekly ? 'weekly' : 'daily'}">
       <header><h1>${title}</h1>
         <div><span>${count}</span><b class="badge">TDTU</b></div>

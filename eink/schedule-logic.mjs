@@ -1,5 +1,6 @@
 // eink/schedule-logic.mjs — buttonless display state machine, Vietnam timezone math, exam countdowns, and X-Refresh-After planner.
 import { PERIOD_TIMES } from '../lib/config.mjs';
+import { parseHM } from '../lib/dates.mjs';
 import { matchesFilter, offsetCalendarDate, parseRoomInfo } from '../lib/shared.mjs';
 
 export function nowParts(now = new Date(), tz = 'Asia/Ho_Chi_Minh') {
@@ -38,11 +39,6 @@ export function daysBetweenIso(fromIso, toIso) {
 
 export const sessionStarts = [1, 4, 7, 10, 13].map(p => PERIOD_TIMES[p].s);
 
-function hhmmToMin(hhmm) {
-  const [h, m] = String(hhmm || '00:00').split(':').map(n => Number.parseInt(n, 10) || 0);
-  return h * 60 + m;
-}
-
 export function enrichClass(cls, display) {
   const startTime = (PERIOD_TIMES[cls.periodStart] || PERIOD_TIMES[1]).s;
   const endTime = (PERIOD_TIMES[cls.periodEnd] || PERIOD_TIMES[cls.periodStart] || PERIOD_TIMES[1]).e;
@@ -56,8 +52,8 @@ export function enrichClass(cls, display) {
     title,
     startTime,
     endTime,
-    startMin: hhmmToMin(startTime),
-    endMin: hhmmToMin(endTime),
+    startMin: parseHM(startTime),
+    endMin: parseHM(endTime),
     roomShort: cls.room || (roomInfo?.online ? 'Online' : '—')
   };
 }
@@ -77,8 +73,8 @@ export function enrichExam(exam, todayIso, display) {
     dateIso,
     startTime,
     endTime,
-    startMin: hhmmToMin(startTime),
-    endMin: hhmmToMin(endTime),
+    startMin: parseHM(startTime),
+    endMin: parseHM(endTime),
     daysLeft
   };
 }
@@ -136,7 +132,7 @@ export function computeRefreshAfterSec(now, config, { activeClasses = [], todayE
   let wakeSec = baseSec;
   for (const item of [...activeClasses, ...todayExams]) {
     for (const time of sessionStarts) {
-      const boundary = hhmmToMin(time);
+      const boundary = parseHM(time);
       if (boundary > t.minutesOfDay && item.startMin < boundary && boundary < item.endMin) {
         wakeSec = Math.min(wakeSec, (boundary - t.minutesOfDay) * 60 - t.second);
       }
@@ -222,6 +218,7 @@ export function buildViewModel(store, config, now = new Date()) {
   });
 
   return {
+    tz,
     now: t,
     todayIso,
     tomorrowIso,

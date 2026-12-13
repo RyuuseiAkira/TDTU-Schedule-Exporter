@@ -38,6 +38,18 @@ async function saveDebugScreenshot(page, debugPng) {
   if (fs.existsSync(debugPng)) chmodPrivate(debugPng);
 }
 
+function loadAuthState(authStatePath) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(authStatePath, 'utf8'));
+    if (raw && typeof raw === 'object' && Array.isArray(raw.cookies) &&
+        (raw.origins === undefined || Array.isArray(raw.origins))) return raw;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+  }
+  try { fs.unlinkSync(authStatePath); } catch {}
+  return null;
+}
+
 export function storePaths(dataDir) {
   return {
     schedule: path.join(dataDir, 'schedule.json'),
@@ -348,8 +360,16 @@ async function scrapeWeeks(page, count, timeoutMs) {
 
   for (let step = 0; week.from !== monday; step++) {
     if (step >= 60) throw new Error('Exceeded 60-week navigation bound seeking current week');
-    week = await move(week.from < monday ? 7 : -7);
+    const forward = week.from < monday;
+    if (!forward) {
+      const opts = await page.evaluate(scrapePortalOptions).catch(() => null);
+      const atStart = opts?.weeks.some(w => w.fromIso === week.from) &&
+        opts.weeks.every(w => !w.fromIso || w.fromIso >= week.from);
+      if (atStart) break;
+    }
+    week = await move(forward ? 7 : -7);
     if (!week) throw new Error('Current timetable week unavailable');
+    if (forward && week.from > monday) break;
   }
 
   const weeks = [];
@@ -422,9 +442,9 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       headless: config.scrape.headless,
       timeoutMs: config.scrape.timeoutMs
     }, async browser => {
-      const hasState = fs.existsSync(paths.authState);
+      const savedAuth = loadAuthState(paths.authState);
       const context = await browser.newContext({
-        ...(hasState ? { storageState: paths.authState } : {}),
+        ...(savedAuth ? { storageState: savedAuth } : {}),
         viewport: { width: 1280, height: 900 },
         locale: 'vi-VN',
         timezoneId: config.tz
@@ -451,8 +471,8 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
             examError = String(err?.message || err).slice(0, 300);
           }
         }
-        await context.storageState({ path: paths.authState });
-        chmodPrivate(paths.authState);
+        const authState = await context.storageState();
+        if (authState) atomicWriteJson(paths.authState, authState);
         return { ...weekData, examData, examError, reusedSession: auth.reusedSession };
       } finally {
         await context.close().catch(() => {});

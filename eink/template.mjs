@@ -1,4 +1,6 @@
 // eink/template.mjs — 400x300 pure-B&W HTML/CSS renderer for 4.2" E-Ink (crisp Vietnamese typography, zero gray halftones).
+import { nowParts } from './schedule-logic.mjs';
+
 const DAYS_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -158,8 +160,12 @@ export function renderHtml(vm, display) {
   }
 
   const syncWarn = vm.sync.status === 'blocked' || vm.sync.status === 'error';
-  const syncAge = vm.sync.lastSuccessAt
-    ? vm.sync.lastSuccessAt.slice(5, 16).replace('T', ' ')
+  const syncDate = vm.sync.lastSuccessAt ? new Date(vm.sync.lastSuccessAt) : null;
+  const syncParts = syncDate && Number.isFinite(syncDate.getTime())
+    ? nowParts(syncDate, vm.tz || 'Asia/Ho_Chi_Minh')
+    : null;
+  const syncAge = syncParts
+    ? `${syncParts.dateIso.slice(5)} ${syncParts.hhmm}`
     : (lang === 'en' ? 'unsynced' : 'chưa đồng bộ');
   const footerLeft = syncWarn
     ? `! SYNC ${vm.sync.status.toUpperCase()} · ${syncAge}`

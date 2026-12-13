@@ -2,7 +2,7 @@
 // eink/cli.mjs — headless CLI for running, syncing, rendering, configuring, and overriding the TDTU E-Ink server.
 import fs from 'node:fs';
 import path from 'node:path';
-import { getConfigKey, loadConfig, loadPersistedConfig, persistConfig, setConfigKey } from './config.mjs';
+import { getConfigKey, loadConfig, loadDotEnv, loadPersistedConfig, persistConfig, setConfigKey } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
 import { loadScheduleStore, runPortalSync } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
@@ -152,6 +152,7 @@ async function main() {
     if (!['auto', 'classes', 'exams', 'note'].includes(mode)) {
       throw new Error(`Invalid override mode "${mode}" (use auto|classes|exams|note)`);
     }
+    loadDotEnv(flags.env || null);
     const persisted = loadPersistedConfig(flags.config || null);
     const bodyText = rest.slice(1).join(' ');
     let expiresAt = '';
@@ -180,6 +181,7 @@ async function main() {
       console.error('Usage: node eink/cli.mjs config set <dot.key> <value>');
       process.exit(1);
     }
+    loadDotEnv(flags.env || null);
     const persisted = loadPersistedConfig(flags.config || null);
     const next = setConfigKey(
       persisted.config,

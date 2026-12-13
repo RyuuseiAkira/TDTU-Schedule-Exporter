@@ -16,6 +16,7 @@
 #include <memory>
 #include <time.h>
 #include "schedule_view.h"
+#include "frame_cache.h"
 
 #ifndef SERVER_ROOT_CA
 #define SERVER_ROOT_CA nullptr
@@ -41,8 +42,12 @@ static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
 );
 
 static uint8_t frameBuffer[EPD_BUF_SIZE];
+static uint8_t preparedFrame[EPD_BUF_SIZE];
 static Preferences prefs;
-static bool hasFullRefreshed = false;
+static FrameCache::PanelFrameState<EPD_BUF_SIZE> panelFrame;
+static FrameCache::ViewCache viewCache;
+static int8_t pendingPrefetchView = -1;
+static uint32_t prefetchDueAt = 0;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static RTC_DATA_ATTR uint8_t panelWeek = 255;
 static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
@@ -82,6 +87,7 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
 
 #include "settings_menu.h"
 static SettingsMenu::State menuState;
+static void resetButtonInput();
 #include "settings.h"
 
 struct ScopedGreenLed {
@@ -121,12 +127,30 @@ static bool connectWifi() {
   return true;
 }
 
+static bool ensureWifi() {
+  if (WiFi.status() != WL_CONNECTED && !connectWifi()) return false;
+  if (!webServerStarted) startSettingsServer();
+  return true;
+}
+
 static String buildServerUrl(const char* path) {
   String base = cfgServerUrl;
   while (base.endsWith("/")) {
     base.remove(base.length() - 1);
   }
   return base + path;
+}
+
+static String buildNativeScheduleUrl(uint8_t view, uint8_t weekOffset) {
+  String url = buildServerUrl("/api/schedule.json");
+  url += "?view=";
+  url += views[view];
+  if (view == 0) url += "&days=4";
+  if (view == 1 && weekOffset > 0) {
+    url += "&week=";
+    url += weekOffset;
+  }
+  return url;
 }
 
 struct HttpTransport {
@@ -270,6 +294,8 @@ static void tryOtaUpdate(const String& expectedVersion) {
   }
 
   transport.http.setTimeout(HTTP_TIMEOUT_MS);
+  transport.http.useHTTP10(true);
+  transport.http.addHeader("Accept-Encoding", "identity");
   const char* headerKeys[] = { "ETag", "X-Firmware-Version" };
   transport.http.collectHeaders(headerKeys, 2);
   if (cfgDeviceToken.length() > 0) {
@@ -351,37 +377,30 @@ static void tryOtaUpdate(const String& expectedVersion) {
   ESP.restart();
 }
 
-static void rotate180InPlace(uint8_t* buf, size_t len) {
-  static constexpr uint8_t nibbleRev[16] = {
-    0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
-    0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
-  };
-  auto revByte = [&](uint8_t b) -> uint8_t {
-    return static_cast<uint8_t>((nibbleRev[b & 0x0F] << 4) | nibbleRev[b >> 4]);
-  };
-  for (size_t i = 0, j = len - 1; i <= j; ++i, --j) {
-    uint8_t a = revByte(buf[i]);
-    buf[i] = revByte(buf[j]);
-    buf[j] = a;
+static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
+  FrameCache::prepareFrame(preparedFrame, bitmap, EPD_BUF_SIZE, invert, flip180);
+  const FrameCache::RefreshMode mode = panelFrame.decide(preparedFrame, partial);
+  if (mode == FrameCache::RefreshMode::Skip) {
+    Serial.println("[epd] frame unchanged, skipping refresh");
+    return false;
   }
-}
-
-static void drawFrameAndHibernate(uint8_t* bitmap, bool partial = false, bool invert = false, bool flip180 = false) {
   invalidatePanelSchedule();
-  const bool usePartial = partial && hasFullRefreshed;
-  if (flip180) rotate180InPlace(bitmap, EPD_BUF_SIZE);
+  const bool usePartial = (mode == FrameCache::RefreshMode::Partial);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, !usePartial, 2, false);
   display.setRotation(0);
   display.setFullWindow();
+  if (usePartial) {
+    // Waking from hibernate() resets controller RAM; restore current glass image to 0x26.
+    display.epd2.writeImageToPrevious(panelFrame.frame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
+  }
   // Both frame sources use 1=WHITE, 0=BLACK and are stored in RAM.
-  display.writeImage(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, invert, false, false);
+  display.writeImage(preparedFrame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   display.refresh(usePartial);
-  // Sync SSD1683 previous-frame RAM so subsequent partial updates stay ghost-free.
-  display.epd2.writeImageAgain(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, invert, false, false);
-  if (!usePartial) hasFullRefreshed = true;
+  panelFrame.commit(preparedFrame, mode);
   display.hibernate();
   SPI.end();
+  return true;
 }
 
 static void cleanScreen() {
@@ -393,7 +412,7 @@ static void cleanScreen() {
   display.refresh(false);
   display.epd2.writeScreenBuffer(0xFF);
   display.refresh(false);
-  hasFullRefreshed = false;
+  panelFrame.invalidate();
   display.hibernate();
   SPI.end();
 }
@@ -407,7 +426,7 @@ static uint32_t failedFetch() {
   return FAIL_SLEEP_SEC;
 }
 
-static uint32_t refreshFrame(bool force = false, bool partial = false) {
+static uint32_t refreshFrame(bool force = false, bool partial = true) {
   ScopedGreenLed greenLed(force);
   refreshStatus = "Schedule refresh failed. The panel keeps its previous frame.";
   if (WiFi.status() != WL_CONNECTED) return failedFetch();
@@ -438,15 +457,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
   HttpTransport transport;
-  String url = buildServerUrl(route);
-  if (native) {
-    url += "?view=";
-    url += views[settings.view];
-    if (settings.view == 1 && cfgWeekOffset > 0) {
-      url += "&week=";
-      url += cfgWeekOffset;
-    }
-  }
+  String url = native ? buildNativeScheduleUrl(settings.view, cfgWeekOffset) : buildServerUrl(route);
 
   if (!transport.begin(url)) {
     return failedFetch();
@@ -467,6 +478,8 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
     bool frameOk = false;
     String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
+    const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
+    const uint32_t validUntil = millis() + ttlSec * 1000;
 
     String serverFw = transport.http.header("X-Firmware-Version");
     String newEtag = transport.http.header("ETag");
@@ -497,14 +510,21 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
             frameBuffer[payloadLen] = '\0';
             GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
             frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), payloadLen, settings.view == 1);
-            if (frameOk) drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
-            else Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
+            if (frameOk) {
+              if (settings.view <= 1 && cfgWeekOffset == 0) {
+                viewCache.store(settings.view, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
+                if (newEtag != lastEtag) viewCache.invalidate(settings.view == 0 ? 1 : 0);
+              }
+              drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+            } else {
+              Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
+            }
           } else {
             drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
             frameOk = true;
           }
           if (frameOk) {
-            Serial.printf("[epd] drew %s mode=%s\n", native ? "native frame" : "server bitmap",
+            Serial.printf("[epd] synced %s mode=%s\n", native ? "native frame" : "server bitmap",
               transport.http.header("X-Display-Mode").c_str());
             panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
               ? settings.view : 255;
@@ -516,8 +536,14 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
       }
     } else {
       frameOk = !force && lastEtag.length() > 0 && newEtag == lastEtag;
-      if (frameOk) Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
-      else Serial.println("[http] unexpected 304");
+      if (frameOk) {
+        if (native && settings.view <= 1 && cfgWeekOffset == 0) {
+          viewCache.touch(settings.view, validUntil);
+        }
+        Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
+      } else {
+        Serial.println("[http] unexpected 304");
+      }
     }
 
     transport.end();
@@ -528,12 +554,16 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
     }
 
     if (!frameOk) return failedFetch();
+    if (native && settings.view <= 1 && cfgWeekOffset == 0 && !settings.deepSleep) {
+      pendingPrefetchView = settings.view == 0 ? 1 : 0;
+      prefetchDueAt = millis() + 2000;
+    }
     if (fetchErrorBlink) {
       fetchErrorBlink = false;
       setRgbLed(0, 0, 0);
     }
     refreshStatus = "Display is up to date.";
-    return settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
+    return ttlSec;
   }
 
   Serial.printf("[http] request failed code=%d err=%s\n", code, transport.http.errorToString(code).c_str());
@@ -541,29 +571,103 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   return failedFetch();
 }
 
+static bool drawCachedView(uint8_t view, bool partial = true) {
+  if (view > 1 || cfgWeekOffset != 0) return false;
+  if (!viewCache.isFresh(view, millis())) return false;
+  const auto* slot = viewCache.get(view);
+  if (!slot) return false;
+
+  GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
+  if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
+
+  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+  if (slot->etag[0] && (prefs.getString("jsonEtag", "") == slot->etag || prefs.putString("jsonEtag", slot->etag))) {
+    panelView = view;
+    panelWeek = 0;
+  }
+  if (pendingPrefetchView == static_cast<int8_t>(view)) pendingPrefetchView = -1;
+  refreshStatus = "Display is up to date.";
+  Serial.printf("[epd] drew cached view=%s\n", views[view]);
+  return true;
+}
+
+static void prefetchCachedView(uint8_t view) {
+  if (view > 1 || WiFi.status() != WL_CONNECTED) return;
+  if (cfgDeviceToken.length() && !hasVerifiedServerTls(cfgServerUrl)) return;
+  if (hasVerifiedServerTls(cfgServerUrl)) {
+    struct tm clockTime;
+    if (!getLocalTime(&clockTime, 0)) return;
+  }
+
+  HttpTransport transport;
+  if (!transport.begin(buildNativeScheduleUrl(view, 0))) return;
+
+  const char* headerKeys[] = { "ETag", "X-Refresh-After" };
+  transport.http.collectHeaders(headerKeys, 2);
+  transport.http.setTimeout(4000);
+  transport.http.useHTTP10(true);
+  transport.http.addHeader("Accept-Encoding", "identity");
+  if (cfgDeviceToken.length() > 0) transport.http.addHeader("X-Device-Token", cfgDeviceToken);
+  const auto* existing = viewCache.get(view);
+  if (existing && existing->etag[0]) transport.http.addHeader("If-None-Match", existing->etag);
+
+  const int code = transport.http.GET();
+  if (code == HTTP_CODE_OK || code == HTTP_CODE_NOT_MODIFIED) {
+    uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
+    const String refreshHdr = transport.http.header("X-Refresh-After");
+    if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
+    const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
+    const uint32_t validUntil = millis() + ttlSec * 1000;
+
+    if (code == HTTP_CODE_OK) {
+      const int contentLen = transport.http.getSize();
+      const bool knownSize = contentLen > 0;
+      const bool validSize = contentLen < 0 || (knownSize && contentLen <= static_cast<int>(ScheduleView::MaxPayload));
+      WiFiClient* stream = transport.http.getStreamPtr();
+      if (validSize && stream != nullptr) {
+        const size_t payloadLen = knownSize
+          ? (readExactBytes(*stream, frameBuffer, static_cast<size_t>(contentLen), HTTP_TIMEOUT_MS) ? static_cast<size_t>(contentLen) : 0)
+          : readBoundedBytes(*stream, frameBuffer, ScheduleView::MaxPayload, HTTP_TIMEOUT_MS);
+        if (payloadLen > 0) {
+          frameBuffer[payloadLen] = '\0';
+          const char* json = reinterpret_cast<const char*>(frameBuffer);
+          if (ScheduleView::parsePayload(json, payloadLen, view == 1)) {
+            const String newEtag = transport.http.header("ETag");
+            viewCache.store(view, json, payloadLen, newEtag.c_str(), validUntil);
+            Serial.printf("[cache] prefetched view=%s\n", views[view]);
+          }
+        }
+      }
+    } else if (existing && existing->etag[0] && transport.http.header("ETag") == existing->etag) {
+      viewCache.touch(view, validUntil);
+      Serial.printf("[cache] revalidated view=%s\n", views[view]);
+    }
+  }
+  transport.end();
+}
+
 static uint32_t bootLowSince = 0;
 static bool menuPendingRedraw = false;
 static uint32_t menuDrawDueAt = 0;
 static uint32_t tapAckUntil = 0;
 static volatile bool menuDrawBusy = false;
-static volatile bool isrBtnDown = false;
-static volatile uint32_t isrDownAtMs = 0;
-static volatile uint32_t isrLastEdgeMs = 0;
+static volatile SettingsMenu::PressTracker menuBtn;
 static volatile SettingsMenu::PressQueue menuPresses;
+
+static void resetButtonInput() {
+  noInterrupts();
+  menuDrawBusy = false;
+  menuPresses.clear();
+  interrupts();
+  bootLowSince = 0;
+  menuPendingRedraw = false;
+  tapAckUntil = 0;
+}
 
 static void ARDUINO_ISR_ATTR onBootButtonChange() {
   if (!menuDrawBusy) return;
   const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-  const bool low = digitalRead(BOOT_BUTTON_PIN) == LOW;
-  if (low && !isrBtnDown && static_cast<uint32_t>(now - isrLastEdgeMs) >= 25) {
-    isrBtnDown = true;
-    isrDownAtMs = now;
-    isrLastEdgeMs = now;
-  } else if (!low && isrBtnDown) {
-    isrBtnDown = false;
-    isrLastEdgeMs = now;
-    menuPresses.push(now - isrDownAtMs);
-  }
+  menuBtn.onEdge(digitalRead(BOOT_BUTTON_PIN) == LOW, now, menuPresses);
 }
 
 static void drawSettingsMenu(bool partial) {
@@ -581,9 +685,8 @@ static void drawSettingsMenu(bool partial) {
   SettingsMenu::draw(canvas, menuState, statusRight);
 
   noInterrupts();
-  isrBtnDown = digitalRead(BOOT_BUTTON_PIN) == LOW;
-  isrDownAtMs = isrBtnDown && bootLowSince ? bootLowSince : millis();
-  isrLastEdgeMs = isrDownAtMs - 25;
+  const bool isLow = digitalRead(BOOT_BUTTON_PIN) == LOW;
+  menuBtn.sync(isLow, isLow && bootLowSince ? bootLowSince : millis());
   menuDrawBusy = true;
   interrupts();
 
@@ -591,39 +694,143 @@ static void drawSettingsMenu(bool partial) {
 
   noInterrupts();
   menuDrawBusy = false;
-  const bool stillDown = isrBtnDown;
-  const uint32_t downAt = isrDownAtMs;
+  const bool stillDown = menuBtn.down;
+  const uint32_t downAt = menuBtn.downAt;
   interrupts();
 
   bootLowSince = stillDown ? downAt : 0;
 }
 
-static void closeSettingsMenu(bool runClean) {
-  menuPendingRedraw = false;
-  tapAckUntil = 0;
+static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
+  resetButtonInput();
   const bool viewChanged = menuState.draft.view != settings.view;
   const bool weekChanged = menuState.weekOffset != cfgWeekOffset;
   const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
+  const uint32_t prevIntervalSec = settings.intervalSec;
   if (menuState.dirty) {
-    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset)) {
+    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset, menuState.fullOnSwitch)) {
       settings = menuState.draft;
       cfgWeekOffset = menuState.weekOffset;
+      cfgFullOnSwitch = menuState.fullOnSwitch;
       if (viewChanged || weekChanged || themeOrRotChanged) invalidatePanelSchedule();
-      if (themeOrRotChanged) hasFullRefreshed = false;
+      if (themeOrRotChanged) panelFrame.invalidate();
       Serial.println("[menu] settings saved");
     } else {
       refreshStatus = "Could not save menu settings.";
       Serial.println("[menu] could not save settings");
     }
   }
+  const bool intervalChanged = settings.intervalSec != prevIntervalSec;
   menuState.active = false;
   if (runClean) cleanScreen();
-  if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
+  if (forceRefresh) viewCache.clear();
+  const bool partial = !(cfgFullOnSwitch && (viewChanged || weekChanged));
+  if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
+      settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, partial)) {
+    if (intervalChanged) nextRefreshAt = millis() + clampSleepSec(settings.intervalSec) * 1000;
+    return;
+  }
+  const uint32_t delaySec = ensureWifi() ? refreshFrame(forceRefresh, partial) : failedFetch();
+  nextRefreshAt = millis() + delaySec * 1000;
+}
+
+static void handleBootButton() {
+  const uint32_t holdMs = SettingsMenu::holdMs(menuState.active);
+  const uint32_t queued = menuPresses.pop();
+  const bool down = !queued && digitalRead(BOOT_BUTTON_PIN) == LOW;
+  if (down && bootLowSince == 0) bootLowSince = millis();
+  const uint32_t held = queued ? queued : (bootLowSince ? millis() - bootLowSince : 0);
+  if (held >= SettingsMenu::SetupMs) {
+    menuState.active = false;
+    resetButtonInput();
+    setRgbLed(0, 0, 0);
     startSetupPortal();
     return;
   }
-  const uint32_t delaySec = refreshFrame(true, false);
-  nextRefreshAt = millis() + delaySec * 1000;
+  if (down) {
+    if (held >= holdMs) {
+      tapAckUntil = 0;
+      setRgbLed(0, 0, 20);
+    }
+    return;
+  }
+  if (!queued && bootLowSince == 0) return;
+
+  if (!queued) bootLowSince = 0;
+  setRgbLed(0, 0, 0);
+  if (held < 20) return;
+
+  if (!menuState.active) {
+    if (held >= holdMs) {
+      menuPendingRedraw = false;
+      tapAckUntil = 0;
+      SettingsMenu::open(menuState, settings, cfgWeekOffset, cfgFullOnSwitch, millis());
+      drawSettingsMenu(false);
+    } else {
+      DisplaySettings updated = settings;
+      updated.view = settings.view == 0 ? 1 : 0;
+      if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0, cfgFullOnSwitch)) {
+        settings = updated;
+        cfgWeekOffset = 0;
+        invalidatePanelSchedule();
+      } else {
+        refreshStatus = "Could not save the display view.";
+        Serial.println("[nvs] could not save display view");
+        return;
+      }
+      if (pendingPrefetchView == static_cast<int8_t>(settings.view)) pendingPrefetchView = -1;
+      const bool partial = !cfgFullOnSwitch;
+      if (!drawCachedView(settings.view, partial)) {
+        const uint32_t delaySec = ensureWifi() ? refreshFrame(false, partial) : failedFetch();
+        nextRefreshAt = millis() + delaySec * 1000;
+      }
+    }
+    return;
+  }
+
+  const bool isHold = held >= holdMs;
+  const SettingsMenu::Action act = isHold
+    ? SettingsMenu::onHold(menuState, millis())
+    : SettingsMenu::onTap(menuState, millis());
+  switch (act) {
+    case SettingsMenu::Action::RedrawPartial:
+      if (isHold) {
+        menuPendingRedraw = false;
+        drawSettingsMenu(true);
+      } else {
+        const uint32_t nowMs = millis();
+        menuPendingRedraw = true;
+        menuDrawDueAt = nowMs + 180;
+        tapAckUntil = nowMs + 35;
+        setRgbLed(0, 16, 0);
+      }
+      break;
+    case SettingsMenu::Action::RedrawFull:
+      menuPendingRedraw = false;
+      panelFrame.invalidate();
+      drawSettingsMenu(false);
+      break;
+    case SettingsMenu::Action::RefreshNow:
+      closeSettingsMenu(false, true);
+      break;
+    case SettingsMenu::Action::CleanScreen:
+      closeSettingsMenu(true);
+      break;
+    case SettingsMenu::Action::StartAp:
+      if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset, menuState.fullOnSwitch)) {
+        settings = menuState.draft;
+        cfgWeekOffset = menuState.weekOffset;
+        cfgFullOnSwitch = menuState.fullOnSwitch;
+      }
+      menuState.active = false;
+      startSetupPortal();
+      break;
+    case SettingsMenu::Action::Exit:
+      closeSettingsMenu(false);
+      break;
+    default:
+      break;
+  }
 }
 
 void setup() {
@@ -639,120 +846,28 @@ void setup() {
   }
   loadRuntimeConfig();
 
-  if (cfgWifiSsid.length() == 0 || !connectWifi()) {
+  if (cfgWifiSsid.length() == 0 || prefs.getBool("setupAp", false)) {
     startSetupPortal();
     return;
   }
 
-  startSettingsServer();
-  nextRefreshAt = millis();
+  if (ensureWifi()) {
+    nextRefreshAt = millis();
+  } else {
+    if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) settingsUntil = millis() + 60000;
+    nextRefreshAt = millis() + failedFetch() * 1000;
+  }
 }
 
 void loop() {
-  if (!setupApMode) {
-    const uint32_t holdMs = SettingsMenu::holdMs(menuState.active);
-    const uint32_t queued = menuPresses.pop();
-    const bool down = !queued && digitalRead(BOOT_BUTTON_PIN) == LOW;
-    if (down && bootLowSince == 0) bootLowSince = millis();
-    const uint32_t held = queued ? queued : (bootLowSince ? millis() - bootLowSince : 0);
-    if (held >= SettingsMenu::SetupMs) {
-      bootLowSince = 0;
-      menuState.active = false;
-      menuPendingRedraw = false;
-      tapAckUntil = 0;
-      setRgbLed(0, 0, 0);
-      startSetupPortal();
-      return;
-    }
-    if (down) {
-      if (held >= holdMs) {
-        tapAckUntil = 0;
-        setRgbLed(0, 0, 20);
-      }
-    } else if (queued || bootLowSince != 0) {
-      if (!queued) bootLowSince = 0;
-      setRgbLed(0, 0, 0);
-      if (held >= 20) {
-        if (!menuState.active) {
-          if (held >= holdMs) {
-            menuPendingRedraw = false;
-            tapAckUntil = 0;
-            SettingsMenu::open(menuState, settings, cfgWeekOffset, millis());
-            drawSettingsMenu(false);
-          } else {
-            DisplaySettings updated = settings;
-            updated.view = settings.view == 0 ? 1 : 0;
-            if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0)) {
-              settings = updated;
-              cfgWeekOffset = 0;
-              invalidatePanelSchedule();
-            } else {
-              refreshStatus = "Could not save the display view.";
-              Serial.println("[nvs] could not save display view");
-              return;
-            }
-            if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
-              startSetupPortal();
-              return;
-            }
-            const uint32_t delaySec = refreshFrame(true, false);
-            nextRefreshAt = millis() + delaySec * 1000;
-          }
-        } else {
-          const bool isHold = held >= holdMs;
-          const SettingsMenu::Action act = isHold
-            ? SettingsMenu::onHold(menuState, millis())
-            : SettingsMenu::onTap(menuState, millis());
-          switch (act) {
-            case SettingsMenu::Action::RedrawPartial:
-              if (isHold) {
-                menuPendingRedraw = false;
-                drawSettingsMenu(true);
-              } else {
-                const uint32_t nowMs = millis();
-                menuPendingRedraw = true;
-                menuDrawDueAt = nowMs + 180;
-                tapAckUntil = nowMs + 35;
-                setRgbLed(0, 16, 0);
-              }
-              break;
-            case SettingsMenu::Action::RedrawFull:
-              menuPendingRedraw = false;
-              hasFullRefreshed = false;
-              drawSettingsMenu(false);
-              break;
-            case SettingsMenu::Action::RefreshNow:
-              closeSettingsMenu(false);
-              break;
-            case SettingsMenu::Action::CleanScreen:
-              closeSettingsMenu(true);
-              break;
-            case SettingsMenu::Action::StartAp:
-              menuPendingRedraw = false;
-              tapAckUntil = 0;
-              if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset)) {
-                settings = menuState.draft;
-                cfgWeekOffset = menuState.weekOffset;
-              }
-              menuState.active = false;
-              startSetupPortal();
-              return;
-            case SettingsMenu::Action::Exit:
-              closeSettingsMenu(false);
-              break;
-            default:
-              break;
-          }
-        }
-      }
-    }
-  }
+  if (!setupApMode) handleBootButton();
 
   if (setupApMode) {
     dnsServer.processNextRequest();
     settingsServer.handleClient();
     if (static_cast<int32_t>(millis() - setupApDeadline) >= 0) {
       Serial.println("[ap] setup portal timed out, rebooting to retry Wi-Fi");
+      prefs.putBool("setupAp", false);
       Serial.flush();
       prefs.end();
       ESP.restart();
@@ -761,7 +876,7 @@ void loop() {
     return;
   }
 
-  settingsServer.handleClient();
+  if (webServerStarted) settingsServer.handleClient();
   if (setupApMode) return;
   if (tapAckUntil != 0 && bootLowSince == 0 && static_cast<int32_t>(millis() - tapAckUntil) >= 0) {
     tapAckUntil = 0;
@@ -775,19 +890,25 @@ void loop() {
     closeSettingsMenu(false);
   }
   if (!menuState.active && bootLowSince == 0 && static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
-    if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
-      startSetupPortal();
-      return;
-    }
     const bool forced = forceNextRefresh;
     forceNextRefresh = false;
-    const uint32_t delaySec = refreshFrame(forced, false);
+    const uint32_t delaySec = ensureWifi() ? refreshFrame(forced, true) : failedFetch();
     nextRefreshAt = millis() + delaySec * 1000;
   }
   if (fetchErrorBlink && !menuState.active && bootLowSince == 0 && tapAckUntil == 0) {
     const uint32_t phase = (millis() - fetchErrorBlinkAt) / 150;
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
+  }
+  if (bootLowSince != 0 && pendingPrefetchView >= 0) {
+    prefetchDueAt = millis() + 2000;
+  }
+  if (pendingPrefetchView >= 0 && !menuState.active && !setupApMode && bootLowSince == 0 &&
+      !settings.deepSleep && WiFi.status() == WL_CONNECTED &&
+      static_cast<int32_t>(millis() - prefetchDueAt) >= 0) {
+    const uint8_t target = static_cast<uint8_t>(pendingPrefetchView);
+    pendingPrefetchView = -1;
+    prefetchCachedView(target);
   }
   if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
     const uint32_t remaining = sleepSecondsUntil(nextRefreshAt, millis(), MAX_SLEEP_SEC);

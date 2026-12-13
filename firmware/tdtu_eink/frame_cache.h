@@ -1,0 +1,111 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include "schedule_payload.h"
+
+namespace FrameCache {
+enum class RefreshMode : uint8_t {
+  Skip = 0,
+  Partial,
+  Full
+};
+
+inline void prepareFrame(uint8_t* dst, const uint8_t* src, size_t len, bool invert, bool flip180) {
+  static constexpr uint8_t nibbleRev[16] = {
+    0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
+    0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
+  };
+  const uint8_t mask = invert ? 0xFF : 0x00;
+  if (flip180) {
+    for (size_t i = 0; i < len; ++i) {
+      const uint8_t b = src[len - 1 - i];
+      dst[i] = static_cast<uint8_t>(((nibbleRev[b & 0x0F] << 4) | nibbleRev[b >> 4]) ^ mask);
+    }
+  } else if (invert) {
+    for (size_t i = 0; i < len; ++i) {
+      dst[i] = static_cast<uint8_t>(src[i] ^ 0xFF);
+    }
+  } else {
+    memcpy(dst, src, len);
+  }
+}
+
+template<size_t Size>
+struct PanelFrameState {
+  static constexpr uint8_t MaxPartialStreak = 8;
+  bool valid = false;
+  uint8_t partialStreak = 0;
+  uint8_t frame[Size]{};
+
+  RefreshMode decide(const uint8_t* nextFrame, bool wantPartial) const {
+    if (valid && memcmp(frame, nextFrame, Size) == 0) return RefreshMode::Skip;
+    if (wantPartial && valid && partialStreak < MaxPartialStreak) return RefreshMode::Partial;
+    return RefreshMode::Full;
+  }
+
+  void commit(const uint8_t* drawnFrame, RefreshMode mode) {
+    memcpy(frame, drawnFrame, Size);
+    valid = true;
+    partialStreak = (mode == RefreshMode::Partial) ? static_cast<uint8_t>(partialStreak + 1) : 0;
+  }
+
+  void invalidate() {
+    valid = false;
+    partialStreak = 0;
+  }
+};
+
+struct ViewCache {
+  struct Slot {
+    char json[ScheduleView::MaxPayload + 1]{};
+    size_t len = 0;
+    char etag[40]{};
+    uint32_t validUntil = 0;
+    bool valid = false;
+  };
+
+  Slot slots[2]{};
+
+  void store(uint8_t view, const char* json, size_t len, const char* etag, uint32_t validUntil) {
+    if (view >= 2 || !json || len == 0 || len > ScheduleView::MaxPayload) return;
+    Slot& slot = slots[view];
+    memcpy(slot.json, json, len);
+    slot.json[len] = '\0';
+    slot.len = len;
+    if (etag && *etag) {
+      const size_t etagLen = strlen(etag);
+      if (etagLen < sizeof(slot.etag)) {
+        memcpy(slot.etag, etag, etagLen + 1);
+      } else {
+        slot.etag[0] = '\0';
+      }
+    } else {
+      slot.etag[0] = '\0';
+    }
+    slot.validUntil = validUntil;
+    slot.valid = true;
+  }
+
+  bool isFresh(uint8_t view, uint32_t nowMs) const {
+    return view < 2 && slots[view].valid && static_cast<int32_t>(nowMs - slots[view].validUntil) < 0;
+  }
+
+  void touch(uint8_t view, uint32_t validUntil) {
+    if (view < 2 && slots[view].valid) slots[view].validUntil = validUntil;
+  }
+
+  void invalidate(uint8_t view) {
+    if (view < 2) slots[view].valid = false;
+  }
+
+  const Slot* get(uint8_t view) const {
+    return (view < 2 && slots[view].valid) ? &slots[view] : nullptr;
+  }
+
+  void clear() {
+    slots[0].valid = false;
+    slots[1].valid = false;
+  }
+};
+} // namespace FrameCache
