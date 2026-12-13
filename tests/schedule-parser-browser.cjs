@@ -93,6 +93,11 @@ const general = process.argv[2]
       const selectedVal = document.getElementById('ThoiKhoaBieu1_cboTuan').value;
       const week = scrape(true);
       const table = document.querySelector('table');
+      const tuesday = table.rows[0].cells[2];
+      const heading = tuesday.textContent;
+      tuesday.textContent = heading.replace('Tuesday', 'Wednesday');
+      if (scrape(true) !== null) throw Error('Wrong weekday accepted');
+      tuesday.textContent = heading;
       table.deleteRow(-1);
       if (scrape(true) !== null) throw Error('Missing final period accepted');
       table.insertRow().innerHTML = '<td>16</td>' + '<td></td>'.repeat(7);

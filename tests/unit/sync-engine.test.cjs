@@ -167,7 +167,7 @@ test('unified Job Protocol supports sync:preview (zero writes), sync:start (pool
     if (opts.method === 'GET') {
       return {
         ok: true, status: 200, headers: new Map(),
-        json: async () => ({ items: [{ id: staleId, status: 'confirmed', summary: 'Old' }] })
+        json: async () => ({ items: [{ id: staleId, status: 'confirmed', summary: 'Old', start: { dateTime: '2026-11-10T07:30:00+07:00' } }] })
       };
     }
     writes.push(opts.method);
@@ -1475,5 +1475,24 @@ test('settings read failure closes the sync job', async () => {
     assert.equal(job.state, 'error');
   } finally {
     Object.assign(local, { get, set });
+  }
+});
+
+test('upcoming sync never moves past exams or classes from outside the selected week', async () => {
+  const { sync } = await modPromise;
+  const key = '136|final|CS||1';
+  const item = { key, body: { summary: 'Algorithms', start: { dateTime: '2026-12-14T08:00:00' },
+    end: { dateTime: '2026-12-14T09:00:00' } } };
+  const past = { id: 'old', status: 'confirmed', start: { dateTime: '2026-12-13T16:59:00Z' },
+    extendedProperties: { private: { tdtuKey: key } } };
+  const opts = { items: [item], legacyIds: ['old'], existingMap: new Map([['old', past]]) };
+  const cutoff = '2026-12-14';
+  for (const plan of [
+    sync.finalizeSyncPlan({ ...opts, matchForItem: () => past, cutoff, allowDelete: true }),
+    sync.computeExamSyncPlan({ ...opts, cutoff, allowDelete: true }),
+    sync.computeExamSyncPlan({ ...opts, cutoff, legacyLookups: opts.existingMap, existingMap: new Map() }),
+    sync.computeClassSyncPlan({ ...opts, range: { from: cutoff, to: '2026-12-21' } })
+  ]) {
+    assert.deepEqual(plan.counts, { created: 1, updated: 0, unchanged: 0, deleted: 0 });
   }
 });
