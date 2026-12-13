@@ -485,6 +485,36 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     assert.equal(replaced.ok, true);
     assert.equal(replaced.store.examTerm, 'Current term');
     assert.deepEqual(replaced.store.exams, []);
+
+    config.scrape.weeksToCollect = 2;
+    const later = offsetCalendarDate(monday, 7);
+    const originalEvaluate = page.evaluate.bind(page);
+    let nextAvailable = false;
+    let switched = false;
+    page.evaluate = async (fn, arg) => {
+      if (fn.name === 'scrapePortalOptions') return {
+        terms: [{ value: '1', selected: !switched, label: 'HK1/2026-2027' },
+          ...(nextAvailable ? [{ value: '2', selected: switched, label: 'HK2/2026-2027' }] : [])],
+        weeks: [{ fromIso: switched ? later : monday }]
+      };
+      if (Array.isArray(arg) && arg[0] === 'selectTerm') {
+        switched = arg[1] === '2';
+        return 'changed';
+      }
+      if (Array.isArray(arg) && arg[0] === 'jump') return false;
+      if (fn.name === 'scrapeWeeklyCalendar' && switched) {
+        return { from: later, last: offsetCalendarDate(later, 6), classes: [] };
+      }
+      return originalEvaluate(fn, arg);
+    };
+    const last = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(last.ok, true);
+    assert.equal(last.store.classes[0].name, 'Portal class');
+    assert.equal(last.store.weeks.length, 1);
+    nextAvailable = true;
+    const across = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(across.ok, true);
+    assert.deepEqual(across.store.weeks.map(week => week.from), [monday, later]);
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
@@ -532,6 +562,11 @@ test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 
     assert.equal(unauth.status, 401);
     const deviceHeaders = { 'X-Device-Token': 'test-device-secret' };
     assert.equal((await fetch(`${base}/api/ready`, { headers: deviceHeaders })).status, 503);
+
+    for (const endpoint of ['schedule.bin', 'schedule.json?view=agenda']) {
+      const response = await fetch(`${base}/api/${endpoint}`, { headers: deviceHeaders });
+      assert.equal(response.status, 503);
+    }
 
     // Ingest schedule via Bearer API_TOKEN
     const ingestRes = await fetch(`${base}/api/ingest`, {
@@ -1020,6 +1055,8 @@ test('studio: multi-session class fills each spanned weekly slot and shows sessi
     room: 'E0512'
   }];
   const morning = buildViewModel({ classes }, DEFAULT_CONFIG, new Date('2026-12-13T07:30:00+07:00'));
+  const transition = buildViewModel({ classes }, DEFAULT_CONFIG, new Date('2026-12-13T09:29:00+07:00'));
+  assert.equal(transition.refreshAfterSec, 60);
   const morningWeekly = JSON.parse(buildStudioPayload(morning, 'weekly', DEFAULT_CONFIG.tz));
   assert.deepEqual(morningWeekly.columns[6], [
     { title: 'CO', room: 'E0512', active: true, code: false, overflow: 0 },
@@ -1101,5 +1138,28 @@ test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, an
     globalThis.Date = RealDate;
     await srv.stop();
     if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+  }
+});
+
+test('unreadable schedules are never replaced on import or sync', async t => {
+  const dataDir = makeTmpDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'schedule.json');
+  for (const data of ['{', '{}', '{"classes":[null],"exams":[]}']) {
+    fs.writeFileSync(file, data);
+    assert.throws(() => saveIngestedSchedule(dataDir, { classes: [] }), { status: 503 });
+    await assert.rejects(runPortalSync({ config: { dataDir } }), { status: 503 });
+    assert.equal(fs.readFileSync(file, 'utf8'), data);
+  }
+});
+
+test('a running exam takes priority over overlapping classes in both views', () => {
+  const lesson = { name: 'Class', exactDate: '2026-12-14', periodStart: 1, periodEnd: 3 };
+  const exams = [{ name: 'Exam', start: '2026-12-14T07:30:00', end: '2026-12-14T08:30:00' }];
+  const vm = buildViewModel({ classes: Array(4).fill(lesson), exams }, DEFAULT_CONFIG, new Date('2026-12-14T07:40:00+07:00'));
+  const agenda = JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz));
+  const weekly = JSON.parse(buildStudioPayload(vm, 'weekly', DEFAULT_CONFIG.tz));
+  for (const rows of [agenda.groups[0].rows, weekly.columns[0]]) {
+    assert.deepEqual(rows.filter(row => row?.active).map(row => row.badge), ['E']);
   }
 });

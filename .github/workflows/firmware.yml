@@ -1,0 +1,31 @@
+name: ESP32 firmware
+
+on:
+  pull_request:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  push:
+    branches: [esp-firmware]
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test native schedule parsing, settings and button input
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcjson-dev
+          g++ -std=c++17 -Wall -Wextra -Ifirmware/tdtu_eink -I/usr/include/cjson firmware/tests/native.cpp -lcjson -o /tmp/native
+          /tmp/native
+      - name: Build ESP32-S3 firmware
+        run: |
+          python3 -m venv /tmp/pio
+          /tmp/pio/bin/pip install platformio
+          cp firmware/src/config.example.h firmware/src/config.h
+          /tmp/pio/bin/pio run --project-dir firmware

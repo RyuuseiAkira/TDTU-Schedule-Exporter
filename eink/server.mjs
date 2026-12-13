@@ -123,7 +123,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     return false;
   }
 
-  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0 } = {}) {
+  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0, store } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
     const minute = frameMinute(Date.now());
     const frameKey = `${view}:${weekOffset}`;
@@ -135,8 +135,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     if (!customQuery && running?.minute === minute) return running.task;
 
     const task = (async () => {
-      reloadFromDisk();
-      const store = loadScheduleStore(state.config.dataDir);
+      if (!store) reloadFromDisk();
+      store ??= loadScheduleStore(state.config.dataDir);
       const effectiveConfig = modeOverride
         ? sanitizeConfig({
             ...state.config,
@@ -252,20 +252,24 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && ['/api/schedule.bin', '/api/schedule.json'].includes(pathname)) {
         const native = pathname === '/api/schedule.json';
-        if (native) reloadFromDisk();
+        reloadFromDisk();
         if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
         const view = url.searchParams.get('view') || '';
         if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
         const weekOffset = parseWeekParam(url);
         if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
+        const store = loadScheduleStore(state.config.dataDir);
+        if (!Number.isFinite(Date.parse(store.lastSuccessAt))) {
+          return sendJson(res, 503, { error: 'Waiting for first successful schedule sync' });
+        }
         let frame;
         if (native) {
           const now = new Date();
-          const vm = buildViewModel(loadScheduleStore(state.config.dataDir), state.config, now);
+          const vm = buildViewModel(store, state.config, now);
           const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset }));
           frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
         } else {
-          frame = await getFreshFrame({ view, weekOffset });
+          frame = await getFreshFrame({ view, weekOffset, store });
         }
         const headers = {
           'ETag': frame.etag,

@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { PERIOD_TIMES } from '../lib/config.mjs';
 import { mondayOfIso, offsetCalendarDate } from '../lib/dates.mjs';
 import { cleanStr } from '../lib/settings.mjs';
-import { nowParts } from './schedule-logic.mjs';
+import { nowParts, sessionStarts } from './schedule-logic.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const fonts = read('./fonts/fonts.css').replace(/url\(([^)]+)\)/g, (_, file) => {
@@ -10,7 +9,6 @@ const fonts = read('./fonts/fonts.css').replace(/url\(([^)]+)\)/g, (_, file) => 
   return 'url(data:font/woff2;base64,' + font.toString('base64') + ')';
 });
 const css = read('./studio.css');
-const periods = [1, 4, 7, 10, 13];
 const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const date = iso => new Date(iso + 'T00:00:00Z');
@@ -61,8 +59,8 @@ function events(vm) {
     const code = preferredName ? '' : cleanStr(event.code, 32);
     const name = preferredName || code || withoutAccents(localName) || 'Class';
     const lab = event.lab === true || englishName !== rawEnglish || localName !== rawName;
-    const session = periods.filter(p => PERIOD_TIMES[p].s <= event.startTime).length || 1;
-    const endSession = Math.max(session, event.endTime ? periods.filter(p => PERIOD_TIMES[p].s < event.endTime).length : session);
+    const session = sessionStarts.filter(time => time <= event.startTime).length || 1;
+    const endSession = Math.max(session, event.endTime ? sessionStarts.filter(time => time < event.endTime).length : session);
     return {
       ...event,
       title: name,
@@ -105,7 +103,8 @@ function weeklySlot(event) {
 export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
-  const active = today.find(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
+  const ongoing = today.filter(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
+  const active = ongoing.find(event => event.exam) || ongoing[0];
   const next = list.find(event => event.exactDate > vm.todayIso ||
     event.exactDate === vm.todayIso && event.startMin > vm.now.minutesOfDay);
   const weekly = view === 'weekly';
@@ -141,11 +140,11 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
 
   if (weekly) {
     const activeSlot = shiftDays === 0 && active
-      ? Math.min(Math.max(periods.filter(p => PERIOD_TIMES[p].s <= vm.now.hhmm).length || 1, active.session), active.endSession)
+      ? Math.min(Math.max(sessionStarts.filter(time => time <= vm.now.hhmm).length || 1, active.session), active.endSession)
       : 0;
     model.columns = days.map(({ iso }) => {
       const day = list.filter(event => event.exactDate === iso);
-      return periods.map((_, i) => {
+      return sessionStarts.map((_, i) => {
         const slot = i + 1;
         const matches = day.filter(event => event.session <= slot && slot <= event.endSession);
         if (!matches.length) return null;
@@ -168,7 +167,9 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0 } = {}) {
           : 'SES ' + event.session
       }))
     });
-    const ordered = [...today.filter(event => event.endMin > vm.now.minutesOfDay), ...today.filter(event => event.endMin <= vm.now.minutesOfDay)];
+    const ordered = today.filter(event => event !== active && event.endMin > vm.now.minutesOfDay);
+    if (active) ordered.unshift(active);
+    ordered.push(...today.filter(event => event.endMin <= vm.now.minutesOfDay));
     model.groups = [
       group(ordered, `Today · ${todayName} ${dateNum(vm.todayIso)}`, tomorrow.length ? 3 : 4, 'No classes scheduled'),
       group(tomorrow, `Tomorrow · ${tomorrowName} ${dateNum(vm.tomorrowIso)}`, today.length <= 2 ? 2 : 1, 'No classes tomorrow')
@@ -194,7 +195,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
   const content = weekly ? `<section class="week-grid">
     <div class="days"><span class="axis">SES</span>${strip}</div>
     <div class="grid">
-      <div class="day-column">${periods.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('')}</div>
+      <div class="day-column">${sessionStarts.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('')}</div>
       ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}
     </div>
   </section>` : `<div class="days">${strip}</div>

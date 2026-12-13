@@ -18,32 +18,17 @@ static String cfgWifiPass;
 static String cfgServerUrl;
 static String cfgDeviceToken;
 
-struct DisplaySettings {
-  uint32_t intervalSec = 0;
-  uint8_t view = 0;
-  uint8_t deepSleep = 0;
-  uint8_t invert = 0;   // 0 = Light (black on white), 1 = Dark (white on black)
-  uint8_t rotation = 0; // 0 = Normal (0 deg), 1 = Flip 180 deg
-};
-
-static_assert(sizeof(DisplaySettings) == 8, "DisplaySettings size must stay 8 bytes for NVS compatibility");
+#include "runtime_config.h"
 
 static DisplaySettings settings;
 static uint8_t cfgWeekOffset = 0;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
 
-struct StoredConfig {
-  DisplaySettings display;
-  char ssid[33];
-  char wifiPass[65];
-  char serverUrl[201];
-  char deviceToken[129];
-};
-
 static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const String& serverUrl,
-                              const String& deviceToken, const DisplaySettings& displaySettings) {
+                              const String& deviceToken, const DisplaySettings& displaySettings, uint8_t weekOffset) {
   StoredConfig config{};
   config.display = displaySettings;
+  config.weekOffset = weekOffset;
   if (ssid.length() >= sizeof(config.ssid) || wifiPass.length() >= sizeof(config.wifiPass) ||
       serverUrl.length() >= sizeof(config.serverUrl) || deviceToken.length() >= sizeof(config.deviceToken)) return false;
   ssid.toCharArray(config.ssid, sizeof(config.ssid));
@@ -51,11 +36,6 @@ static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const 
   serverUrl.toCharArray(config.serverUrl, sizeof(config.serverUrl));
   deviceToken.toCharArray(config.deviceToken, sizeof(config.deviceToken));
   return prefs.putBytes("runtime-v1", &config, sizeof(config)) == sizeof(config);
-}
-
-static bool saveWeekOffset(uint8_t offset) {
-  const uint8_t clamped = offset > 2 ? 0 : offset;
-  return prefs.putUChar("weekOff", clamped) == 1;
 }
 
 static String randomToken() {
@@ -86,14 +66,9 @@ static void touchApDeadline() {
 }
 
 static void loadRuntimeConfig() {
-  cfgWeekOffset = prefs.getUChar("weekOff", 0);
-  if (cfgWeekOffset > 2) cfgWeekOffset = 0;
   StoredConfig config{};
-  if (prefs.getBytesLength("runtime-v1") == sizeof(config) &&
-      prefs.getBytes("runtime-v1", &config, sizeof(config)) == sizeof(config) &&
-      config.ssid[32] == '\0' && config.wifiPass[64] == '\0' && config.serverUrl[200] == '\0' &&
-      config.deviceToken[128] == '\0' && config.display.view < 3 &&
-      config.display.invert <= 1 && config.display.rotation <= 1) {
+  if (readRuntimeBlob(prefs, config)) {
+    cfgWeekOffset = config.weekOffset;
     cfgWifiSsid = config.ssid;
     cfgWifiPass = config.wifiPass;
     cfgServerUrl = config.serverUrl;
@@ -114,6 +89,8 @@ static void loadRuntimeConfig() {
 
   if (prefs.getBytesLength("display") == sizeof(settings)) {
     prefs.getBytes("display", &settings, sizeof(settings));
+    cfgWeekOffset = prefs.getUChar("weekOff", 0);
+    if (cfgWeekOffset > 2 || settings.view != 1) cfgWeekOffset = 0;
     if (settings.view > 2) settings.view = 0;
     if (settings.invert > 1) settings.invert = 0;
     if (settings.rotation > 1) settings.rotation = 0;
@@ -394,7 +371,7 @@ static void handleSettingsPost() {
   updated.deepSleep = settingsServer.hasArg("sleep");
   updated.invert = newInvert;
   updated.rotation = newRotation;
-  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated) || !saveWeekOffset(newWeek)) {
+  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
   }

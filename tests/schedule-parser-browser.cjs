@@ -81,6 +81,7 @@ const general = process.argv[2]
       <button title="Next week">›</button>
       <table>
         <tr><th>Period</th>${dates.map(date => '<th>' + date + '</th>').join('')}</tr>
+        ${[1, 2, 3, 4, 5, 6].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
         <tr><td>7</td>
           <td rowspan="3"><span>Pháp luật đại cương | <b>General Law</b> (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)</span><br>Room: C305<br><b>GV báo vắng</b></td>
           <td rowspan="3">Tổ chức máy tính | <b>Computer Organisation</b> (COS101 - TH - Nhóm|Groups: 1)<br>Room: B201</td>
@@ -88,6 +89,7 @@ const general = process.argv[2]
           ${'<td></td>'.repeat(4)}
         </tr>
         ${[8, 9].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(4) + '</tr>').join('')}
+        ${[10, 11, 12, 13, 14, 15, 16].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
       </table>`);
 
     const review = await page.evaluate(({ ctrlSrc, scrapeSrc }) => {
@@ -98,6 +100,10 @@ const general = process.argv[2]
       const jumped = ctrl('jump', '2027-01-04');
       const selectedVal = document.getElementById('ThoiKhoaBieu1_cboTuan').value;
       const week = scrape(true);
+      const table = document.querySelector('table');
+      table.deleteRow(-1);
+      if (scrape(true) !== null) throw Error('Missing final period accepted');
+      table.insertRow().innerHTML = '<td>16</td>' + '<td></td>'.repeat(7);
       return { weekly, next, jumped, selectedVal, week };
     }, { ctrlSrc: useTimetableControl.toString(), scrapeSrc: scrapeWeeklyCalendar.toString() });
 

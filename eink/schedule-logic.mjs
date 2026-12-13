@@ -36,6 +36,8 @@ export function daysBetweenIso(fromIso, toIso) {
   return Math.round((b - a) / 86400000);
 }
 
+export const sessionStarts = [1, 4, 7, 10, 13].map(p => PERIOD_TIMES[p].s);
+
 function hhmmToMin(hhmm) {
   const [h, m] = String(hhmm || '00:00').split(':').map(n => Number.parseInt(n, 10) || 0);
   return h * 60 + m;
@@ -138,6 +140,12 @@ export function computeRefreshAfterSec(now, config, { activeClasses = [], todayE
 
   let wakeSec = baseSec;
   for (const item of [...activeClasses, ...todayExams]) {
+    for (const time of sessionStarts) {
+      const boundary = hhmmToMin(time);
+      if (boundary > t.minutesOfDay && item.startMin < boundary && boundary < item.endMin) {
+        wakeSec = Math.min(wakeSec, (boundary - t.minutesOfDay) * 60 - t.second);
+      }
+    }
     if (item.startMin > t.minutesOfDay) {
       wakeSec = Math.min(wakeSec, (item.startMin - t.minutesOfDay) * 60 - t.second);
     }

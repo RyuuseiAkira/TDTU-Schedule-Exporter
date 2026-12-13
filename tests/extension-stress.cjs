@@ -38,6 +38,7 @@ async function run() {
     <table>
       <tr><th>Period</th>${headings.map((name, i) => `<th>${name} (${day(i).slice(0, 5)})</th>`).join('')}</tr>
       <tr><td>1</td><td>Algorithms (502044 - Nhóm|Groups: 1)<br>Room: F307</td>${'<td></td>'.repeat(6)}</tr>
+        ${[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
     </table>`;
   const extension = path.resolve(__dirname, '../dist/chrome');
   let badMenu = '';

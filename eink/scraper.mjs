@@ -5,11 +5,12 @@ import { PORTAL_URL, SCHEDULE_URL, SURVEY_HOST } from '../lib/config.mjs';
 import {
   detectPortalLoginError, fillAndSubmitPortalLogin,
   sanitizeExamSchedule, sanitizeWeeklyCalendar, scrapeExamSchedule, scrapeWeeklyCalendar,
-  useExamTabControl, useTimetableControl
+  scrapePortalOptions, useExamTabControl, useTimetableControl
 } from '../lib/scrapers.mjs';
 import { cleanStr, hostOf, offsetCalendarDate, sanitizeClass, schedulePage, vietnamDate } from '../lib/shared.mjs';
+import { semesterPeriod } from '../lib/dates.mjs';
 import { withBrowser } from './browser.mjs';
-import { atomicWriteJson, readJsonSafe } from './config.mjs';
+import { atomicWriteJson } from './config.mjs';
 
 const PORTAL_HOST = hostOf(PORTAL_URL);
 const multiArgWrappers = new WeakMap();
@@ -52,9 +53,16 @@ function normalizeExamRoom(exam) {
 }
 
 export function loadScheduleStore(dataDir) {
-  const existing = readJsonSafe(storePaths(dataDir).schedule, null);
-  if (existing && Array.isArray(existing.classes) && Array.isArray(existing.exams)) {
+  try {
+    const existing = JSON.parse(fs.readFileSync(storePaths(dataDir).schedule, 'utf8'));
+    if (!Array.isArray(existing?.classes) || !Array.isArray(existing?.exams) ||
+        existing.classes.some(cls => !sanitizeClass(cls)?.exactDate) ||
+        existing.exams.some(exam => !exam?.name || !Number.isFinite(Date.parse(exam.start)))) {
+      throw new Error('Invalid schedule');
+    }
     return { ...existing, exams: existing.exams.map(normalizeExamRoom) };
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw Object.assign(new Error('Cannot read saved schedule'), { status: 503, cause: err });
   }
   return {
     version: 1,
@@ -266,16 +274,49 @@ async function scrapeWeeks(page, count, timeoutMs) {
 
   if (!week) throw new Error('Timed out reading initial timetable week');
 
-  async function move(days) {
-    const expected = offsetCalendarDate(week.from, days);
-    const ok = await page.evaluate(useTimetableControl, days > 0 ? 'next' : 'previous').catch(() => false);
-    if (!ok) throw new Error(`Failed clicking ${days > 0 ? 'next' : 'previous'} week button`);
+  async function nextTerm(expected, terms) {
+    const order = term => {
+      const period = semesterPeriod(term?.label);
+      return period?.part ? period.year * 3 + period.part : 0;
+    };
+    const current = order(terms.find(t => t.selected));
+    const next = current && terms.filter(t => !/dự thính/i.test(t.label) && order(t) > current)
+      .sort((a, b) => order(a) - order(b))[0];
+    if (!next) return null;
+    const changed = await evaluateMultiArg(page, useTimetableControl, 'selectTerm', next.value);
+    if (!changed) throw new Error('Could not select next semester');
+    const options = await waitUntil(async () => {
+      const opts = await page.evaluate(scrapePortalOptions).catch(() => null);
+      return opts?.terms.some(t => t.selected && t.value === next.value) &&
+        opts.weeks.some(w => w.fromIso >= expected) ? opts : null;
+    }, Math.min(timeoutMs, 25000));
+    if (!options) throw new Error('Could not read next semester weeks');
+    const first = options.weeks.map(w => w.fromIso).filter(from => from >= expected).sort()[0];
+    await evaluateMultiArg(page, useTimetableControl, 'jump', first);
+    return waitForWeek(first);
+  }
+
+  async function waitForWeek(expected) {
     const landed = await waitUntil(async () => {
       const next = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
       return next?.from === expected ? next : null;
     }, Math.min(timeoutMs, 25000));
-    if (!landed) throw new Error(`Timed out waiting for week ${expected}`);
+    if (!landed) throw new Error('Timed out waiting for week ' + expected);
     return landed;
+  }
+
+  async function move(days) {
+    const expected = offsetCalendarDate(week.from, days);
+    const opts = days > 0 ? await page.evaluate(scrapePortalOptions).catch(() => null) : null;
+    const atEnd = opts?.weeks.some(w => w.fromIso === week.from) &&
+      opts.weeks.every(w => w.fromIso && w.fromIso <= week.from);
+    if (atEnd) return nextTerm(expected, opts.terms);
+    const ok = await page.evaluate(useTimetableControl, days > 0 ? 'next' : 'previous');
+    if (!ok && days > 0 && !opts?.weeks.some(w => w.fromIso > week.from)) {
+      return nextTerm(expected, opts?.terms || []);
+    }
+    if (!ok) throw new Error(`Failed clicking ${days > 0 ? 'next' : 'previous'} week button`);
+    return waitForWeek(expected);
   }
 
   const today = vietnamDate();
@@ -295,6 +336,7 @@ async function scrapeWeeks(page, count, timeoutMs) {
   for (let step = 0; week.from !== monday; step++) {
     if (step >= 60) throw new Error('Exceeded 60-week navigation bound seeking current week');
     week = await move(week.from < monday ? 7 : -7);
+    if (!week) throw new Error('Current timetable week unavailable');
   }
 
   const weeks = [];
@@ -304,7 +346,14 @@ async function scrapeWeeks(page, count, timeoutMs) {
     if (!verified) throw new Error(`Incomplete timetable for week ${week.from}`);
     weeks.push({ from: week.from, last: week.last, count: verified.classes.length });
     allClasses.push(...verified.classes);
-    if (i + 1 < count) week = await move(7);
+    if (i + 1 < count) {
+      try {
+        week = await move(7);
+      } catch (err) {
+        return { weeks, classes: allClasses, weekError: err.message };
+      }
+      if (!week) break;
+    }
   }
   return { weeks, classes: allClasses };
 }
@@ -399,22 +448,28 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
 
     const latest = loadScheduleStore(config.dataDir);
     const superseded = JSON.stringify(latest) !== startingSchedule;
+    const error = result.weekError || result.examError || '';
+    if (result.weeks.length < config.scrape.weeksToCollect) {
+      const last = result.weeks.at(-1).last;
+      result.classes.push(...latest.classes.filter(cls => cls.exactDate > last));
+      result.weeks.push(...(latest.weeks || []).filter(week => week.from > last));
+    }
     const next = {
       version: 1,
       classes: result.classes,
       exams: result.examData?.exams ?? latest.exams,
       examTerm: result.examData?.examTerm ?? latest.examTerm,
       weeks: result.weeks,
-      lastSuccessAt: result.examError ? latest.lastSuccessAt : new Date().toISOString(),
+      lastSuccessAt: error ? latest.lastSuccessAt : new Date().toISOString(),
       lastAttemptAt: attemptIso,
-      syncStatus: result.examError ? 'error' : 'ok',
-      lastError: result.examError || ''
+      syncStatus: error ? 'error' : 'ok',
+      lastError: error
     };
     if (!superseded) atomicWriteJson(paths.schedule, next);
     return {
-      ok: !result.examError,
-      status: result.examError ? 'error' : superseded ? 'superseded' : 'ok',
-      error: result.examError || '',
+      ok: !error,
+      status: error ? 'error' : superseded ? 'superseded' : 'ok',
+      error,
       reusedSession: result.reusedSession,
       store: superseded ? latest : next
     };

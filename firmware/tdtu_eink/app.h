@@ -542,6 +542,30 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
 }
 
 static SettingsMenu::State menuState;
+static uint32_t bootLowSince = 0;
+static bool menuPendingRedraw = false;
+static uint32_t menuDrawDueAt = 0;
+static uint32_t tapAckUntil = 0;
+static volatile bool menuDrawBusy = false;
+static volatile bool isrBtnDown = false;
+static volatile uint32_t isrDownAtMs = 0;
+static volatile uint32_t isrLastEdgeMs = 0;
+static volatile SettingsMenu::PressQueue menuPresses;
+
+static void ARDUINO_ISR_ATTR onBootButtonChange() {
+  if (!menuDrawBusy) return;
+  const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+  const bool low = digitalRead(BOOT_BUTTON_PIN) == LOW;
+  if (low && !isrBtnDown && static_cast<uint32_t>(now - isrLastEdgeMs) >= 25) {
+    isrBtnDown = true;
+    isrDownAtMs = now;
+    isrLastEdgeMs = now;
+  } else if (!low && isrBtnDown) {
+    isrBtnDown = false;
+    isrLastEdgeMs = now;
+    menuPresses.push(now - isrDownAtMs);
+  }
+}
 
 static void drawSettingsMenu(bool partial) {
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
@@ -556,30 +580,41 @@ static void drawSettingsMenu(bool partial) {
     snprintf(statusRight, sizeof(statusRight), "Offline");
   }
   SettingsMenu::draw(canvas, menuState, statusRight);
+
+  noInterrupts();
+  isrBtnDown = digitalRead(BOOT_BUTTON_PIN) == LOW;
+  isrDownAtMs = isrBtnDown && bootLowSince ? bootLowSince : millis();
+  isrLastEdgeMs = isrDownAtMs - 25;
+  menuDrawBusy = true;
+  interrupts();
+
   drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
+
+  noInterrupts();
+  menuDrawBusy = false;
+  const bool stillDown = isrBtnDown;
+  const uint32_t downAt = isrDownAtMs;
+  interrupts();
+
+  bootLowSince = stillDown ? downAt : 0;
 }
 
 static void closeSettingsMenu(bool runClean) {
+  menuPendingRedraw = false;
+  tapAckUntil = 0;
   const bool viewChanged = menuState.draft.view != settings.view;
   const bool weekChanged = menuState.weekOffset != cfgWeekOffset;
   const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
   if (menuState.dirty) {
-    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
+    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset)) {
       settings = menuState.draft;
-      if (viewChanged || themeOrRotChanged) invalidatePanelSchedule();
+      cfgWeekOffset = menuState.weekOffset;
+      if (viewChanged || weekChanged || themeOrRotChanged) invalidatePanelSchedule();
       if (themeOrRotChanged) hasFullRefreshed = false;
       Serial.println("[menu] settings saved");
     } else {
       refreshStatus = "Could not save menu settings.";
       Serial.println("[menu] could not save settings");
-    }
-    if (weekChanged) {
-      if (saveWeekOffset(menuState.weekOffset)) {
-        cfgWeekOffset = menuState.weekOffset;
-        invalidatePanelSchedule();
-      } else {
-        Serial.println("[menu] could not save week offset");
-      }
     }
   }
   menuState.active = false;
@@ -597,6 +632,7 @@ void setup() {
   delay(80);
   Serial.printf("\n[boot] tdtu-eink fw=%s\n", FW_VERSION);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(BOOT_BUTTON_PIN), onBootButtonChange, CHANGE);
   setRgbLed(0, 0, 0);
   if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) invalidatePanelSchedule();
   if (!prefs.begin("eink", false)) {
@@ -614,38 +650,42 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t bootLowSince = 0;
   if (!setupApMode) {
-    const uint32_t holdMs = menuState.active ? 700UL : 800UL;
-    if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
-      if (bootLowSince == 0) bootLowSince = millis();
-      const uint32_t held = millis() - bootLowSince;
-      if (held >= 5000) {
-        bootLowSince = 0;
-        menuState.active = false;
-        setRgbLed(0, 0, 0);
-        startSetupPortal();
-        return;
-      }
-      if (held >= holdMs) setRgbLed(0, 0, 20);
-    } else if (bootLowSince != 0) {
-      const uint32_t held = millis() - bootLowSince;
+    const uint32_t holdMs = SettingsMenu::holdMs(menuState.active);
+    const uint32_t queued = menuPresses.pop();
+    const bool down = !queued && digitalRead(BOOT_BUTTON_PIN) == LOW;
+    if (down && bootLowSince == 0) bootLowSince = millis();
+    const uint32_t held = queued ? queued : (bootLowSince ? millis() - bootLowSince : 0);
+    if (held >= SettingsMenu::SetupMs) {
       bootLowSince = 0;
+      menuState.active = false;
+      menuPendingRedraw = false;
+      tapAckUntil = 0;
       setRgbLed(0, 0, 0);
-      if (held >= 50) {
+      startSetupPortal();
+      return;
+    }
+    if (down) {
+      if (held >= holdMs) {
+        tapAckUntil = 0;
+        setRgbLed(0, 0, 20);
+      }
+    } else if (queued || bootLowSince != 0) {
+      if (!queued) bootLowSince = 0;
+      setRgbLed(0, 0, 0);
+      if (held >= 20) {
         if (!menuState.active) {
           if (held >= holdMs) {
+            menuPendingRedraw = false;
+            tapAckUntil = 0;
             SettingsMenu::open(menuState, settings, cfgWeekOffset, millis());
             drawSettingsMenu(false);
           } else {
             DisplaySettings updated = settings;
             updated.view = settings.view == 0 ? 1 : 0;
-            if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated)) {
+            if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0)) {
               settings = updated;
-              if (updated.view == 0 && cfgWeekOffset != 0) {
-                cfgWeekOffset = 0;
-                saveWeekOffset(0);
-              }
+              cfgWeekOffset = 0;
               invalidatePanelSchedule();
             } else {
               refreshStatus = "Could not save the display view.";
@@ -660,14 +700,25 @@ void loop() {
             nextRefreshAt = millis() + delaySec * 1000;
           }
         } else {
-          const SettingsMenu::Action act = held >= holdMs
+          const bool isHold = held >= holdMs;
+          const SettingsMenu::Action act = isHold
             ? SettingsMenu::onHold(menuState, millis())
             : SettingsMenu::onTap(menuState, millis());
           switch (act) {
             case SettingsMenu::Action::RedrawPartial:
-              drawSettingsMenu(true);
+              if (isHold) {
+                menuPendingRedraw = false;
+                drawSettingsMenu(true);
+              } else {
+                const uint32_t nowMs = millis();
+                menuPendingRedraw = true;
+                menuDrawDueAt = nowMs + 180;
+                tapAckUntil = nowMs + 35;
+                setRgbLed(0, 16, 0);
+              }
               break;
             case SettingsMenu::Action::RedrawFull:
+              menuPendingRedraw = false;
               hasFullRefreshed = false;
               drawSettingsMenu(false);
               break;
@@ -678,10 +729,10 @@ void loop() {
               closeSettingsMenu(true);
               break;
             case SettingsMenu::Action::StartAp:
-              if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft)) {
+              menuPendingRedraw = false;
+              tapAckUntil = 0;
+              if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset)) {
                 settings = menuState.draft;
-              }
-              if (menuState.dirty && menuState.weekOffset != cfgWeekOffset && saveWeekOffset(menuState.weekOffset)) {
                 cfgWeekOffset = menuState.weekOffset;
               }
               menuState.active = false;
@@ -712,6 +763,14 @@ void loop() {
   }
 
   settingsServer.handleClient();
+  if (tapAckUntil != 0 && bootLowSince == 0 && static_cast<int32_t>(millis() - tapAckUntil) >= 0) {
+    tapAckUntil = 0;
+    setRgbLed(0, 0, 0);
+  }
+  if (menuState.active && menuPendingRedraw && bootLowSince == 0 && static_cast<int32_t>(millis() - menuDrawDueAt) >= 0) {
+    menuPendingRedraw = false;
+    drawSettingsMenu(true);
+  }
   if (menuState.active && bootLowSince == 0 && SettingsMenu::isTimedOut(menuState, millis())) {
     closeSettingsMenu(false);
   }
@@ -725,7 +784,7 @@ void loop() {
     const uint32_t delaySec = refreshFrame(forced, false);
     nextRefreshAt = millis() + delaySec * 1000;
   }
-  if (fetchErrorBlink && bootLowSince == 0) {
+  if (fetchErrorBlink && !menuState.active && bootLowSince == 0 && tapAckUntil == 0) {
     const uint32_t phase = (millis() - fetchErrorBlinkAt) / 150;
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
@@ -734,5 +793,5 @@ void loop() {
     const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
     if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
   }
-  delay(5);
+  delay(menuState.active ? 2 : 5);
 }
