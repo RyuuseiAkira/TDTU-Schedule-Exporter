@@ -184,13 +184,14 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     for (char* p = heading; *p; ++p) *p = toupper(*p);
     const int headerBaseline = y + (layout.compact ? 10 : 12);
     const bool isNextGroup = cJSON_IsTrue(field(group, "next"));
+    const int pillY = y - 2;
+    const int pillBaseline = pillY + (layout.compact ? 10 : 11);
     if (isNextGroup) {
-      const Font pillFont = layout.compact ? BoldSmall : BoldRegular;
-      const int pillH = layout.compact ? 12 : 14;
-      const int pillBaseline = y + (layout.compact ? 8 : 10);
-      const int pillW = min(260, width(u8g2, pillFont, heading) + 10);
-      canvas.fillRoundRect(Left, y - 1, pillW, pillH, 2, Ink);
-      line(u8g2, pillFont, heading, Left + 5, pillBaseline, pillW - 10, Paper);
+      const int pillH = layout.compact ? 13 : 15;
+      const int padX = layout.compact ? 14 : 16;
+      const int pillW = min(260, width(u8g2, BoldSmall, heading) + padX);
+      canvas.fillRoundRect(Left, pillY, pillW, pillH, 2, Ink);
+      centered(u8g2, BoldSmall, heading, Left, pillBaseline, pillW, Paper);
     } else {
       line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
     }
@@ -199,7 +200,7 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
       char overflow[16];
       snprintf(overflow, sizeof(overflow), "+%d more", other);
       const int w = width(u8g2, BodyRegular, overflow);
-      line(u8g2, BodyRegular, overflow, Right - w, headerBaseline, w);
+      line(u8g2, BodyRegular, overflow, Right - w, isNextGroup ? pillBaseline : headerBaseline, w);
     }
     if (!size) {
       const int x = layout.inlineEmpty ? Left + width(u8g2, BoldRegular, heading) + 9 : Left;
