@@ -112,6 +112,7 @@ static void loadRuntimeConfig() {
 static void drawSetupPortalScreen() {
   invalidatePanelSchedule();
   panelFrame.invalidate();
+  clearBaseSchedule();
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(settings.rotation ? 2 : 0);
@@ -412,7 +413,10 @@ static void handleSettingsPost() {
   cfgWeekOffset = newWeek;
   cfgFullOnSwitch = newFullOnSwitch;
   if (serverChanged) viewCache.clear();
-  if (invalidateEtag) invalidatePanelSchedule();
+  if (invalidateEtag) {
+    invalidatePanelSchedule();
+    clearBaseSchedule();
+  }
   if (themeOrRotChanged || (newFullOnSwitch && viewOrWeekChanged)) panelFrame.invalidate();
 
   if (setupApMode || wifiChanged) {

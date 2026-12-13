@@ -33,7 +33,7 @@ function readBody(req) {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
         req.destroy();
-        reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        reject(Object.assign(new Error('Payload too large'), { status: 413, code: 'PAYLOAD_TOO_LARGE' }));
         return;
       }
       chunks.push(chunk);
@@ -44,7 +44,7 @@ function readBody(req) {
       try {
         resolve(JSON.parse(raw));
       } catch {
-        reject(Object.assign(new Error('Invalid JSON body'), { status: 400 }));
+        reject(Object.assign(new Error('Invalid JSON body'), { status: 400, code: 'INVALID_JSON' }));
       }
     });
     req.on('error', reject);
@@ -69,12 +69,45 @@ function parseWeekParam(url) {
   return week >= 0 && week <= 11 ? week : null;
 }
 
-function sendJson(res, status, data) {
+function asciiHeader(value, maxLen = 64) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(data) + '\n', 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(body);
+}
+
+function sendError(res, status, code, message, extraHeaders = {}) {
+  if (res.headersSent || res.writableEnded) return;
+  const errorCode = asciiHeader(code || 'ERROR', 64) || 'ERROR';
+  const errorMessage = String(message ?? 'Error');
+  const sanitizedExtra = {};
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    if (v !== undefined && v !== null) sanitizedExtra[k] = asciiHeader(v, 64);
+  }
+  const body = Buffer.from(JSON.stringify({ ok: false, error: errorMessage, code: errorCode }) + '\n', 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Error-Code': errorCode,
+    'X-Error-Message': asciiHeader(errorMessage, 64),
+    ...sanitizedExtra
   });
   res.end(body);
 }
@@ -138,7 +171,11 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     const running = rendering.get(frameKey);
     if (!customQuery && running?.revision === revision) return running.task;
     if (renderInFlight) {
-      throw Object.assign(new Error('Frame rendering is busy. Retry shortly.'), { status: 503 });
+      throw Object.assign(new Error('Frame rendering is busy. Retry shortly.'), {
+        status: 503,
+        code: 'RENDER_BUSY',
+        retryAfterSec: 15
+      });
     }
 
     renderInFlight = true;
@@ -208,7 +245,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       try {
         url = new URL(req.url || '/', 'http://localhost');
       } catch {
-        return sendJson(res, 400, { error: 'Malformed request URL' });
+        return sendError(res, 400, 'BAD_REQUEST', 'Malformed request URL');
       }
       pathname = url.pathname;
 
@@ -217,13 +254,18 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       }
 
       if (method === 'GET' && pathname === '/api/ready') {
-        if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+        if (!checkReadAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized');
         reloadFromDisk();
         const store = loadScheduleStore(state.config.dataDir);
         const lastSync = Date.parse(store.lastSuccessAt);
         const maxAge = Math.max(24 * 60, state.config.scrape.intervalMinutes * 2) * 60000;
         if (store.syncStatus !== 'ok' || !Number.isFinite(lastSync) || Date.now() - lastSync > maxAge) {
-          return sendJson(res, 503, { ok: false, error: 'Schedule sync is missing, failed or stale' });
+          const readyCode = store.syncStatus === 'blocked'
+            ? 'PORTAL_BLOCKED'
+            : store.syncStatus === 'error'
+              ? 'SYNC_FAILED'
+              : 'AWAITING_SYNC';
+          return sendError(res, 503, readyCode, 'Schedule sync is missing, failed or stale', { 'Retry-After': '60' });
         }
         try {
           const vm = buildViewModel(store, state.config, new Date());
@@ -231,12 +273,12 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           return sendJson(res, 200, { ok: true });
         } catch (err) {
           console.error('[ready] schedule build failed:', err?.message || err);
-          return sendJson(res, 503, { ok: false, error: 'Schedule build failed' });
+          return sendError(res, 503, 'BUILD_FAILED', 'Schedule build failed');
         }
       }
 
       if (method === 'GET' && pathname === '/api/status') {
-        if (!checkReadAuth(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+        if (!checkReadAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized');
         reloadFromDisk();
         const store = loadScheduleStore(state.config.dataDir);
         return sendJson(res, 200, {
@@ -246,6 +288,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           lastSuccessAt: store.lastSuccessAt,
           lastAttemptAt: store.lastAttemptAt,
           lastError: store.lastError,
+          lastErrorCode: store.lastErrorCode || '',
           classesCount: store.classes.length,
           examsCount: store.exams.length,
           examTerm: store.examTerm,
@@ -259,15 +302,21 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && ['/api/schedule.bin', '/api/schedule.json'].includes(pathname)) {
         const native = pathname === '/api/schedule.json';
-        if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
+        if (!checkDeviceAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized device token');
         reloadFromDisk();
         const view = url.searchParams.get('view') || '';
-        if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendError(res, 400, 'BAD_REQUEST', 'Unknown view');
         const weekOffset = parseWeekParam(url);
-        if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
+        if (weekOffset === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid week offset');
         const store = loadScheduleStore(state.config.dataDir);
         if (!Number.isFinite(Date.parse(store.lastSavedAt))) {
-          return sendJson(res, 503, { error: 'Waiting for first saved schedule' });
+          if (store.syncStatus === 'blocked') {
+            return sendError(res, 503, 'PORTAL_BLOCKED', store.lastError || 'Portal survey or CAPTCHA', { 'Retry-After': '300' });
+          }
+          if (store.syncStatus === 'error') {
+            return sendError(res, 503, 'SYNC_FAILED', store.lastError || 'Portal sync failed', { 'Retry-After': '120' });
+          }
+          return sendError(res, 503, 'AWAITING_SYNC', 'Waiting for first saved schedule', { 'Retry-After': '30' });
         }
         let frame;
         if (native) {
@@ -285,6 +334,10 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           'X-Refresh-After': String(secondsUntilRefresh(frame)),
           'X-Display-Mode': frame.mode,
           'X-Firmware-Version': state.config.firmware.version,
+          'X-Sync-Status': store.syncStatus || 'idle',
+          ...((store.syncStatus === 'blocked' || store.syncStatus === 'error')
+            ? { 'X-Sync-Error': asciiHeader(store.lastError, 64) }
+            : {}),
           'Cache-Control': 'no-cache'
         };
         const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
@@ -304,14 +357,14 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
       if (method === 'GET' && pathname === '/api/preview.png') {
         if (!checkReadAuth(req)) {
-          return sendJson(res, 401, { error: 'Unauthorized' });
+          return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized');
         }
         const modeOverride = url.searchParams.get('mode') || '';
         const atIso = url.searchParams.get('at') || '';
         const view = url.searchParams.get('view') || '';
-        if (view && view !== 'agenda' && view !== 'weekly') return sendJson(res, 400, { error: 'Unknown view' });
+        if (view && view !== 'agenda' && view !== 'weekly') return sendError(res, 400, 'BAD_REQUEST', 'Unknown view');
         const weekOffset = parseWeekParam(url);
-        if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
+        if (weekOffset === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid week offset');
         const frame = await getFreshFrame({ modeOverride, atIso, view, weekOffset });
         res.writeHead(200, {
           'Content-Type': 'image/png',
@@ -326,7 +379,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       }
 
       if (method === 'GET' && pathname === '/api/firmware.bin') {
-        if (!checkDeviceAuth(req)) return sendJson(res, 401, { error: 'Unauthorized device token' });
+        if (!checkDeviceAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized device token');
         reloadFromDisk();
         const resolvedDataDir = path.resolve(state.config.dataDir);
         const rawBinPath = state.config.firmware.binPath;
@@ -334,18 +387,18 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           ? path.resolve(resolvedDataDir, rawBinPath)
           : path.join(resolvedDataDir, 'firmware.bin');
         if (!isInsideDir(binPath, resolvedDataDir)) {
-          return sendJson(res, 403, { error: 'Firmware path outside dataDir' });
+          return sendError(res, 403, 'FORBIDDEN', 'Firmware path outside dataDir');
         }
-        if (!fs.existsSync(binPath)) return sendJson(res, 404, { error: 'No firmware binary staged' });
+        if (!fs.existsSync(binPath)) return sendError(res, 404, 'NOT_FOUND', 'No firmware binary staged');
         const realDataDir = fs.realpathSync(resolvedDataDir);
         const realBinPath = fs.realpathSync(binPath);
         if (!isInsideDir(realBinPath, realDataDir)) {
-          return sendJson(res, 403, { error: 'Firmware path outside dataDir' });
+          return sendError(res, 403, 'FORBIDDEN', 'Firmware path outside dataDir');
         }
         const stat = fs.statSync(realBinPath);
-        if (!stat.isFile()) return sendJson(res, 404, { error: 'No firmware binary staged' });
+        if (!stat.isFile()) return sendError(res, 404, 'NOT_FOUND', 'No firmware binary staged');
         if (stat.size === 0 || stat.size > MAX_FIRMWARE_BYTES) {
-          return sendJson(res, 422, { error: 'Invalid firmware binary size' });
+          return sendError(res, 422, 'INVALID_FIRMWARE', 'Invalid firmware binary size');
         }
         const version = state.config.firmware.version;
         const binary = await fs.promises.readFile(realBinPath);
@@ -361,20 +414,28 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       }
 
       if (method === 'POST' && pathname === '/api/sync') {
-        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        if (!checkApiAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized API token');
         const resSync = await triggerSync('api');
+        const syncErrorCode = asciiHeader(resSync.code || 'SYNC_FAILED', 64) || 'SYNC_FAILED';
+        const syncHeaders = resSync.ok
+          ? {}
+          : {
+              'X-Error-Code': syncErrorCode,
+              'X-Error-Message': asciiHeader(resSync.error || 'Sync failed', 64)
+            };
         return sendJson(res, resSync.ok ? 200 : 502, {
           ok: resSync.ok,
           status: resSync.status || 'ok',
           reusedSession: Boolean(resSync.reusedSession),
           classesCount: resSync.store.classes.length,
           examsCount: resSync.store.exams.length,
-          error: resSync.error || ''
-        });
+          error: resSync.error || '',
+          code: resSync.code || ''
+        }, syncHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/override') {
-        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        if (!checkApiAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized API token');
         const body = await readBody(req);
         const persisted = loadPersistedConfig(state.configPath);
         const nextPersisted = sanitizeConfig({
@@ -393,7 +454,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       }
 
       if (method === 'POST' && pathname === '/api/config') {
-        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        if (!checkApiAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized API token');
         const body = await readBody(req);
         const persisted = loadPersistedConfig(state.configPath);
         const nextPersisted = applyMutableConfigPatch(persisted.config, body, path.dirname(state.configPath));
@@ -404,7 +465,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       }
 
       if (method === 'POST' && pathname === '/api/ingest') {
-        if (!checkApiAuth(req)) return sendJson(res, 401, { error: 'Unauthorized API token' });
+        if (!checkApiAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized API token');
         const body = await readBody(req);
         const saved = saveIngestedSchedule(state.config.dataDir, body);
         invalidateCache();
@@ -416,13 +477,24 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         });
       }
 
-      return sendJson(res, 404, { error: 'Not found' });
+      return sendError(res, 404, 'NOT_FOUND', 'Not found');
     } catch (err) {
-      const code = err?.status || 500;
-      console.error(`[http] ${method} ${pathname} -> ${code}:`, err?.message || err);
-      return sendJson(res, code, { error: err?.message || 'Internal error' });
+      const status = err?.status || 500;
+      const code = err?.code || (
+        status === 400 ? 'BAD_REQUEST'
+        : status === 403 ? 'FORBIDDEN'
+        : status === 404 ? 'NOT_FOUND'
+        : status === 413 ? 'PAYLOAD_TOO_LARGE'
+        : status === 503 ? 'SERVICE_UNAVAILABLE'
+        : 'INTERNAL_ERROR'
+      );
+      const extraHeaders = err?.retryAfterSec ? { 'Retry-After': String(err.retryAfterSec) } : {};
+      console.error(`[http] ${method} ${pathname} -> ${status}:`, err?.message || err);
+      return sendError(res, status, code, err?.message || 'Internal error', extraHeaders);
     }
   });
+  server.headersTimeout = 15_000;
+  server.keepAliveTimeout = 10_000;
 
   function startScheduler() {
     if (cronTimer) clearInterval(cronTimer);

@@ -1475,3 +1475,283 @@ test('cli: override and config set honor CONFIG_PATH from --env file', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('server: structured error codes, Retry-After, ASCII header sanitization, and sync warning headers', async t => {
+  const tmp = makeTmpDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cfgPath = path.join(tmp, 'config.json');
+  const dataDir = path.join(tmp, 'data');
+  const prevDev = process.env.DEVICE_TOKEN;
+  const prevApi = process.env.API_TOKEN;
+  process.env.DEVICE_TOKEN = 'err-device-secret';
+  process.env.API_TOKEN = 'err-api-secret';
+  t.after(() => {
+    if (prevDev === undefined) delete process.env.DEVICE_TOKEN; else process.env.DEVICE_TOKEN = prevDev;
+    if (prevApi === undefined) delete process.env.API_TOKEN; else process.env.API_TOKEN = prevApi;
+  });
+
+  const srv = createEinkServer({
+    configPath: cfgPath,
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir, tz: 'Asia/Ho_Chi_Minh' }
+  });
+  const { port } = await srv.start({ runInitialSync: false });
+  t.after(() => srv.stop());
+
+  assert.equal(srv.server.headersTimeout, 15_000);
+  assert.equal(srv.server.keepAliveTimeout, 10_000);
+
+  const base = `http://127.0.0.1:${port}`;
+  const devHeaders = { 'X-Device-Token': 'err-device-secret' };
+  const apiHeaders = { 'Authorization': 'Bearer err-api-secret', 'Content-Type': 'application/json' };
+
+  // 1. 401 on /api/schedule.json sets X-Error-Code: AUTH_FAILED, X-Error-Message, and { ok: false, code, error }
+  const unauth = await fetch(`${base}/api/schedule.json?view=agenda`);
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get('x-error-code'), 'AUTH_FAILED');
+  assert.equal(unauth.headers.get('x-error-message'), 'Unauthorized device token');
+  assert.deepEqual(await unauth.json(), {
+    ok: false,
+    error: 'Unauthorized device token',
+    code: 'AUTH_FAILED'
+  });
+
+  // 2. 503 AWAITING_SYNC before first sync with Retry-After: 30 (and /api/ready 503 AWAITING_SYNC Retry-After: 60)
+  const awaiting = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(awaiting.status, 503);
+  assert.equal(awaiting.headers.get('x-error-code'), 'AWAITING_SYNC');
+  assert.equal(awaiting.headers.get('retry-after'), '30');
+  assert.equal((await awaiting.json()).code, 'AWAITING_SYNC');
+
+  const readyAwaiting = await fetch(`${base}/api/ready`, { headers: devHeaders });
+  assert.equal(readyAwaiting.status, 503);
+  assert.equal(readyAwaiting.headers.get('x-error-code'), 'AWAITING_SYNC');
+  assert.equal(readyAwaiting.headers.get('retry-after'), '60');
+
+  // 3. Blocked portal sync with no saved schedule and Vietnamese diacritics + control chars in lastError
+  const scheduleFile = path.join(dataDir, 'schedule.json');
+  const blockedStore = {
+    ...loadScheduleStore(dataDir),
+    syncStatus: 'blocked',
+    lastError: 'Cổng đăng nhập yêu cầu\r\nCAPTCHA\tđặc biệt — vui lòng kiểm tra lại hệ thống TDTU ngay bây giờ!',
+    lastErrorCode: 'CAPTCHA_BLOCKED',
+    lastAttemptAt: new Date().toISOString()
+  };
+  fs.writeFileSync(scheduleFile, JSON.stringify(blockedStore));
+
+  const blockedRes = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(blockedRes.status, 503);
+  assert.equal(blockedRes.headers.get('x-error-code'), 'PORTAL_BLOCKED');
+  assert.equal(blockedRes.headers.get('retry-after'), '300');
+  const blockedMsg = blockedRes.headers.get('x-error-message');
+  assert.ok(blockedMsg && blockedMsg.length <= 64, `expected <=64 chars, got ${blockedMsg?.length}`);
+  assert.match(blockedMsg, /^[\x20-\x7E]+$/);
+  assert.doesNotMatch(blockedMsg, /[\r\n]/);
+  assert.equal(blockedMsg, 'Cong dang nhap yeu cau CAPTCHA dac biet vui long kiem tra lai he');
+  const blockedJson = await blockedRes.json();
+  assert.equal(blockedJson.ok, false);
+  assert.equal(blockedJson.code, 'PORTAL_BLOCKED');
+
+  const readyBlocked = await fetch(`${base}/api/ready`, { headers: devHeaders });
+  assert.equal(readyBlocked.status, 503);
+  assert.equal(readyBlocked.headers.get('x-error-code'), 'PORTAL_BLOCKED');
+
+  // Also check /api/status exposes lastErrorCode
+  const statusBlocked = await fetch(`${base}/api/status`, { headers: devHeaders });
+  assert.equal(statusBlocked.status, 200);
+  assert.equal((await statusBlocked.json()).lastErrorCode, 'CAPTCHA_BLOCKED');
+
+  // Error sync with no saved schedule -> 503 SYNC_FAILED Retry-After: 120
+  fs.writeFileSync(scheduleFile, JSON.stringify({
+    ...loadScheduleStore(dataDir),
+    syncStatus: 'error',
+    lastError: 'Portal timeout',
+    lastErrorCode: 'NAV_FAILED'
+  }));
+  const errRes = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(errRes.status, 503);
+  assert.equal(errRes.headers.get('x-error-code'), 'SYNC_FAILED');
+  assert.equal(errRes.headers.get('retry-after'), '120');
+
+  // 4. Corrupt schedule.json -> 503 STORE_CORRUPT and file is NOT overwritten
+  const corruptData = '{corrupt-json';
+  fs.writeFileSync(scheduleFile, corruptData);
+  const corruptRes = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(corruptRes.status, 503);
+  assert.equal(corruptRes.headers.get('x-error-code'), 'STORE_CORRUPT');
+  assert.equal((await corruptRes.json()).code, 'STORE_CORRUPT');
+  assert.equal(fs.readFileSync(scheduleFile, 'utf8'), corruptData);
+
+  // 5. Valid saved schedule whose latest sync failed serves 200 and 304 WITH X-Sync-Status: error + X-Sync-Error
+  fs.unlinkSync(scheduleFile);
+  saveIngestedSchedule(dataDir, {
+    classes: [{
+      name: 'Hệ điều hành',
+      exactDate: vietnamDate(),
+      dayOfWeek: 1,
+      periodStart: 1,
+      periodEnd: 3,
+      room: 'A101'
+    }]
+  });
+  const okRes = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('x-sync-status'), 'ok');
+  assert.equal(okRes.headers.get('x-sync-error'), null);
+
+  const savedStore = loadScheduleStore(dataDir);
+  fs.writeFileSync(scheduleFile, JSON.stringify({
+    ...savedStore,
+    syncStatus: 'error',
+    lastError: 'Đồng bộ thất bại\nĐợt thi',
+    lastErrorCode: 'EXAM_FAILED'
+  }));
+
+  const stale200 = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(stale200.status, 200);
+  assert.equal(stale200.headers.get('x-sync-status'), 'error');
+  assert.equal(stale200.headers.get('x-sync-error'), 'Dong bo that bai Dot thi');
+  const etag = stale200.headers.get('etag');
+  assert.ok(etag);
+
+  const stale304 = await fetch(`${base}/api/schedule.json?view=agenda`, {
+    headers: { ...devHeaders, 'If-None-Match': etag }
+  });
+  assert.equal(stale304.status, 304);
+  assert.equal(stale304.headers.get('x-sync-status'), 'error');
+  assert.equal(stale304.headers.get('x-sync-error'), 'Dong bo that bai Dot thi');
+
+  // 6. Other structured error routes: BAD_IMPORT, INVALID_JSON, NOT_FOUND
+  const badImportRes = await fetch(`${base}/api/ingest`, {
+    method: 'POST',
+    headers: apiHeaders,
+    body: JSON.stringify({ classes: [{ name: 'Bad' }] })
+  });
+  assert.equal(badImportRes.status, 400);
+  assert.equal(badImportRes.headers.get('x-error-code'), 'BAD_IMPORT');
+
+  const badJsonRes = await fetch(`${base}/api/ingest`, {
+    method: 'POST',
+    headers: apiHeaders,
+    body: '{bad'
+  });
+  assert.equal(badJsonRes.status, 400);
+  assert.equal(badJsonRes.headers.get('x-error-code'), 'INVALID_JSON');
+
+  const notFoundRes = await fetch(`${base}/api/nonexistent`);
+  assert.equal(notFoundRes.status, 404);
+  assert.equal(notFoundRes.headers.get('x-error-code'), 'NOT_FOUND');
+});
+
+test('scraper: runPortalSync persists and returns error codes on partial and fatal errors', async t => {
+  const dataDir = makeTmpDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1 } });
+  const monday = mondayOfIso(vietnamDate());
+
+  // Partial exam error -> EXAM_FAILED
+  const partialRes = await runPortalSync({
+    config,
+    secrets: {},
+    openBrowser: (_opts, run) => run({
+      async newContext() {
+        return {
+          async newPage() {
+            return {
+              currentUrl: '',
+              async goto(u) { this.currentUrl = u; },
+              url() { return this.currentUrl; },
+              async waitForLoadState() {},
+              setDefaultTimeout() {},
+              async evaluate(fn) {
+                if (fn.name === 'scrapeWeeklyCalendar') {
+                  return {
+                    from: monday,
+                    last: offsetCalendarDate(monday, 6),
+                    classes: [{ name: 'Class', code: '501042', dayOfWeek: 1, exactDate: monday, periodStart: 1, periodEnd: 3 }]
+                  };
+                }
+                if (fn.name === 'useExamTabControl') return false;
+                if (fn.name === 'scrapeExamSchedule') {
+                  return { termId: '1', termName: 'Current term', availableTabs: ['0'], kind: 'midterm', complete: false, exams: [] };
+                }
+                return false;
+              }
+            };
+          },
+          async storageState() {},
+          async close() {}
+        };
+      }
+    })
+  });
+  assert.equal(partialRes.ok, false);
+  assert.equal(partialRes.code, 'EXAM_FAILED');
+  assert.equal(partialRes.store.lastErrorCode, 'EXAM_FAILED');
+
+  // Partial week error -> WEEK_INCOMPLETE
+  const weekConfig = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 2, collectExams: false } });
+  const weekPartialRes = await runPortalSync({
+    config: weekConfig,
+    secrets: {},
+    openBrowser: (_opts, run) => run({
+      async newContext() {
+        return {
+          async newPage() {
+            return {
+              currentUrl: '',
+              async goto(u) { this.currentUrl = u; },
+              url() { return this.currentUrl; },
+              async waitForLoadState() {},
+              setDefaultTimeout() {},
+              async evaluate(fn, arg) {
+                if (fn.name === 'scrapeWeeklyCalendar') {
+                  return {
+                    from: monday,
+                    last: offsetCalendarDate(monday, 6),
+                    classes: [{ name: 'Class', code: '501042', dayOfWeek: 1, exactDate: monday, periodStart: 1, periodEnd: 3 }]
+                  };
+                }
+                if (fn.name === 'scrapePortalOptions') {
+                  return { terms: [{ value: '1', selected: true, label: 'HK1/2026-2027' }], weeks: [{ fromIso: monday }, { fromIso: offsetCalendarDate(monday, 7) }] };
+                }
+                if (Array.isArray(arg) && arg[0] === 'next') return false;
+                return false;
+              }
+            };
+          },
+          async storageState() {},
+          async close() {}
+        };
+      }
+    })
+  });
+  assert.equal(weekPartialRes.ok, false);
+  assert.equal(weekPartialRes.code, 'WEEK_INCOMPLETE');
+  assert.equal(weekPartialRes.store.lastErrorCode, 'WEEK_INCOMPLETE');
+
+  // Fatal blocked error -> CAPTCHA_BLOCKED
+  const blockedRes = await runPortalSync({
+    config,
+    secrets: {},
+    async openBrowser() {
+      throw Object.assign(new Error('Captcha gate'), { code: 'CAPTCHA_BLOCKED' });
+    }
+  });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.status, 'blocked');
+  assert.equal(blockedRes.code, 'CAPTCHA_BLOCKED');
+  assert.equal(blockedRes.store.lastErrorCode, 'CAPTCHA_BLOCKED');
+
+  // Fatal generic error -> SCRAPE_ERROR
+  const genericRes = await runPortalSync({
+    config,
+    secrets: {},
+    async openBrowser() {
+      throw new Error('Network dropped');
+    }
+  });
+  assert.equal(genericRes.ok, false);
+  assert.equal(genericRes.status, 'error');
+  assert.equal(genericRes.code, 'SCRAPE_ERROR');
+  assert.equal(genericRes.store.lastErrorCode, 'SCRAPE_ERROR');
+});

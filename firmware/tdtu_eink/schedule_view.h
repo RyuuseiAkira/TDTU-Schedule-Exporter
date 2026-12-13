@@ -292,4 +292,106 @@ inline bool draw(GFXcanvas1& canvas, const char* payload, size_t length, bool we
   else agenda(canvas, u8g2, field(root.get(), "groups"));
   return true;
 }
+inline const char* wrapErrorLine(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
+                                 int maxW, char* out, size_t outSize, bool ellipsize) {
+  if (!out || outSize == 0) return "";
+  out[0] = '\0';
+  if (!text) return "";
+  while (*text == ' ') ++text;
+  if (!*text) return "";
+
+  u8g2.setFont(font);
+  int len = 0;
+  while (text[len] && static_cast<size_t>(len + 1) < outSize) {
+    out[len] = text[len];
+    out[len + 1] = '\0';
+    if (u8g2.getUTF8Width(out) > maxW) {
+      out[len] = '\0';
+      break;
+    }
+    ++len;
+  }
+
+  if (text[len]) {
+    if (!ellipsize) {
+      if (text[len] != ' ') {
+        for (int split = len; split > 0; --split) {
+          if (text[split - 1] == ' ') {
+            len = split - 1;
+            while (len > 0 && out[len - 1] == ' ') --len;
+            out[len] = '\0';
+            break;
+          }
+        }
+      }
+      while (len > 0 && out[len - 1] == ' ') out[--len] = '\0';
+    } else {
+      if (len > static_cast<int>(outSize) - 4) len = static_cast<int>(outSize) - 4;
+      if (len < 0) len = 0;
+      while (len > 0 && out[len - 1] == ' ') --len;
+      while (len > 0) {
+        memcpy(out + len, "...", 4);
+        if (u8g2.getUTF8Width(out) <= maxW) break;
+        --len;
+        while (len > 0 && out[len - 1] == ' ') --len;
+      }
+      if (len == 0) {
+        if (outSize >= 4 && u8g2.getUTF8Width("...") <= maxW) memcpy(out, "...", 4);
+        else out[0] = '\0';
+      }
+    }
+  } else {
+    while (len > 0 && out[len - 1] == ' ') out[--len] = '\0';
+  }
+
+  const char* next = text + len;
+  while (*next == ' ') ++next;
+  return next;
+}
+
+inline void drawErrorOverlay(GFXcanvas1& canvas, const char* title, const char* detail = "") {
+  if (!canvas.getBuffer()) return;
+  U8G2_FOR_ADAFRUIT_GFX u8g2;
+  u8g2.begin(canvas);
+  u8g2.setFontMode(1);
+  u8g2.setFontDirection(0);
+
+  char upper[36]{};
+  if (title && *title) {
+    size_t i = 0;
+    for (; title[i] && i + 1 < sizeof(upper); ++i) {
+      upper[i] = static_cast<char>(toupper(static_cast<unsigned char>(title[i])));
+    }
+    upper[i] = '\0';
+  } else {
+    snprintf(upper, sizeof(upper), "SYNC ERROR");
+  }
+
+  constexpr int maxTextW = 308;
+  char line1[68]{};
+  char line2[68]{};
+  if (detail && *detail) {
+    const char* rest = wrapErrorLine(u8g2, BodyRegular, detail, maxTextW, line1, sizeof(line1), false);
+    if (rest && *rest) {
+      wrapErrorLine(u8g2, BodyRegular, rest, maxTextW, line2, sizeof(line2), true);
+    }
+  }
+
+  const int titleW = (std::min)(maxTextW, width(u8g2, BoldRegular, upper));
+  const int d1W = line1[0] ? (std::min)(maxTextW, width(u8g2, BodyRegular, line1)) : 0;
+  const int d2W = line2[0] ? (std::min)(maxTextW, width(u8g2, BodyRegular, line2)) : 0;
+  const int contentW = (std::max)(titleW, (std::max)(d1W, d2W));
+  const int boxW = (std::max)(184, (std::min)(336, contentW + 28));
+  const int lineCount = (line1[0] ? 1 : 0) + (line2[0] ? 1 : 0);
+  const int boxH = lineCount == 0 ? 36 : (lineCount == 1 ? 52 : 66);
+  const int boxX = (400 - boxW) / 2;
+  const int boxY = (300 - boxH) / 2;
+
+  canvas.fillRoundRect(boxX - 3, boxY - 3, boxW + 6, boxH + 6, 4, Paper);
+  canvas.fillRoundRect(boxX, boxY, boxW, boxH, 3, Ink);
+
+  centered(u8g2, BoldRegular, upper, boxX + 14, lineCount == 0 ? boxY + 23 : boxY + 21, boxW - 28, Paper);
+  if (line1[0]) centered(u8g2, BodyRegular, line1, boxX + 14, boxY + 39, boxW - 28, Paper);
+  if (line2[0]) centered(u8g2, BodyRegular, line2, boxX + 14, boxY + 53, boxW - 28, Paper);
+}
 } // namespace ScheduleView

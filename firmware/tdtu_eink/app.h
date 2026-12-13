@@ -17,6 +17,7 @@
 #include <time.h>
 #include "schedule_view.h"
 #include "frame_cache.h"
+#include "error_info.h"
 
 #ifndef SERVER_ROOT_CA
 #define SERVER_ROOT_CA nullptr
@@ -43,6 +44,10 @@ static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
 
 static uint8_t frameBuffer[EPD_BUF_SIZE];
 static uint8_t preparedFrame[EPD_BUF_SIZE];
+static uint8_t baseScheduleFrame[EPD_BUF_SIZE];
+static bool hasBaseSchedule = false;
+static bool errorOverlayVisible = false;
+static char refreshStatusBuf[104] = "Waiting for a schedule frame";
 static Preferences prefs;
 static FrameCache::PanelFrameState<EPD_BUF_SIZE> panelFrame;
 static FrameCache::ViewCache viewCache;
@@ -79,6 +84,11 @@ static bool hasVerifiedServerTls(const String& url) {
 static void invalidatePanelSchedule() {
   panelView = 255;
   panelWeek = 255;
+}
+
+static void clearBaseSchedule() {
+  hasBaseSchedule = false;
+  errorOverlayVisible = false;
 }
 
 static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
@@ -405,6 +415,7 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
 
 static void cleanScreen() {
   invalidatePanelSchedule();
+  clearBaseSchedule();
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(0);
@@ -420,22 +431,60 @@ static void cleanScreen() {
 static bool fetchErrorBlink = false;
 static uint32_t fetchErrorBlinkAt = 0;
 
-static uint32_t failedFetch() {
+static ErrorInfo::Message makeError(ErrorInfo::Kind kind, int httpCode = 0,
+                                    const char* serverCode = "", const char* serverMsg = "",
+                                    long retryAfterSec = 0) {
+  return ErrorInfo::classify(kind, httpCode, serverCode, serverMsg, retryAfterSec,
+                             static_cast<uint32_t>(FAIL_SLEEP_SEC), 15U,
+                             static_cast<uint32_t>(MAX_SLEEP_SEC));
+}
+
+static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
+  GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
+  if (!canvas.getBuffer()) {
+    Serial.println("[epd] could not allocate error overlay buffer");
+    return;
+  }
+  if (hasBaseSchedule) {
+    memcpy(canvas.getBuffer(), baseScheduleFrame, EPD_BUF_SIZE);
+  } else {
+    canvas.fillScreen(ScheduleView::Paper);
+  }
+  ScheduleView::drawErrorOverlay(canvas, err.title, err.detail);
+  const uint8_t savedView = panelView;
+  const uint8_t savedWeek = panelWeek;
+  drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0);
+  if (hasBaseSchedule) {
+    panelView = savedView;
+    panelWeek = savedWeek;
+  }
+  errorOverlayVisible = true;
+}
+
+static uint32_t failedFetch(const ErrorInfo::Message& err) {
+  if (err.detail[0]) {
+    snprintf(refreshStatusBuf, sizeof(refreshStatusBuf), "%s: %s", err.title, err.detail);
+  } else {
+    snprintf(refreshStatusBuf, sizeof(refreshStatusBuf), "%s", err.title);
+  }
+  refreshStatus = refreshStatusBuf;
+  Serial.printf("[err] %s | %s (retry=%lus)\n", err.title, err.detail, static_cast<unsigned long>(err.retrySec));
   fetchErrorBlinkAt = millis();
   fetchErrorBlink = true;
-  return FAIL_SLEEP_SEC;
+  if (!menuState.active && !setupApMode) {
+    drawErrorOverlayOnPanel(err);
+  }
+  return err.retrySec;
 }
 
 static uint32_t refreshFrame(bool force = false, bool partial = true) {
   ScopedGreenLed greenLed(force);
-  refreshStatus = "Schedule refresh failed. The panel keeps its previous frame.";
-  if (WiFi.status() != WL_CONNECTED) return failedFetch();
+  if (WiFi.status() != WL_CONNECTED) return failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
 
   const bool verifiedTls = hasVerifiedServerTls(cfgServerUrl);
   if (cfgDeviceToken.length() && !verifiedTls) {
-    refreshStatus = "The device token requires HTTPS with SERVER_ROOT_CA.";
     Serial.println("[tls] device token requires certificate-verified HTTPS");
-    return failedFetch();
+    return failedFetch(makeError(ErrorInfo::Kind::TlsRequired));
   }
   if (verifiedTls) {
     struct tm clockTime;
@@ -444,7 +493,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
       // Allow the fallback server to reply after SNTP's 15-second receive timeout.
       if (!getLocalTime(&clockTime, 20000)) {
         Serial.println("[tls] time sync failed");
-        return failedFetch();
+        return failedFetch(makeError(ErrorInfo::Kind::ClockSyncFailed));
       }
     }
   }
@@ -460,11 +509,16 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
   String url = native ? buildNativeScheduleUrl(settings.view, cfgWeekOffset) : buildServerUrl(route);
 
   if (!transport.begin(url)) {
-    return failedFetch();
+    const bool missingTlsCa = startsWithIgnoreCase(url, "https://") &&
+      !hasVerifiedServerTls(url) && (SERVER_TLS_INSECURE) == 0;
+    return failedFetch(makeError(missingTlsCa ? ErrorInfo::Kind::TlsRequired : ErrorInfo::Kind::BadUrl));
   }
 
-  const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode" };
-  transport.http.collectHeaders(headerKeys, 4);
+  const char* headerKeys[] = {
+    "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode",
+    "X-Error-Code", "X-Error-Message", "Retry-After", "X-Sync-Status", "X-Sync-Error"
+  };
+  transport.http.collectHeaders(headerKeys, 9);
   transport.http.setTimeout(HTTP_TIMEOUT_MS);
   transport.http.useHTTP10(true);
   transport.http.addHeader("Accept-Encoding", "identity");
@@ -476,6 +530,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
 
   if (code == HTTP_CODE_NOT_MODIFIED || code == HTTP_CODE_OK) {
     bool frameOk = false;
+    ErrorInfo::Kind failKind = ErrorInfo::Kind::DownloadFailed;
     String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
     const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
@@ -483,6 +538,9 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
 
     String serverFw = transport.http.header("X-Firmware-Version");
     String newEtag = transport.http.header("ETag");
+    String displayModeHdr = transport.http.header("X-Display-Mode");
+    String syncStatusHdr = transport.http.header("X-Sync-Status");
+    String syncErrorHdr = transport.http.header("X-Sync-Error");
 
     if (code == HTTP_CODE_OK) {
       int contentLen = transport.http.getSize();
@@ -516,16 +574,23 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
                 if (newEtag != lastEtag) viewCache.invalidate(settings.view == 0 ? 1 : 0);
               }
               drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+              memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
+              hasBaseSchedule = true;
+              errorOverlayVisible = false;
             } else {
               Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
+              failKind = ErrorInfo::Kind::InvalidSchedule;
             }
           } else {
             drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
+            memcpy(baseScheduleFrame, frameBuffer, EPD_BUF_SIZE);
+            hasBaseSchedule = true;
+            errorOverlayVisible = false;
             frameOk = true;
           }
           if (frameOk) {
             Serial.printf("[epd] synced %s mode=%s\n", native ? "native frame" : "server bitmap",
-              transport.http.header("X-Display-Mode").c_str());
+              displayModeHdr.c_str());
             panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
               ? settings.view : 255;
             panelWeek = panelView == settings.view ? cfgWeekOffset : 255;
@@ -540,9 +605,22 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
         if (native && settings.view <= 1 && cfgWeekOffset == 0) {
           viewCache.touch(settings.view, validUntil);
         }
-        Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
+        if (errorOverlayVisible && hasBaseSchedule) {
+          const uint8_t savedView = panelView;
+          const uint8_t savedWeek = panelWeek;
+          drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0);
+          panelView = savedView;
+          panelWeek = savedWeek;
+          errorOverlayVisible = false;
+          Serial.println("[epd] 304 Not Modified, cleared error overlay");
+        } else {
+          Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
+        }
       } else {
         Serial.println("[http] unexpected 304");
+        prefs.remove(etagKey);
+        invalidatePanelSchedule();
+        failKind = ErrorInfo::Kind::CacheMismatch;
       }
     }
 
@@ -553,7 +631,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
       tryOtaUpdate(serverFw);
     }
 
-    if (!frameOk) return failedFetch();
+    if (!frameOk) return failedFetch(makeError(failKind, code));
     if (native && settings.view <= 1 && cfgWeekOffset == 0 && !settings.deepSleep) {
       pendingPrefetchView = settings.view == 0 ? 1 : 0;
       prefetchDueAt = millis() + 2000;
@@ -562,13 +640,36 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
       fetchErrorBlink = false;
       setRgbLed(0, 0, 0);
     }
-    refreshStatus = "Display is up to date.";
+    syncStatusHdr.trim();
+    if (syncStatusHdr == "blocked" || syncStatusHdr == "error") {
+      char cleanSyncErr[68]{};
+      ErrorInfo::sanitizeAscii(cleanSyncErr, sizeof(cleanSyncErr), syncErrorHdr.c_str());
+      if (cleanSyncErr[0]) {
+        snprintf(refreshStatusBuf, sizeof(refreshStatusBuf),
+                 "Schedule shown (server sync %s: %s)", syncStatusHdr.c_str(), cleanSyncErr);
+      } else {
+        snprintf(refreshStatusBuf, sizeof(refreshStatusBuf),
+                 "Schedule shown (server sync %s)", syncStatusHdr.c_str());
+      }
+      refreshStatus = refreshStatusBuf;
+      Serial.printf("[sync] warning status=%s err=%s\n", syncStatusHdr.c_str(), cleanSyncErr);
+    } else {
+      refreshStatus = "Display is up to date.";
+    }
     return ttlSec;
   }
 
-  Serial.printf("[http] request failed code=%d err=%s\n", code, transport.http.errorToString(code).c_str());
+  String errCodeHdr = transport.http.header("X-Error-Code");
+  String errMsgHdr = transport.http.header("X-Error-Message");
+  String retryHdr = transport.http.header("Retry-After");
+  Serial.printf("[http] request failed code=%d err=%s serverCode=%s\n",
+    code, transport.http.errorToString(code).c_str(), errCodeHdr.c_str());
   transport.end();
-  return failedFetch();
+  const ErrorInfo::Kind errKind = code > 0
+    ? ErrorInfo::Kind::HttpStatus
+    : ErrorInfo::Kind::HttpTransport;
+  const long retryAfterSec = retryHdr.length() > 0 ? retryHdr.toInt() : 0;
+  return failedFetch(makeError(errKind, code, errCodeHdr.c_str(), errMsgHdr.c_str(), retryAfterSec));
 }
 
 static bool drawCachedView(uint8_t view, bool partial = true) {
@@ -581,6 +682,9 @@ static bool drawCachedView(uint8_t view, bool partial = true) {
   if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
 
   drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+  memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
+  hasBaseSchedule = true;
+  errorOverlayVisible = false;
   if (slot->etag[0] && (prefs.getString("jsonEtag", "") == slot->etag || prefs.putString("jsonEtag", slot->etag))) {
     panelView = view;
     panelWeek = 0;
@@ -691,6 +795,7 @@ static void drawSettingsMenu(bool partial) {
   interrupts();
 
   drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
+  errorOverlayVisible = false;
 
   noInterrupts();
   menuDrawBusy = false;
@@ -712,7 +817,10 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
       settings = menuState.draft;
       cfgWeekOffset = menuState.weekOffset;
       cfgFullOnSwitch = menuState.fullOnSwitch;
-      if (viewChanged || weekChanged || themeOrRotChanged) invalidatePanelSchedule();
+      if (viewChanged || weekChanged || themeOrRotChanged) {
+        invalidatePanelSchedule();
+        clearBaseSchedule();
+      }
       if (themeOrRotChanged) panelFrame.invalidate();
       Serial.println("[menu] settings saved");
     } else {
@@ -730,7 +838,9 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
     if (intervalChanged) nextRefreshAt = millis() + clampSleepSec(settings.intervalSec) * 1000;
     return;
   }
-  const uint32_t delaySec = ensureWifi() ? refreshFrame(forceRefresh, partial) : failedFetch();
+  const uint32_t delaySec = ensureWifi()
+    ? refreshFrame(forceRefresh, partial)
+    : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
   nextRefreshAt = millis() + delaySec * 1000;
 }
 
@@ -773,6 +883,7 @@ static void handleBootButton() {
         settings = updated;
         cfgWeekOffset = 0;
         invalidatePanelSchedule();
+        clearBaseSchedule();
       } else {
         refreshStatus = "Could not save the display view.";
         Serial.println("[nvs] could not save display view");
@@ -781,7 +892,9 @@ static void handleBootButton() {
       if (pendingPrefetchView == static_cast<int8_t>(settings.view)) pendingPrefetchView = -1;
       const bool partial = !cfgFullOnSwitch;
       if (!drawCachedView(settings.view, partial)) {
-        const uint32_t delaySec = ensureWifi() ? refreshFrame(false, partial) : failedFetch();
+        const uint32_t delaySec = ensureWifi()
+          ? refreshFrame(false, partial)
+          : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
         nextRefreshAt = millis() + delaySec * 1000;
       }
     }
@@ -855,7 +968,7 @@ void setup() {
     nextRefreshAt = millis();
   } else {
     if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) settingsUntil = millis() + 60000;
-    nextRefreshAt = millis() + failedFetch() * 1000;
+    nextRefreshAt = millis() + failedFetch(makeError(ErrorInfo::Kind::WifiOffline)) * 1000;
   }
 }
 
@@ -892,7 +1005,9 @@ void loop() {
   if (!menuState.active && bootLowSince == 0 && static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
     const bool forced = forceNextRefresh;
     forceNextRefresh = false;
-    const uint32_t delaySec = ensureWifi() ? refreshFrame(forced, true) : failedFetch();
+    const uint32_t delaySec = ensureWifi()
+      ? refreshFrame(forced, true)
+      : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
     nextRefreshAt = millis() + delaySec * 1000;
   }
   if (fetchErrorBlink && !menuState.active && bootLowSince == 0 && tapAckUntil == 0) {

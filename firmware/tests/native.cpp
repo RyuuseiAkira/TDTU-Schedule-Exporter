@@ -4,6 +4,7 @@
 #include "menu_input.h"
 #include "schedule_payload.h"
 #include "frame_cache.h"
+#include "error_info.h"
 
 struct Storage {
   StoredConfig saved{};
@@ -247,4 +248,87 @@ int main() {
   assert(cache.get(1) == nullptr);
   cache.clear();
   assert(cache.get(0) == nullptr);
+
+  using namespace ErrorInfo;
+  char clean[32]{};
+  sanitizeAscii(clean, sizeof(clean), "  hello\r\n\tworld  \xC3\xA9!  ");
+  assert(strcmp(clean, "hello world !") == 0);
+  char trunc[7]{};
+  sanitizeAscii(trunc, sizeof(trunc), "hello world");
+  assert(strcmp(trunc, "hello") == 0);
+  char truncFit[8]{};
+  sanitizeAscii(truncFit, sizeof(truncFit), "hello world");
+  assert(strcmp(truncFit, "hello w") == 0);
+  sanitizeAscii(clean, sizeof(clean), nullptr);
+  assert(clean[0] == '\0');
+  sanitizeAscii(clean, sizeof(clean), "   \r\n\t  ");
+  assert(clean[0] == '\0');
+  sanitizeAscii(nullptr, 10, "x");
+  sanitizeAscii(clean, 0, "x");
+
+  assert(clampRetrySec(45, 300, 15, 28800) == 45);
+  assert(clampRetrySec(0, 300, 15, 28800) == 300);
+  assert(clampRetrySec(-5, 300, 15, 28800) == 300);
+  assert(clampRetrySec(5, 300, 15, 28800) == 15);
+  assert(clampRetrySec(99999, 300, 15, 28800) == 28800);
+
+  auto m = classify(Kind::WifiOffline, 0, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "WIFI OFFLINE") == 0 && strcmp(m.detail, "Hold BOOT 5s for Wi-Fi setup") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::TlsRequired, 0, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "HTTPS REQUIRED") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::ClockSyncFailed, 0, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "TIME SYNC FAILED") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::BadUrl, 0, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "INVALID SERVER URL") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpTransport, -11, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "SERVER TIMEOUT") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpTransport, -1, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "SERVER UNREACHABLE") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpTransport, -5, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "CONNECTION ERROR") == 0 && strcmp(m.detail, "HTTP error -5") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpStatus, 401, "AUTH_FAILED", "Unauthorized", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "AUTH FAILED") == 0 && strcmp(m.detail, "Check Device Token in settings") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpStatus, 403, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "AUTH FAILED") == 0);
+
+  m = classify(Kind::HttpStatus, 503, "PORTAL_BLOCKED", "  CAPTCHA\nrequired  ", 300, 300, 15, 28800);
+  assert(strcmp(m.title, "PORTAL BLOCKED") == 0 && strcmp(m.detail, "CAPTCHA required") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpStatus, 503, "SYNC_FAILED", "", 120, 300, 15, 28800);
+  assert(strcmp(m.title, "PORTAL SYNC FAILED") == 0 && strcmp(m.detail, "Check server sync logs") == 0 && m.retrySec == 120);
+
+  m = classify(Kind::HttpStatus, 503, "AWAITING_SYNC", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "WAITING FOR SYNC") == 0 && m.retrySec == 30);
+
+  m = classify(Kind::HttpStatus, 503, "STORE_CORRUPT", "Bad JSON", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "CORRUPT SCHEDULE") == 0 && strcmp(m.detail, "Bad JSON") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::HttpStatus, 503, "RENDER_BUSY", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "SERVER BUSY") == 0 && strcmp(m.detail, "Retry shortly") == 0 && m.retrySec == 15);
+
+  m = classify(Kind::HttpStatus, 404, "NOT_FOUND", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "BAD REQUEST") == 0 && strcmp(m.detail, "Check firmware/server route") == 0);
+
+  m = classify(Kind::HttpStatus, 500, "INTERNAL_ERROR", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "SERVER ERROR") == 0 && strcmp(m.detail, "HTTP status 500") == 0);
+
+  m = classify(Kind::HttpStatus, 418, "TEAPOT", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "HTTP ERROR") == 0 && strcmp(m.detail, "HTTP status 418") == 0);
+
+  m = classify(Kind::DownloadFailed, 200, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "DOWNLOAD FAILED") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::InvalidSchedule, 200, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "INVALID SCHEDULE") == 0 && m.retrySec == 300);
+
+  m = classify(Kind::CacheMismatch, 304, "", "", 0, 300, 15, 28800);
+  assert(strcmp(m.title, "CACHE OUT OF SYNC") == 0 && m.retrySec == 30);
 }

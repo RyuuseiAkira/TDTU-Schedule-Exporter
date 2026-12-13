@@ -65,7 +65,7 @@ function normalizeExamRoom(exam) {
 }
 
 function badImport(message) {
-  return Object.assign(new Error(message), { status: 400 });
+  return Object.assign(new Error(message), { status: 400, code: 'BAD_IMPORT' });
 }
 
 function validateExams(exams) {
@@ -97,7 +97,9 @@ export function loadScheduleStore(dataDir) {
     const lastSavedAt = existing.lastSavedAt ?? (existing.lastSuccessAt || (weeks.length ? existing.lastAttemptAt : '') || '');
     return { ...existing, lastSavedAt, classes, weeks, exams: existing.exams.map(normalizeExamRoom) };
   } catch (err) {
-    if (err.code !== 'ENOENT') throw Object.assign(new Error('Cannot read saved schedule'), { status: 503, cause: err });
+    if (err.code !== 'ENOENT') {
+      throw Object.assign(new Error('Cannot read saved schedule'), { status: 503, code: 'STORE_CORRUPT', cause: err });
+    }
   }
   return {
     version: 1,
@@ -109,7 +111,8 @@ export function loadScheduleStore(dataDir) {
     lastSuccessAt: '',
     lastAttemptAt: '',
     syncStatus: 'idle',
-    lastError: ''
+    lastError: '',
+    lastErrorCode: ''
   };
 }
 
@@ -139,7 +142,8 @@ export function saveIngestedSchedule(dataDir, payload) {
     lastSuccessAt: nowIso,
     lastAttemptAt: nowIso,
     syncStatus: 'ok',
-    lastError: ''
+    lastError: '',
+    lastErrorCode: ''
   };
   atomicWriteJson(storePaths(dataDir).schedule, next);
   return next;
@@ -482,6 +486,7 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
     const latest = loadScheduleStore(config.dataDir);
     const superseded = JSON.stringify(latest) !== startingSchedule;
     const error = result.weekError || result.examError || '';
+    const errorCode = result.weekError ? 'WEEK_INCOMPLETE' : result.examError ? 'EXAM_FAILED' : '';
     if (result.weeks.length < config.scrape.weeksToCollect) {
       const last = result.weeks.at(-1).last;
       result.classes.push(...latest.classes.filter(cls => cls.exactDate > last));
@@ -498,31 +503,35 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       lastSuccessAt: error ? latest.lastSuccessAt : savedAt,
       lastAttemptAt: attemptIso,
       syncStatus: error ? 'error' : 'ok',
-      lastError: error
+      lastError: error,
+      lastErrorCode: errorCode
     };
     if (!superseded) atomicWriteJson(paths.schedule, next);
     return {
       ok: !error,
       status: error ? 'error' : superseded ? 'superseded' : 'ok',
       error,
+      code: errorCode,
       reusedSession: result.reusedSession,
       store: superseded ? latest : next
     };
   } catch (err) {
     const status = (err?.code === 'SURVEY_BLOCKED' || err?.code === 'CAPTCHA_BLOCKED') ? 'blocked' : 'error';
     const error = String(err?.message || err).slice(0, 300);
+    const errorCode = err?.code || 'SCRAPE_ERROR';
     const latest = loadScheduleStore(config.dataDir);
     if (JSON.stringify(latest) !== startingSchedule) {
-      return { ok: false, status, error, store: latest };
+      return { ok: false, status, error, code: errorCode, store: latest };
     }
     const next = {
       ...latest,
       lastAttemptAt: attemptIso,
       syncStatus: status,
-      lastError: error
+      lastError: error,
+      lastErrorCode: errorCode
     };
     // Preserve last-known-good classes & exams on scrape failure.
     atomicWriteJson(paths.schedule, next);
-    return { ok: false, status, error: next.lastError, store: next };
+    return { ok: false, status, error: next.lastError, code: next.lastErrorCode, store: next };
   }
 }
