@@ -92,7 +92,12 @@ static void clearBaseSchedule() {
   errorOverlayVisible = false;
 }
 
+static uint8_t ledR = 0, ledG = 0, ledB = 0;
+
 static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
+  ledR = r;
+  ledG = g;
+  ledB = b;
   neopixelWrite(RGB_LED_PIN, r, g, b);
 }
 
@@ -101,13 +106,15 @@ static SettingsMenu::State menuState;
 static void resetButtonInput();
 #include "settings.h"
 
-struct ScopedGreenLed {
+struct ScopedRgbLed {
   bool on;
-  explicit ScopedGreenLed(bool enable) : on(enable) {
-    if (on) setRgbLed(0, 24, 0);
+  uint8_t prevR, prevG, prevB;
+  ScopedRgbLed(bool enable, uint8_t r, uint8_t g, uint8_t b)
+    : on(enable), prevR(ledR), prevG(ledG), prevB(ledB) {
+    if (on) setRgbLed(r, g, b);
   }
-  ~ScopedGreenLed() {
-    if (on) setRgbLed(0, 0, 0);
+  ~ScopedRgbLed() {
+    if (on) setRgbLed(prevR, prevG, prevB);
   }
 };
 
@@ -396,6 +403,7 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
     return false;
   }
   invalidatePanelSchedule();
+  ScopedRgbLed epdLed(true, 24, 16, 0);
   const bool usePartial = (mode == FrameCache::RefreshMode::Partial);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, !usePartial, 2, false);
@@ -418,6 +426,7 @@ static void cleanScreen() {
   invalidatePanelSchedule();
   clearBaseSchedule();
   lastErrorSig = 0;
+  ScopedRgbLed epdLed(true, 24, 16, 0);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(0);
@@ -486,7 +495,7 @@ static uint32_t failedFetch(const ErrorInfo::Message& err) {
 }
 
 static uint32_t refreshFrame(bool force = false, bool partial = true) {
-  ScopedGreenLed greenLed(force);
+  ScopedRgbLed greenLed(force, 0, 24, 0);
   if (WiFi.status() != WL_CONNECTED) return failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
 
   const bool verifiedTls = hasVerifiedServerTls(cfgServerUrl);
