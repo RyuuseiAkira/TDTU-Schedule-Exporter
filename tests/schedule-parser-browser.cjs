@@ -101,6 +101,11 @@ const general = process.argv[2]
       const selectedVal = document.getElementById('ThoiKhoaBieu1_cboTuan').value;
       const week = scrape(true);
       const table = document.querySelector('table');
+      const tuesday = table.rows[0].cells[2];
+      const heading = tuesday.textContent;
+      tuesday.textContent = heading.replace('Tuesday', 'Wednesday');
+      if (scrape(true) !== null) throw Error('Wrong weekday accepted');
+      tuesday.textContent = heading;
       table.deleteRow(-1);
       if (scrape(true) !== null) throw Error('Missing final period accepted');
       table.insertRow().innerHTML = '<td>16</td>' + '<td></td>'.repeat(7);
@@ -141,6 +146,7 @@ const general = process.argv[2]
       <div id="LichThi1_Menu1">
         <a class="selectedtab" href="javascript:__doPostBack('LichThi1$Menu1','0')">Giữa kỳ</a>
         <a id="finalTab" href="javascript:__doPostBack('LichThi1$Menu1','1')">Cuối kỳ</a>
+        <a id="secondFinalTab" href="javascript:__doPostBack('LichThi1$Menu1','2')">Cuối kỳ lần 2</a>
       </div>
       <table id="LichThi1_GiuaKyTable">
         <tr><td class="cell"><p><b>Giải thuật | Algorithms</b> (D02031) Nhóm | Group: 5 Ngày | Date: 15/12/2026 Giờ | Time: 08:00 Phòng | Room: A707 Thời lượng | Duration: 60</p></td></tr>
@@ -155,7 +161,15 @@ const general = process.argv[2]
       const partial = scrapeExam();
       const alreadyActive = tabCtrl('0');
       const switched = tabCtrl('1');
-      return { data, partial, alreadyActive, switched, clickedFinal };
+      document.querySelector('.selectedtab').classList.remove('selectedtab');
+      document.getElementById('secondFinalTab').classList.add('selectedtab');
+      document.getElementById('LichThi1_GiuaKyTable').id = 'LichThi1_CuoiKyTable';
+      document.querySelector('tr').id = 'LichThi1_row2';
+      const pending = scrapeExam();
+      const secondFinalTable = document.getElementById('LichThi1_CuoiKyTable');
+      secondFinalTable.id = 'LichThi1_CuoiKyLan2Table';
+      secondFinalTable.deleteRow(-1);
+      return { data, partial, alreadyActive, switched, clickedFinal, pending, secondFinal: scrapeExam() };
     }, { tabSrc: useExamTabControl.toString(), scrapeExamSrc: scrapeExamSchedule.toString() });
 
     assert.equal(examCheck.data.termId, '136');
@@ -167,6 +181,11 @@ const general = process.argv[2]
     assert.equal(examCheck.alreadyActive, 'active');
     assert.equal(examCheck.switched, 'clicked');
     assert.equal(examCheck.clickedFinal, true);
+    assert.equal(examCheck.pending.complete, false);
+    assert.equal(examCheck.pending.tablePending, true);
+    assert.deepEqual(examCheck.pending.exams, []);
+    assert.equal(examCheck.secondFinal.complete, true);
+    assert.equal(examCheck.secondFinal.exams.length, 1);
     console.log('PASS: exam scraper + useExamTabControl tab switching');
 
     // v7 Task 5: scrapePortalOptions + selectTerm + selectWeekValue + useExamTermControl

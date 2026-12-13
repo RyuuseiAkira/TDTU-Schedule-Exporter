@@ -125,18 +125,19 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
 
   async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0, store } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
-    const minute = frameMinute(Date.now());
+    if (!store) reloadFromDisk();
+    store ??= loadScheduleStore(state.config.dataDir);
+    // CLI imports and configuration changes can happen between requests in the same minute.
+    const revision = computeEtag(JSON.stringify([frameMinute(Date.now()), store, state.config]));
     const frameKey = `${view}:${weekOffset}`;
     const saved = frames.get(frameKey);
-    if (!force && !customQuery && saved?.minute === minute) {
+    if (!force && !customQuery && saved?.revision === revision) {
       return saved.frame;
     }
     const running = rendering.get(frameKey);
-    if (!customQuery && running?.minute === minute) return running.task;
+    if (!customQuery && running?.revision === revision) return running.task;
 
     const task = (async () => {
-      if (!store) reloadFromDisk();
-      store ??= loadScheduleStore(state.config.dataDir);
       const effectiveConfig = modeOverride
         ? sanitizeConfig({
             ...state.config,
@@ -155,12 +156,12 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     })();
 
     if (!customQuery) {
-      const entry = { minute, task };
+      const entry = { revision, task };
       rendering.set(frameKey, entry);
       try {
         const frame = await task;
         if (rendering.get(frameKey) === entry) {
-          frames.set(frameKey, { minute, frame });
+          frames.set(frameKey, { revision, frame });
           cachedFrame = frame;
         }
         return frame;

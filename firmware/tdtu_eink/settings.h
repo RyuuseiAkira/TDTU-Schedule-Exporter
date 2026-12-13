@@ -24,6 +24,8 @@ static DisplaySettings settings;
 static uint8_t cfgWeekOffset = 0;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
 
+static String randomToken();
+
 static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const String& serverUrl,
                               const String& deviceToken, const DisplaySettings& displaySettings, uint8_t weekOffset) {
   StoredConfig config{};
@@ -35,7 +37,9 @@ static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const 
   wifiPass.toCharArray(config.wifiPass, sizeof(config.wifiPass));
   serverUrl.toCharArray(config.serverUrl, sizeof(config.serverUrl));
   deviceToken.toCharArray(config.deviceToken, sizeof(config.deviceToken));
-  return prefs.putBytes("runtime-v1", &config, sizeof(config)) == sizeof(config);
+  if (prefs.putBytes("runtime-v1", &config, sizeof(config)) != sizeof(config)) return false;
+  formToken = randomToken();
+  return true;
 }
 
 static String randomToken() {
@@ -289,6 +293,10 @@ static void handleSettingsPost() {
     return;
   }
 
+  if (menuState.active && !setupApMode) {
+    settingsServer.send(409, "text/plain", "Close the on-device menu and reload this page before saving.");
+    return;
+  }
   const String action = settingsServer.arg("action");
   if (action == "refresh" && !setupApMode) {
     forceNextRefresh = true;
@@ -406,6 +414,10 @@ static void handleStartApPost() {
   if (!authorizeSettings()) return;
   if (!formToken.length() || settingsServer.arg("token") != formToken) {
     settingsServer.send(403, "text/plain", "Reload the settings page and try again.");
+    return;
+  }
+  if (menuState.active || setupApMode) {
+    settingsServer.send(409, "text/plain", "Close the on-device menu or finish the active setup first.");
     return;
   }
   settingsServer.send(200, "text/html; charset=utf-8",

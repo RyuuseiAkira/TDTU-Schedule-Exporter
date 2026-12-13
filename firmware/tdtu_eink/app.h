@@ -80,8 +80,9 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
   neopixelWrite(RGB_LED_PIN, r, g, b);
 }
 
-#include "settings.h"
 #include "settings_menu.h"
+static SettingsMenu::State menuState;
+#include "settings.h"
 
 struct ScopedGreenLed {
   bool on;
@@ -94,13 +95,12 @@ struct ScopedGreenLed {
 };
 
 static void enterDeepSleep(uint32_t seconds) {
-  uint32_t bounded = clampSleepSec(seconds);
-  Serial.printf("[sleep] entering deep sleep for %lu s\n", static_cast<unsigned long>(bounded));
+  Serial.printf("[sleep] entering deep sleep for %lu s\n", static_cast<unsigned long>(seconds));
   Serial.flush();
   setRgbLed(0, 0, 0);
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
-  esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(bounded) * 1000000ULL);
+  esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(seconds) * 1000000ULL);
   esp_deep_sleep_start();
 }
 
@@ -247,13 +247,13 @@ static size_t readBoundedBytes(WiFiClient& stream, uint8_t* dst, size_t maxLen, 
         lastActivity = millis();
       }
     } else if (!stream.connected()) {
-      break;
+      return got;
     } else {
       delay(5);
     }
   }
-  if (got == maxLen && stream.available() > 0) return 0;
-  return got;
+  // A timeout is not an end-of-body marker for close-delimited HTTP.
+  return 0;
 }
 
 static void tryOtaUpdate(const String& expectedVersion) {
@@ -541,7 +541,6 @@ static uint32_t refreshFrame(bool force = false, bool partial = false) {
   return failedFetch();
 }
 
-static SettingsMenu::State menuState;
 static uint32_t bootLowSince = 0;
 static bool menuPendingRedraw = false;
 static uint32_t menuDrawDueAt = 0;
@@ -763,6 +762,7 @@ void loop() {
   }
 
   settingsServer.handleClient();
+  if (setupApMode) return;
   if (tapAckUntil != 0 && bootLowSince == 0 && static_cast<int32_t>(millis() - tapAckUntil) >= 0) {
     tapAckUntil = 0;
     setRgbLed(0, 0, 0);
@@ -790,8 +790,8 @@ void loop() {
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
   }
   if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
-    const int32_t remainingMs = static_cast<int32_t>(nextRefreshAt - millis());
-    if (remainingMs > 0) enterDeepSleep((remainingMs + 999) / 1000);
+    const uint32_t remaining = sleepSecondsUntil(nextRefreshAt, millis(), MAX_SLEEP_SEC);
+    if (remaining) enterDeepSleep(remaining);
   }
   delay(menuState.active ? 2 : 5);
 }

@@ -15,6 +15,12 @@ struct Storage {
 };
 
 int main() {
+  assert(sleepSecondsUntil(90000, 60000, 28800) == 30);
+  assert(sleepSecondsUntil(1001, 1000, 28800) == 1);
+  assert(sleepSecondsUntil(1000, 1001, 28800) == 0);
+  assert(sleepSecondsUntil(500, UINT32_MAX - 499, 28800) == 1);
+  assert(sleepSecondsUntil(120000, 0, 60) == 60);
+
   Storage storage;
   storage.saved.display.view = 1;
   StoredConfig loaded{};
@@ -24,6 +30,9 @@ int main() {
   assert(readRuntimeBlob(storage, loaded) && loaded.weekOffset == 1);
   storage.saved.display.view = 0;
   assert(readRuntimeBlob(storage, loaded) && loaded.weekOffset == 0);
+  storage.saved.display.deepSleep = 2;
+  assert(!readRuntimeBlob(storage, loaded));
+  storage.saved.display.deepSleep = 0;
   storage.size--;
   assert(!readRuntimeBlob(storage, loaded));
 

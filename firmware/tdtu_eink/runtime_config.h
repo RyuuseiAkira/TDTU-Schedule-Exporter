@@ -2,6 +2,14 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// The refresh interval was already clamped. Subtract time spent awake in settings.
+inline uint32_t sleepSecondsUntil(uint32_t deadline, uint32_t now, uint32_t maximum) {
+  const int32_t remaining = static_cast<int32_t>(deadline - now);
+  if (remaining <= 0) return 0;
+  const uint32_t seconds = (static_cast<uint32_t>(remaining) + 999) / 1000;
+  return seconds < maximum ? seconds : maximum;
+}
+
 struct DisplaySettings {
   uint32_t intervalSec = 0;
   uint8_t view = 0;
@@ -34,5 +42,5 @@ bool readRuntimeBlob(Storage& storage, StoredConfig& config) {
   if (config.weekOffset > 2 || config.display.view != 1) config.weekOffset = 0;
   return config.ssid[32] == '\0' && config.wifiPass[64] == '\0' && config.serverUrl[200] == '\0' &&
     config.deviceToken[128] == '\0' && config.display.view < 3 &&
-    config.display.invert <= 1 && config.display.rotation <= 1;
+    config.display.deepSleep <= 1 && config.display.invert <= 1 && config.display.rotation <= 1;
 }

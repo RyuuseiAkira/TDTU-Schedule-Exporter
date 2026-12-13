@@ -8,7 +8,7 @@ import {
   scrapePortalOptions, useExamTabControl, useTimetableControl
 } from '../lib/scrapers.mjs';
 import { cleanStr, hostOf, offsetCalendarDate, sanitizeClass, schedulePage, vietnamDate } from '../lib/shared.mjs';
-import { semesterPeriod } from '../lib/dates.mjs';
+import { isValidIsoDate, mondayOfIso, semesterPeriod } from '../lib/dates.mjs';
 import { withBrowser } from './browser.mjs';
 import { atomicWriteJson } from './config.mjs';
 
@@ -52,15 +52,37 @@ function normalizeExamRoom(exam) {
   return { ...exam, room: cleanStr(room, 100) };
 }
 
+function badImport(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function validateExams(exams) {
+  const validTime = value => {
+    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(value)) return false;
+    const ms = Date.parse(value + 'Z');
+    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
+  };
+  if (exams.some(exam => typeof exam?.name !== 'string' || !exam.name.trim() ||
+      !validTime(exam.start) || (exam.end != null && (!validTime(exam.end) || Date.parse(exam.end + 'Z') <= Date.parse(exam.start + 'Z'))))) {
+    throw badImport('Each exam needs a name and valid local times');
+  }
+  if (exams.some(exam => exam.room != null && typeof exam.room !== 'string' && !Number.isFinite(exam.room))) {
+    throw badImport('Exam rooms must be text or a room number');
+  }
+}
+
 export function loadScheduleStore(dataDir) {
   try {
     const existing = JSON.parse(fs.readFileSync(storePaths(dataDir).schedule, 'utf8'));
-    if (!Array.isArray(existing?.classes) || !Array.isArray(existing?.exams) ||
-        existing.classes.some(cls => !sanitizeClass(cls)?.exactDate) ||
-        existing.exams.some(exam => !exam?.name || !Number.isFinite(Date.parse(exam.start)))) {
+    const classes = existing?.classes?.map(sanitizeClass);
+    const weeks = existing?.weeks ?? [];
+    if (!classes || classes.some(cls => !cls?.exactDate) || !Array.isArray(existing.exams) ||
+        !Array.isArray(weeks) || weeks.some(week => !isValidIsoDate(week?.from) ||
+          mondayOfIso(week.from) !== week.from || week.last !== offsetCalendarDate(week.from, 6))) {
       throw new Error('Invalid schedule');
     }
-    return { ...existing, exams: existing.exams.map(normalizeExamRoom) };
+    validateExams(existing.exams);
+    return { ...existing, classes, weeks, exams: existing.exams.map(normalizeExamRoom) };
   } catch (err) {
     if (err.code !== 'ENOENT') throw Object.assign(new Error('Cannot read saved schedule'), { status: 503, cause: err });
   }
@@ -78,7 +100,6 @@ export function loadScheduleStore(dataDir) {
 }
 
 export function saveIngestedSchedule(dataDir, payload) {
-  const badImport = message => Object.assign(new Error(message), { status: 400 });
   if (!payload || (!Array.isArray(payload.classes) && !Array.isArray(payload.exams))) {
     throw badImport('Supply a classes or exams array');
   }
@@ -92,18 +113,7 @@ export function saveIngestedSchedule(dataDir, payload) {
   if (payload.classes && classes.some(entry => !entry?.exactDate)) {
     throw badImport('Each class needs a name, valid periods and an exact date');
   }
-  const validTime = value => {
-    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/.test(value)) return false;
-    const ms = Date.parse(value + 'Z');
-    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value);
-  };
-  if (payload.exams?.some(exam => typeof exam?.name !== 'string' || !exam.name.trim() ||
-      !validTime(exam.start) || (exam.end != null && (!validTime(exam.end) || exam.end <= exam.start)))) {
-    throw badImport('Each exam needs a name and valid local times');
-  }
-  if (payload.exams?.some(exam => exam.room != null && typeof exam.room !== 'string' && !Number.isFinite(exam.room))) {
-    throw badImport('Exam rooms must be text or a room number');
-  }
+  if (payload.exams) validateExams(payload.exams);
   const nowIso = new Date().toISOString();
   const next = {
     ...prev,
@@ -320,7 +330,7 @@ async function scrapeWeeks(page, count, timeoutMs) {
   }
 
   const today = vietnamDate();
-  const monday = offsetCalendarDate(today, -((new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7));
+  const monday = mondayOfIso(today);
 
   if (week.from !== monday) {
     const jumped = await evaluateMultiArg(page, useTimetableControl, 'jump', monday).catch(() => false);
@@ -362,7 +372,7 @@ async function scrapeExams(page, timeoutMs) {
   await page.goto(`${SCHEDULE_URL}/xemlichthi.aspx`, { waitUntil: 'load', timeout: timeoutMs });
   const firstRaw = await waitUntil(async () => {
     const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
-    return r?.termId && !r.pendingTerm && r.availableTabs?.length ? r : null;
+    return r?.termId && !r.pendingTerm && !r.tablePending && r.availableTabs?.length ? r : null;
   }, Math.min(timeoutMs, 25000));
   if (!firstRaw) throw new Error('Timed out reading the exam term and tabs');
 
@@ -379,7 +389,7 @@ async function scrapeExams(page, timeoutMs) {
     } else if (status === 'clicked') {
       raw = await waitUntil(async () => {
         const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
-        return r?.termId === firstRaw.termId && r.kind === targetKind && !r.pendingTerm ? r : null;
+        return r?.termId === firstRaw.termId && r.kind === targetKind && !r.pendingTerm && !r.tablePending ? r : null;
       }, 12000);
     }
     const clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.pendingTerm

@@ -248,6 +248,12 @@ test('server: a cached frame expires when the class-start minute begins', async 
     });
     assert.equal(cached.status, 304);
     assert.equal(Number(cached.headers.get('x-refresh-after')), before.refreshAfterSec - 5);
+    saveIngestedSchedule(tmp, { classes: [] });
+    const changed = await srv.getFreshFrame({ view: 'agenda' });
+    assert.notEqual(changed.etag, before.etag);
+    saveIngestedSchedule(tmp, {
+      classes: [{ name: 'Test Class', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 4, periodEnd: 6 }]
+    });
     now += 15000;
     const after = await srv.getFreshFrame({ view: 'agenda' });
     assert.equal(before.viewModel.todayClasses[0].state, 'next');
@@ -529,6 +535,7 @@ test('ingest and native payload accept room numbers as text', t => {
   assert.equal(saved.classes[0].lab, true);
   assert.equal(saved.exams[0].room, '101');
   assert.throws(() => saveIngestedSchedule(tmp, { exams: [{ ...exam, room: {} }] }), /Exam rooms/);
+  assert.throws(() => saveIngestedSchedule(tmp, { exams: [{ ...exam, start: '2026-12-14T10:30' }] }), { status: 400 });
   fs.writeFileSync(path.join(tmp, 'schedule.json'), JSON.stringify({ ...saved, exams: [exam] }));
   const vm = buildViewModel(loadScheduleStore(tmp), DEFAULT_CONFIG, new Date('2026-12-14T08:00:00+07:00'));
   const agenda = JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz));
@@ -1145,7 +1152,9 @@ test('unreadable schedules are never replaced on import or sync', async t => {
   const dataDir = makeTmpDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'schedule.json');
-  for (const data of ['{', '{}', '{"classes":[null],"exams":[]}']) {
+  const invalidExam = { name: 'Exam', start: '2026-02-30T08:00:00' };
+  for (const data of ['{', '{}', JSON.stringify({ classes: [], exams: [invalidExam] }),
+    JSON.stringify({ classes: [], exams: [], weeks: [{}] }), '{"classes":[null],"exams":[]}']) {
     fs.writeFileSync(file, data);
     assert.throws(() => saveIngestedSchedule(dataDir, { classes: [] }), { status: 503 });
     await assert.rejects(runPortalSync({ config: { dataDir } }), { status: 503 });
