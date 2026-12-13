@@ -8,7 +8,7 @@ namespace ScheduleView {
 constexpr size_t MaxPayload = 9 * 1024;
 constexpr int MaxAgendaDays = 5;
 constexpr int MaxAgendaRows = 7;
-constexpr int AgendaBodyTop = 69;
+constexpr int AgendaBodyTop = 67;
 constexpr int AgendaBodyHeight = 192;
 
 struct AgendaLayout {

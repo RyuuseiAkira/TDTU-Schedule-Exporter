@@ -28,7 +28,7 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .agenda-group { display: grid; gap: 3px }
 .group-label { font-size: 12px; letter-spacing: .03em; line-height: 1.1; text-transform: uppercase }
 .group-label h2 { font-size: inherit; font-weight: 800 }
-.group-label h2.badge { padding: 3px 6px; font-size: 11px; line-height: 1.05 }
+.group-label h2.badge { padding: 3px 6px; font-size: inherit; line-height: 1.05 }
 .event { border-left: 2.5px solid black; min-width: 0 }
 .agenda .event { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 2px 6px }
 .agenda .event.active { padding: 3px 8px; border: 0 }
@@ -61,7 +61,7 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .agenda[data-density="compact"] { gap: 4px }
 .agenda[data-density="compact"] .agenda-group { gap: 2px }
 .agenda[data-density="compact"] .group-label { font-size: 11px }
-.agenda[data-density="compact"] .group-label h2.badge { padding: 2px 5px; font-size: 10px; line-height: 1.05 }
+.agenda[data-density="compact"] .group-label h2.badge { padding: 2px 5px; font-size: inherit; line-height: 1.05 }
 .agenda[data-density="compact"] .event { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 5px; padding: 1px 5px }
 .agenda[data-density="compact"] .event.active { padding: 2px 7px }
 .agenda[data-density="compact"] .event-time { font-size: 12px }

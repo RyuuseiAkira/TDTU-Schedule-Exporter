@@ -184,14 +184,13 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     for (char* p = heading; *p; ++p) *p = toupper(*p);
     const int headerBaseline = y + (layout.compact ? 10 : 12);
     const bool isNextGroup = cJSON_IsTrue(field(group, "next"));
-    const int pillY = y - 2;
-    const int pillBaseline = pillY + (layout.compact ? 10 : 11);
+    const int headerH = layout.headerH + (isNextGroup ? 5 : 0);
+    const int pillBaseline = y + (layout.compact ? 12 : 13);
     if (isNextGroup) {
-      const int pillH = layout.compact ? 13 : 15;
-      const int padX = layout.compact ? 14 : 16;
-      const int pillW = min(260, width(u8g2, BoldSmall, heading) + padX);
-      canvas.fillRoundRect(Left, pillY, pillW, pillH, 2, Ink);
-      centered(u8g2, BoldSmall, heading, Left, pillBaseline, pillW, Paper);
+      const int pillH = layout.compact ? 16 : 18;
+      const int pillW = min(260, width(u8g2, BoldRegular, heading) + 16);
+      canvas.fillRoundRect(Left, y, pillW, pillH, 2, Ink);
+      centered(u8g2, BoldRegular, heading, Left, pillBaseline, pillW, Paper);
     } else {
       line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
     }
@@ -204,12 +203,12 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     }
     if (!size) {
       const int x = layout.inlineEmpty ? Left + width(u8g2, BoldRegular, heading) + 9 : Left;
-      const int top = layout.inlineEmpty ? y : y + layout.headerH;
+      const int top = layout.inlineEmpty ? y : y + headerH;
       canvas.fillRect(x, top, 2, layout.inlineEmpty ? 14 : 24, Ink);
       line(u8g2, BodyRegular, label(group, "empty"), x + 8, top + (layout.inlineEmpty ? 12 : 17), Right - x - 8);
-      y += layout.headerH + (layout.inlineEmpty ? 0 : 24);
+      y += headerH + (layout.inlineEmpty ? 0 : 24);
     } else {
-      y += layout.headerH;
+      y += headerH;
       for (Json event = rows->child; event; event = event->next) {
         const bool active = cJSON_IsTrue(field(event, "active"));
         const uint16_t color = active ? Paper : Ink;
