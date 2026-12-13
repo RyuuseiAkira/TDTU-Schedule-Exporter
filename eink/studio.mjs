@@ -228,8 +228,8 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
       if (iso === vm.tomorrowIso) return `Tomorrow · ${tomorrowName} ${dateNum(iso)}`;
       return dayNames[(date(iso).getUTCDay() + 6) % 7] + ' · ' + dayLabel(iso);
     };
-    const group = (items, title, limit, empty = 'No classes scheduled') => ({
-      title, empty, overflow: Math.max(0, items.length - limit),
+    const group = (items, title, limit, empty = 'No classes scheduled', isNext = false) => ({
+      title, empty, ...(isNext && limit > 0 ? { next: true } : {}), overflow: Math.max(0, items.length - limit),
       rows: items.slice(0, limit).map(event => ({
         ...displayEvent(event),
         active: event === active,
@@ -250,7 +250,7 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
         while (limit < dayEvents.length && agendaLayout(nextDays, totalRows + limit + 1).fits) {
           limit++;
         }
-        model.groups.push(group(dayEvents, heading(iso), limit));
+        model.groups.push(group(dayEvents, heading(iso), limit, undefined, iso === next?.exactDate));
         totalRows += limit;
       }
     } else {
@@ -260,7 +260,7 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
         const limit = mode === 'legacy' && byDate.size === 2
           ? Math.min(remaining, model.groups.length ? 2 : 3)
           : remaining;
-        const section = group(dayEvents, heading(iso), limit);
+        const section = group(dayEvents, heading(iso), limit, undefined, iso === next?.exactDate);
         model.groups.push(section);
         remaining -= section.rows.length;
       }
@@ -303,7 +303,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
     </div>
   </section>` : `<div class="days">${strip}</div>
     <div class="agenda" data-days="${groups.length}" data-rows="${totalRows}" data-density="${compact ? 'compact' : 'roomy'}">${groups.map(group =>
-      `<section class="agenda-group"><div class="group-label"><h2>${group.title}</h2>
+      `<section class="agenda-group"><div class="group-label"><h2${group.next ? ' class="badge next-group"' : ''}>${group.title}</h2>
         ${group.overflow ? `<b>+${group.overflow} more</b>` : ''}</div>
         ${group.rows.length ? group.rows.map(row => agendaRow(row, compact)).join('') : `<div class="empty">${group.empty}</div>`}
       </section>`).join('')}</div>`;

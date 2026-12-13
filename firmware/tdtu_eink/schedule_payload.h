@@ -129,6 +129,8 @@ inline bool validate(Json root, bool weekly) {
       if (size == 0) ++emptyGroups;
       if (emptyGroups > 0 && section != sections->child && size == 4) return false;
       rowCount += size;
+      Json isNext = field(section, "next");
+      if (isNext && !cJSON_IsBool(isNext)) return false;
       if (rowCount > MaxAgendaRows || !validText(label(section, "title"), 40) ||
           !validText(label(section, "empty"), 40) || !validInt(field(section, "overflow"), 0, 999999)) return false;
     }

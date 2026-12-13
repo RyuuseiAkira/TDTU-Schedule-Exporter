@@ -277,6 +277,8 @@ test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day mode
   assert.deepEqual(dynamic.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19', 'Sun . Dec 20']);
   assert.deepEqual(dynamic.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3', 'Course 4']);
   assert.equal(dynamic[0].rows[0].active, true);
+  assert.deepEqual(dynamic.map(g => Boolean(g.next)), [false, true, false, false, false]);
+  assert.deepEqual(groupsAt('2026-12-12T06:45:00').map(g => Boolean(g.next)), [true, false, false, false]);
   assert.equal(dynamic[2].rows[0].badge, 'E');
 
   const fourDay = groupsAt('2026-12-12T10:00:00', { agendaMode: '4' });
@@ -284,7 +286,9 @@ test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day mode
   assert.deepEqual(fourDay.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3']);
   assert.equal(groupsAt('2026-12-12T12:00:00', { agendaMode: '4' })[3].rows[0].title, 'Course 4');
   assert.equal(groupsAt('2026-12-12T12:00:00', { legacyAgenda: true }).length, 2);
-  assert.equal(groupsAt('2026-12-20T15:00:00')[0].empty, 'No more classes today');
+  const doneGroups = groupsAt('2026-12-20T15:00:00');
+  assert.equal(doneGroups[0].empty, 'No more classes today');
+  assert.deepEqual(doneGroups.map(g => Boolean(g.next)), [false, false]);
 });
 
 test('studio: only the active class is highlighted, including at class boundaries', () => {
@@ -305,6 +309,9 @@ test('studio: only the active class is highlighted, including at class boundarie
       const highlighted = [...html.matchAll(/<div class="event active">[\s\S]*?<span class="event-room">([^<]+)<\/span>/g)];
       assert.deepEqual(highlighted.map(match => match[1]), room ? [room] : [], `${view} at ${time}`);
       if (time === '08:30') assert.match(html, /<footer>[\s\S]*?class="next-label">Later</);
+      if (view === 'agenda' && time === '07:40') {
+        assert.match(html, /<h2 class="badge next-group">Today · Sat 12<\/h2>/);
+      }
     }
   }
 });

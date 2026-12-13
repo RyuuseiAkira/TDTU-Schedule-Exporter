@@ -183,7 +183,17 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     snprintf(heading, sizeof(heading), "%s", label(group, "title"));
     for (char* p = heading; *p; ++p) *p = toupper(*p);
     const int headerBaseline = y + (layout.compact ? 10 : 12);
-    line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
+    const bool isNextGroup = cJSON_IsTrue(field(group, "next"));
+    if (isNextGroup) {
+      const Font pillFont = layout.compact ? BoldSmall : BoldRegular;
+      const int pillH = layout.compact ? 12 : 14;
+      const int pillBaseline = y + (layout.compact ? 8 : 10);
+      const int pillW = min(260, width(u8g2, pillFont, heading) + 10);
+      canvas.fillRoundRect(Left, y - 1, pillW, pillH, 2, Ink);
+      line(u8g2, pillFont, heading, Left + 5, pillBaseline, pillW - 10, Paper);
+    } else {
+      line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
+    }
     const int other = field(group, "overflow")->valueint;
     if (other) {
       char overflow[16];

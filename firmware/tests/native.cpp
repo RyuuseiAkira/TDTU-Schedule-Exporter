@@ -101,6 +101,12 @@ int main() {
   assert(parsePayload(fourDays.c_str(), fourDays.size(), false));
   const auto fiveDays = agendaStart + day + "," + day + "," + day + "," + day + "," + day + "]}";
   assert(parsePayload(fiveDays.c_str(), fiveDays.size(), false));
+  const auto nextMarkedDay = R"({"title":"Mon","empty":"Free","next":true,"overflow":0,"rows":[)" + upcoming + "]}";
+  const auto nextMarkedAgenda = agendaStart + nextMarkedDay + "]}";
+  assert(parsePayload(nextMarkedAgenda.c_str(), nextMarkedAgenda.size(), false));
+  auto badNextType = nextMarkedAgenda;
+  badNextType.replace(badNextType.find(R"("next":true)"), 11, R"("next":1)");
+  assert(!parsePayload(badNextType.c_str(), badNextType.size(), false));
 
   auto makeDay = [&](const char* title, int rows) {
     std::string out = std::string(R"({"title":")") + title + R"(","empty":"Free","overflow":0,"rows":[)";
