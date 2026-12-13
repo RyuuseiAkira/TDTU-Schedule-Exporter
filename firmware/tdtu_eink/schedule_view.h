@@ -16,6 +16,9 @@ static const Font HeadingAgenda = u8g2_font_helvB18_tr; // 18px cap
 
 constexpr int Left = 8;
 constexpr int Right = 392;
+constexpr int WeeklyAxisWidth = 28;
+constexpr int WeeklyCellWidth = 50;
+constexpr int WeeklyColumnStep = WeeklyCellWidth + 1;
 constexpr uint16_t Ink = 0;
 constexpr uint16_t Paper = 1;
 
@@ -115,11 +118,11 @@ inline void chrome(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json root, b
   canvas.fillRect(Left, 36, Right - Left, 2, Ink);
 
   const int selected = field(root, "selectedDay")->valueint;
-  if (weekly) centered(u8g2, BodySmall, "SES", Left, 56, 21);
+  if (weekly) centered(u8g2, BodySmall, "SHFT", Left, 56, WeeklyAxisWidth);
   int i = 0;
   for (Json day = field(root, "days")->child; day; day = day->next, ++i) {
-    const int x = Left + (weekly ? 21 + i * 52 : i * 55);
-    const int w = weekly ? 50 : 52;
+    const int x = Left + (weekly ? WeeklyAxisWidth + i * WeeklyColumnStep : i * 55);
+    const int w = weekly ? WeeklyCellWidth : 52;
     if (i == selected) canvas.fillRoundRect(x, 41, w, 22, 2, Ink);
     const Font dayFont = weekly ? (i == selected ? BoldSmall : BodySmall)
       : (i == selected ? BoldRegular : BodyRegular);
@@ -154,28 +157,28 @@ inline void chrome(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json root, b
 inline void weeklyGrid(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json columns) {
   for (int i = 0; i < 5; ++i) {
     char number[] = { static_cast<char>('1' + i), '\0' };
-    centered(u8g2, BodySmall, number, Left, 90 + i * 39, 20);
+    centered(u8g2, BodySmall, number, Left, 90 + i * 39, WeeklyAxisWidth);
   }
   int col = 0;
   for (Json day = columns->child; day; day = day->next, ++col) {
-    const int x = Left + 21 + col * 52;
+    const int x = Left + WeeklyAxisWidth + col * WeeklyColumnStep;
     int y = 68;
     for (Json event = day->child; event; event = event->next, y += 39) {
       if (cJSON_IsNull(event)) continue;
       const bool active = cJSON_IsTrue(field(event, "active"));
       const uint16_t color = active ? Paper : Ink;
-      if (active) canvas.fillRoundRect(x, y, 50, 36, 2, Ink);
+      if (active) canvas.fillRoundRect(x, y, WeeklyCellWidth, 36, 2, Ink);
       else canvas.fillRect(x, y, 2, 36, Ink);
       const char* badge = label(event, "badge");
       const int nameX = drawEventBadge(canvas, u8g2, badge, x + 4, y + 15, color);
-      int nameWidth = x + 50 - nameX;
-      int roomWidth = 46;
+      int nameWidth = x + WeeklyCellWidth - nameX;
+      int roomWidth = WeeklyCellWidth - 4;
       const int other = field(event, "overflow")->valueint;
       if (other) {
         char overflow[10];
         snprintf(overflow, sizeof(overflow), "+%d", other);
         const int countWidth = min(21, width(u8g2, BodySmall, overflow));
-        line(u8g2, BodySmall, overflow, x + 48 - countWidth, y + (badge ? 30 : 15), countWidth, color);
+        line(u8g2, BodySmall, overflow, x + WeeklyCellWidth - 2 - countWidth, y + (badge ? 30 : 15), countWidth, color);
         if (badge) roomWidth -= countWidth + 2;
         else nameWidth -= countWidth + 2;
       }
@@ -246,10 +249,16 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
           char time[16], session[16];
           snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
           if (badge && badge[0] == 'E') snprintf(session, sizeof(session), "%s", active ? "NOW" : "");
-          else snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
+          else {
+            const char* shift = label(event, "session");
+            const bool legacy = strncmp(shift, "SES ", 4) == 0;
+            snprintf(session, sizeof(session), "%s%s%s", legacy ? "SHFT " : "", legacy ? shift + 4 : shift,
+                     active ? " . NOW" : "");
+          }
           if (session[0]) {
+            const Font sessionFont = width(u8g2, BodyRegular, session) > 94 ? BodySmall : BodyRegular;
             line(u8g2, BoldRegular, time, Left + 8, top + 15, 94, color);
-            line(u8g2, BodyRegular, session, Left + 8, top + 29, 94, color);
+            line(u8g2, sessionFont, session, Left + 8, top + 29, 94, color);
           } else {
             line(u8g2, BoldRegular, time, Left + 8, top + 23, 94, color);
           }

@@ -247,13 +247,24 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
       }
     }
 
+    const activeVm = buildViewModel({ classes: [{ ...today[0], periodEnd: 6 }] }, DEFAULT_CONFIG,
+      new Date('2026-12-12T08:00:00+07:00'));
+    await page.setContent(renderStudio(activeVm, 'agenda', tz));
+    await page.evaluate(() => document.fonts.ready);
+    const activeTime = page.locator('.event.active .event-time');
+    assert.match(await activeTime.innerText(), /SHFT 1-2 · NOW/);
+    assert.ok(await activeTime.evaluate(el => el.scrollWidth <= el.clientWidth));
+
     const weeklyVm = buildViewModel({ classes: [...today, overlap, tomorrow] }, DEFAULT_CONFIG, at);
     await page.setContent(renderStudio(weeklyVm, 'weekly', tz));
     await page.evaluate(() => document.fonts.ready);
     const weeklyLayout = await page.locator('main').evaluate(el => {
       const footerTop = el.querySelector('footer').getBoundingClientRect().top;
       const title = el.querySelector('.event .event-name');
+      const axis = el.querySelector('.axis');
       return {
+        axis: axis.textContent,
+        axisFits: axis.scrollWidth <= axis.clientWidth,
         fits: [...el.querySelectorAll('.event, .empty, .group-label')].every(row => row.getBoundingClientRect().bottom <= footerTop),
         roomsFit: [...el.querySelectorAll('.event-room')].every(r => r.scrollWidth <= r.clientWidth),
         timesFit: [...el.querySelectorAll('.event-time')].every(t => t.scrollWidth <= t.clientWidth),
@@ -265,6 +276,7 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
       };
     });
     assert.deepEqual(weeklyLayout, {
+      axis: 'SHFT', axisFits: true,
       fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '10px', rows: 0, roomSize: '11px'
     });
   });
@@ -399,11 +411,12 @@ test('server: native schedule data is authenticated and changes at a class start
   });
   try {
     const { port } = await srv.start({ runInitialSync: false });
-    saveIngestedSchedule(tmp, { classes: [
+    const classes = [
       { name: 'Lập trình hướng đối tượng', engName: 'Object-Oriented Programming', exactDate: '2026-12-12',
         dayOfWeek: 6, periodStart: 4, periodEnd: 6, room: 'A401' },
       { name: 'Pháp luật đại cương', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 5, periodEnd: 6 }
-    ] });
+    ];
+    saveIngestedSchedule(tmp, { classes });
     const url = `http://127.0.0.1:${port}/api/schedule.json`;
     const headers = { 'X-Device-Token': process.env.DEVICE_TOKEN };
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/ready`, { headers })).status, 200);
@@ -420,8 +433,8 @@ test('server: native schedule data is authenticated and changes at a class start
     assert.equal(data.version, 1);
     assert.equal(data.selectedDay, 5);
     assert.equal(data.next.title, 'Object-Oriented Programming');
-    assert.deepEqual(data.groups[0].rows.map(({ title, active }) => [title, active]), [
-      ['Object-Oriented Programming', false], ['Phap luat dai cuong', false]
+    assert.deepEqual(data.groups[0].rows.map(({ title, active, session }) => [title, active, session]), [
+      ['Object-Oriented Programming', false, 'SHFT 2'], ['Phap luat dai cuong', false, 'SHFT 2']
     ]);
 
     now += 5000;
@@ -444,6 +457,17 @@ test('server: native schedule data is authenticated and changes at a class start
     const active = await changed.json();
     assert.deepEqual(active.groups[0].rows.map(row => row.active), [true, false]);
     assert.equal(active.next.title, 'Phap luat dai cuong');
+
+    now += 60000;
+    saveIngestedSchedule(tmp, { classes });
+    const refreshed = await fetch(url + '?view=agenda', {
+      headers: { ...headers, 'If-None-Match': changed.headers.get('etag') }
+    });
+    assert.equal(refreshed.status, 200);
+    const { sync, ...refreshedSchedule } = await refreshed.json();
+    const { sync: previousSync, ...previousSchedule } = active;
+    assert.notEqual(sync, previousSync);
+    assert.deepEqual(refreshedSchedule, previousSchedule);
 
     saveIngestedSchedule(tmp, { classes: [12, 14, 16, 18, 20].map((day, i) => ({
       name: 'Lab', exactDate: '2026-12-' + day, dayOfWeek: [6, 1, 3, 5, 0][i],
@@ -1215,7 +1239,7 @@ test('cli: override and config set do not bake PORT/DATA_DIR env vars or transie
   }
 });
 
-test('studio: multi-session class fills each spanned weekly slot and shows session range in agenda', () => {
+test('studio: a class spanning shifts fills both weekly slots and displays the shift range in Agenda', () => {
   const classes = [{
     name: 'Tổ chức máy tính',
     engName: 'Computer Organisation',
@@ -1239,8 +1263,8 @@ test('studio: multi-session class fills each spanned weekly slot and shows sessi
   assert.deepEqual(lateWeekly.columns[6].slice(0, 2).map(slot => slot.active), [false, true]);
 
   const agenda = JSON.parse(buildStudioPayload(morning, 'agenda', DEFAULT_CONFIG.tz));
-  assert.equal(agenda.groups[0].rows[0].session, 'SES 1-2');
-  assert.match(renderStudio(morning, 'agenda', DEFAULT_CONFIG.tz), /<span>SES 1-2 · NOW<\/span>/);
+  assert.equal(agenda.groups[0].rows[0].session, 'SHFT 1-2');
+  assert.match(renderStudio(morning, 'agenda', DEFAULT_CONFIG.tz), /<span>SHFT 1-2 · NOW<\/span>/);
 });
 
 test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, and rejects invalid offsets', async t => {

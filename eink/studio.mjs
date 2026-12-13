@@ -238,8 +238,8 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dy
         start: event.startTime,
         end: event.endTime || '—',
         session: event.exam ? 'EXAM' : event.endSession > event.session
-          ? `SES ${event.session}-${event.endSession}`
-          : 'SES ' + event.session
+          ? `SHFT ${event.session}-${event.endSession}`
+          : 'SHFT ' + event.session
       }))
     });
     model.groups = [];
@@ -298,7 +298,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
   const layout = weekly ? null : agendaLayout(groups.length, totalRows, emptyGroups);
   const compact = Boolean(layout?.compact);
   const content = weekly ? `<section class="week-grid">
-    <div class="days"><span class="axis">SES</span>${strip}</div>
+    <div class="days"><span class="axis">SHFT</span>${strip}</div>
     <div class="grid">
       <div class="day-column">${sessionStarts.map((_, i) => `<span class="slot-label">${i + 1}</span>`).join('')}</div>
       ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}

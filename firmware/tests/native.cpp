@@ -9,12 +9,19 @@
 struct Storage {
   StoredConfig saved{};
   size_t size = LegacyConfigSize;
+  uint64_t fingerprint = 0;
+  bool failWrite = false;
   size_t getBytesLength(const char*) { return size; }
   size_t getBytes(const char*, void* out, size_t n) {
     memcpy(out, &saved, n);
     return n;
   }
   uint8_t getUChar(const char*, uint8_t) { return 2; }
+  size_t putULong64(const char*, uint64_t value) {
+    if (failWrite) return 0;
+    fingerprint = value;
+    return sizeof(value);
+  }
 };
 
 int main() {
@@ -96,11 +103,11 @@ int main() {
   assert(!parsePayload(duplicate.c_str(), duplicate.size(), true));
   const auto agenda = base + R"("view":"agenda","groups":[)"
       R"({"title":"Today","empty":"Free","overflow":0,"rows":[)"
-      R"({"title":"OOP","room":"E501","active":true,"start":"06:50","end":"12:00","session":"SES 1-2"})"
+      R"({"title":"OOP","room":"E501","active":true,"start":"06:50","end":"12:00","session":"SHFT 1-2"})"
       R"(]},{"title":"Tomorrow","empty":"Free","overflow":0,"rows":[]}]})";
   assert(parsePayload(agenda.c_str(), agenda.size(), false));
   assert(!parsePayload(agenda.c_str(), agenda.size() - 1, false));
-  const std::string upcoming = R"({"title":"Lab","room":"B202","active":false,"start":"09:30","end":"12:00","session":"SES 2"})";
+  const std::string upcoming = R"({"title":"Lab","room":"B202","active":false,"start":"09:30","end":"12:00","session":"SHFT 2"})";
   const std::string day = R"({"title":"Mon","empty":"Free","overflow":0,"rows":[)" + upcoming + "]}";
   const auto agendaStart = base + R"("view":"agenda","groups":[)";
   const auto fourDays = agendaStart + day + "," + day + "," + day + "," + day + "]}";
@@ -224,6 +231,22 @@ int main() {
   panel.invalidate();
   assert(panel.decide(ninth, true) == RefreshMode::Full);
 
+  PanelFrameState<4> beforeReset{};
+  assert(beforeReset.saveFingerprint(storage, fingerprint(src, sizeof(src))));
+  PanelFrameState<4> afterReset{};
+  afterReset.savedFingerprint = storage.fingerprint;
+  prepareFrame(dst1, src, sizeof(src), false, false);
+  assert(afterReset.decide(dst1, true) == RefreshMode::Skip);
+  prepareFrame(dst1, src, sizeof(src), true, false);
+  assert(afterReset.decide(dst1, true) == RefreshMode::Full);
+  prepareFrame(dst1, src, sizeof(src), false, true);
+  assert(afterReset.decide(dst1, true) == RefreshMode::Full);
+  storage.failWrite = true;
+  assert(!afterReset.saveFingerprint(storage, 0) && afterReset.savedFingerprint == storage.fingerprint);
+  storage.failWrite = false;
+  assert(afterReset.saveFingerprint(storage, 0) && storage.fingerprint == 0);
+  assert(afterReset.decide(src, true) == RefreshMode::Full);
+
   static ViewCache cache{};
   cache.store(0, agenda.c_str(), agenda.size(), "\"abc\"", 1000);
   const auto* slot0 = cache.get(0);
@@ -278,7 +301,8 @@ int main() {
   assert(clampRetrySec(99999, 300, 15, 28800) == 28800);
 
   auto m = classify(Kind::WifiOffline, 0, "", "", 0, 300, 15, 28800);
-  assert(strcmp(m.title, "WIFI OFFLINE") == 0 && strcmp(m.detail, "Hold BOOT 5s for Wi-Fi setup") == 0 && m.retrySec == 300);
+  assert(strcmp(m.title, "WIFI OFFLINE") == 0 &&
+         strcmp(m.detail, "Press RST to retry. Hold BOOT 5s for Wi-Fi setup.") == 0 && m.retrySec == 300);
 
   m = classify(Kind::TlsRequired, 0, "", "", 0, 300, 15, 28800);
   assert(strcmp(m.title, "HTTPS REQUIRED") == 0 && m.retrySec == 300);

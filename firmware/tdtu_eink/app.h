@@ -87,6 +87,12 @@ static void invalidatePanelSchedule() {
   panelWeek = 255;
 }
 
+static bool clearPanelFingerprint() {
+  if (panelFrame.saveFingerprint(prefs, 0)) return true;
+  Serial.println("[nvs] could not clear the saved display state");
+  return false;
+}
+
 static void clearBaseSchedule() {
   hasBaseSchedule = false;
   errorOverlayVisible = false;
@@ -408,8 +414,10 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
   const FrameCache::RefreshMode mode = panelFrame.decide(preparedFrame, partial);
   if (mode == FrameCache::RefreshMode::Skip) {
     Serial.println("[epd] frame unchanged, skipping refresh");
-    return false;
+    return true;
   }
+  // A power cut during the refresh must leave an unknown frame in flash.
+  if (!clearPanelFingerprint()) return false;
   invalidatePanelSchedule();
   ScopedRgbLed epdLed(!menuState.active, 24, 16, 0);
   const bool usePartial = (mode == FrameCache::RefreshMode::Partial);
@@ -427,10 +435,15 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
   panelFrame.commit(preparedFrame, mode);
   display.hibernate();
   SPI.end();
+  if (!menuState.active &&
+      !panelFrame.saveFingerprint(prefs, FrameCache::fingerprint(preparedFrame, EPD_BUF_SIZE))) {
+    Serial.println("[nvs] could not save the display state");
+  }
   return true;
 }
 
-static void cleanScreen() {
+static bool cleanScreen() {
+  if (!clearPanelFingerprint()) return false;
   invalidatePanelSchedule();
   clearBaseSchedule();
   lastErrorSig = 0;
@@ -445,6 +458,7 @@ static void cleanScreen() {
   panelFrame.invalidate();
   display.hibernate();
   SPI.end();
+  return true;
 }
 
 static bool fetchErrorBlink = false;
@@ -478,7 +492,7 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   ScheduleView::drawErrorOverlay(canvas, err.title, err.detail);
   const uint8_t savedView = panelView;
   const uint8_t savedWeek = panelWeek;
-  drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0);
+  if (!drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0)) return;
   if (hasBaseSchedule && savedView != 255) {
     panelView = savedView;
     panelWeek = savedWeek;
@@ -528,8 +542,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
   const bool native = settings.view != 2;
   const char* route = native ? "/api/schedule.json" : "/api/schedule.bin";
   const char* etagKey = native ? "jsonEtag" : "etag";
-  String lastEtag = panelView == settings.view && panelWeek == cfgWeekOffset
-    ? prefs.getString(etagKey, "") : String();
+  const String storedEtag = prefs.getString(etagKey, "");
+  // After sleep an error overlay can outlive the RAM copy needed to remove it.
+  const String lastEtag = panelView == settings.view && panelWeek == cfgWeekOffset &&
+      (!lastErrorSig || hasBaseSchedule) ? storedEtag : String();
   uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
 
   HttpTransport transport;
@@ -600,7 +616,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
                 viewCache.store(settings.view, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
                 if (newEtag != lastEtag) viewCache.invalidate(settings.view == 0 ? 1 : 0);
               }
-              drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+              if (!drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0)) {
+                transport.end();
+                return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
+              }
               memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
               hasBaseSchedule = true;
               errorOverlayVisible = false;
@@ -610,7 +629,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
               failKind = ErrorInfo::Kind::InvalidSchedule;
             }
           } else {
-            drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
+            if (!drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0)) {
+              transport.end();
+              return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
+            }
             memcpy(baseScheduleFrame, frameBuffer, EPD_BUF_SIZE);
             hasBaseSchedule = true;
             errorOverlayVisible = false;
@@ -620,7 +642,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
           if (frameOk) {
             Serial.printf("[epd] synced %s mode=%s\n", native ? "native frame" : "server bitmap",
               displayModeHdr.c_str());
-            panelView = newEtag.length() && (newEtag == lastEtag || prefs.putString(etagKey, newEtag))
+            panelView = newEtag.length() && (newEtag == storedEtag || prefs.putString(etagKey, newEtag))
               ? settings.view : 255;
             panelWeek = panelView == settings.view ? cfgWeekOffset : 255;
           }
@@ -637,7 +659,10 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
         if ((errorOverlayVisible || !panelFrame.valid) && hasBaseSchedule) {
           const uint8_t savedView = panelView;
           const uint8_t savedWeek = panelWeek;
-          drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0);
+          if (!drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0)) {
+            transport.end();
+            return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
+          }
           panelView = savedView;
           panelWeek = savedWeek;
           errorOverlayVisible = false;
@@ -711,7 +736,7 @@ static bool drawCachedView(uint8_t view, bool partial = true) {
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
   if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
 
-  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+  if (!drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0)) return false;
   memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
   hasBaseSchedule = true;
   errorOverlayVisible = false;
@@ -836,8 +861,10 @@ static void drawSettingsMenu(bool partial) {
   SettingsMenu::draw(canvas, menuState, statusRight);
 
   ScopedButtonCapture capture;
-  drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
-  errorOverlayVisible = false;
+  if (drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0)) {
+    errorOverlayVisible = false;
+    lastErrorSig = 0;
+  }
 }
 
 static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
@@ -862,7 +889,10 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   const bool intervalChanged = settings.intervalSec != prevIntervalSec;
   menuState.active = false;
   panelFrame.invalidate();
-  if (runClean) cleanScreen();
+  if (runClean && !cleanScreen()) {
+    nextRefreshAt = millis() + failedFetch(makeError(ErrorInfo::Kind::DisplayStorage)) * 1000;
+    return;
+  }
   if (forceRefresh) viewCache.clear();
   if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
       settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, false)) {
@@ -989,6 +1019,8 @@ void setup() {
   }
   if (!prefs.begin("eink", false)) {
     Serial.println("[nvs] prefs.begin failed");
+  } else {
+    panelFrame.savedFingerprint = prefs.getULong64(panelFrame.FingerprintKey, 0);
   }
   loadRuntimeConfig();
 

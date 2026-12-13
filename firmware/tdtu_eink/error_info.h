@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "menu_input.h"
 
 namespace ErrorInfo {
 enum class Kind : uint8_t {
@@ -15,6 +16,7 @@ enum class Kind : uint8_t {
   HttpStatus,
   DownloadFailed,
   InvalidSchedule,
+  DisplayStorage,
   CacheMismatch
 };
 
@@ -77,7 +79,8 @@ inline Message classify(Kind kind, int httpCode, const char* serverCode, const c
   switch (kind) {
     case Kind::WifiOffline:
       copyText(out.title, sizeof(out.title), "WIFI OFFLINE");
-      copyText(out.detail, sizeof(out.detail), "Hold BOOT 5s for Wi-Fi setup");
+      snprintf(out.detail, sizeof(out.detail), "Press RST to retry. Hold BOOT %lus for Wi-Fi setup.",
+               static_cast<unsigned long>(SettingsMenu::SetupMs / 1000));
       break;
     case Kind::TlsRequired:
       copyText(out.title, sizeof(out.title), "HTTPS REQUIRED");
@@ -143,6 +146,10 @@ inline Message classify(Kind kind, int httpCode, const char* serverCode, const c
     case Kind::InvalidSchedule:
       copyText(out.title, sizeof(out.title), "INVALID SCHEDULE");
       copyText(out.detail, sizeof(out.detail), "Server returned unsupported JSON");
+      break;
+    case Kind::DisplayStorage:
+      copyText(out.title, sizeof(out.title), "DISPLAY STORAGE ERROR");
+      copyText(out.detail, sizeof(out.detail), "Could not clear the saved display state");
       break;
     case Kind::CacheMismatch:
       copyText(out.title, sizeof(out.title), "CACHE OUT OF SYNC");

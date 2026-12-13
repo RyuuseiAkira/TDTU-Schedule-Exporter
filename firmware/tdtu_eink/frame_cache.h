@@ -31,15 +31,26 @@ inline void prepareFrame(uint8_t* dst, const uint8_t* src, size_t len, bool inve
   }
 }
 
+inline uint64_t fingerprint(const uint8_t* frame, size_t len) {
+  uint64_t hash = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    hash = (hash ^ frame[i]) * 1099511628211ULL;
+  }
+  return hash ? hash : 1;
+}
+
 template<size_t Size>
 struct PanelFrameState {
   static constexpr uint8_t MaxPartialStreak = 8;
+  static constexpr const char* FingerprintKey = "panel-frame-v1";
+  uint64_t savedFingerprint = 0;
   bool valid = false;
   uint8_t partialStreak = 0;
   uint8_t frame[Size]{};
 
   RefreshMode decide(const uint8_t* nextFrame, bool wantPartial) const {
     if (valid && memcmp(frame, nextFrame, Size) == 0) return RefreshMode::Skip;
+    if (!valid && savedFingerprint && fingerprint(nextFrame, Size) == savedFingerprint) return RefreshMode::Skip;
     if (wantPartial && valid && partialStreak < MaxPartialStreak) return RefreshMode::Partial;
     return RefreshMode::Full;
   }
@@ -53,6 +64,14 @@ struct PanelFrameState {
   void invalidate() {
     valid = false;
     partialStreak = 0;
+  }
+
+  template<typename Storage>
+  bool saveFingerprint(Storage& storage, uint64_t value) {
+    if (savedFingerprint == value) return true;
+    if (storage.putULong64(FingerprintKey, value) != sizeof(value)) return false;
+    savedFingerprint = value;
+    return true;
   }
 };
 
