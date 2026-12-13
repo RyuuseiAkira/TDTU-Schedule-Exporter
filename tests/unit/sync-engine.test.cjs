@@ -37,7 +37,7 @@ test('exam sync removes events only from the requested semester and exam tab', a
   };
   const plan = await sync.planExamSync({ ...options, complete: true });
   assert.deepEqual(plan.remove, ['matching']);
-  assert.deepEqual((await sync.planExamSync(options)).remove, []);
+  await assert.rejects(sync.planExamSync({ ...options, complete: false, rawEvents: [{ key: '136|final|CS||1' }] }), /exam|thi/i);
 });
 
 test('changing either destination makes the corresponding collection pending again', async () => {
@@ -50,6 +50,9 @@ test('changing either destination makes the corresponding collection pending aga
   const classPayload = ctrl.buildPendingRequest('').pending[0].payload;
   mode = 'exams';
   const examPayload = ctrl.buildPendingRequest('').pending[0].payload;
+  tabs.unshift({ ...tabs[0], complete: false });
+  assert.deepEqual(ctrl.buildPendingRequest('').pending.map(p => p.index), [1]);
+  tabs.shift();
   ctrl.hydrateSyncedPayloads({ syncedClassPayloads: [[0, JSON.stringify(classPayload)]], syncedExamPayloads: [[0, JSON.stringify(examPayload)]] });
   settings.calendarId = 'classes@example.com';
   assert.equal(ctrl.isWeekSynced(0, ''), false);
@@ -496,7 +499,11 @@ test('v4: scanSyncedEvents & executePurgeSyncedEvents touch only TDTU-owned even
     assert.equal(preview.classes, 1);
     assert.equal(preview.exams, 1);
 
-    const purged = await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    const stale = structuredClone(preview.perCalendar);
+    stale[0].eventIds[0] = 'different-event';
+    await assert.rejects(bg.executePurgeSyncedEvents({ scope: 'all', perCalendar: stale }), /scan again/i);
+    assert.equal(deletedCalls.length, 0);
+    const purged = await bg.executePurgeSyncedEvents({ scope: 'all', perCalendar: preview.perCalendar });
     assert.equal(purged.deleted, 2);
     assert.equal(deletedCalls.some(u => u.includes('personal_event_1')), false);
     assert.equal(deletedCalls.some(u => u.includes('personal_exam_note')), false);
@@ -568,7 +575,8 @@ test('v5: recordSyncHistory ring buffer (<=10) on sync/purge, history:clear auth
     assert.equal(localData.syncHistory[0].counts.created, 1);
     assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
 
-    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    const { perCalendar } = await bg.scanSyncedEvents({ scope: 'all' });
+    await bg.executePurgeSyncedEvents({ scope: 'all', perCalendar });
     assert.equal(localData.syncHistory[0].action, 'purge');
     assert.equal(localData.syncHistory.length, config.MAX_SYNC_HISTORY);
   } finally {
@@ -849,7 +857,8 @@ test('Task 2: executePurgeSyncedEvents records partial deleted count and error i
   };
 
   try {
-    await assert.rejects(() => bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' }), /HTTP 403/);
+    const { perCalendar } = await bg.scanSyncedEvents({ scope: 'all' });
+    await assert.rejects(() => bg.executePurgeSyncedEvents({ scope: 'all', perCalendar }), /HTTP 403/);
     assert.equal(Array.isArray(localData.syncHistory), true);
     assert.equal(localData.syncHistory.length, 1);
     assert.equal(localData.syncHistory[0].action, 'purge');
@@ -1215,7 +1224,7 @@ test('v8 Task 1: sync:start, sync:preview, sync:purge, and sync:purgePreview rej
       }, { once: true });
     });
 
-    const purgeJobPromise = sendMsg({ type: 'sync:purge', scope: 'all', kind: 'all' }, 'options.html');
+    const purgeJobPromise = sendMsg({ type: 'sync:purge', perCalendar: [{ calendarId: 'primary', eventIds: [] }], scope: 'all', kind: 'all' }, 'options.html');
     await new Promise(r => setTimeout(r, 15));
     const cancelRes = await sendMsg({ type: 'sync:cancel' }, 'options.html');
     assert.equal(cancelRes.cancelled, true);
@@ -1429,5 +1438,42 @@ test('v8 Task 1: getAlarmCompat falls back to callback form on Chrome 105-110 fo
   } finally {
     mockChrome.storage.local.get = prevGet;
     mockChrome.alarms = prevAlarms;
+  }
+});
+
+test('a lost create response retries with one ID and verifies the saved event', async () => {
+  const { sync } = await modPromise;
+  const body = { summary: 'Lab', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' },
+    extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: 'lab' } } };
+  const ids = [];
+  const request = async (url, opts) => {
+    if (opts.method === 'POST') {
+      ids.push(JSON.parse(opts.body).id);
+      return new Response('{}', { status: ids.length === 1 ? 503 : 409 });
+    }
+    assert.ok(url.endsWith('/' + ids[0]));
+    return Response.json({ ...body, id: ids[0], status: 'confirmed',
+      start: { dateTime: body.start.dateTime + '+07:00' }, end: { dateTime: body.end.dateTime + '+07:00' } });
+  };
+  const plan = { create: [{ body }], unchanged: [], patch: [], resurrect: [], remove: [] };
+  const counts = await sync.applySyncPlan(plan, (...args) => sync.calendarRequest(request, 'primary', 'mock', ...args));
+  assert.equal(counts.created, 1);
+  assert.match(ids[0], /^[0-9a-f]{32}$/);
+  assert.deepEqual(ids, [ids[0], ids[0]]);
+});
+
+test('settings read failure closes the sync job', async () => {
+  const { bg } = await modPromise;
+  const local = mockChrome.storage.local;
+  const { get, set } = local;
+  let job;
+  try {
+    local.get = async () => { throw Error('storage failed'); };
+    local.set = async data => { if (data.syncJob) job = data.syncJob; };
+    await bg.runSyncJob('storage-error', { kind: 'classes', weeks: [] });
+    assert.equal(job.jobId, 'storage-error');
+    assert.equal(job.state, 'error');
+  } finally {
+    Object.assign(local, { get, set });
   }
 });

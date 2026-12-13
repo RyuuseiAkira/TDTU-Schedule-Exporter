@@ -81,6 +81,7 @@ const general = process.argv[2]
       <table>
         <tr><th>Period</th>${dates.map(date => '<th>' + date + '</th>').join('')}</tr>
         <tr><td>1</td><td><span>Algorithms</span><br><span>502044 - Nhóm 1</span><br><span>Phòng: F307</span></td>${dates.slice(1).map(() => '<td></td>').join('')}</tr>
+        ${[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
       </table>`);
 
     const review = await page.evaluate(({ ctrlSrc, scrapeSrc }) => {
@@ -91,6 +92,10 @@ const general = process.argv[2]
       const jumped = ctrl('jump', '2027-01-04');
       const selectedVal = document.getElementById('ThoiKhoaBieu1_cboTuan').value;
       const week = scrape(true);
+      const table = document.querySelector('table');
+      table.deleteRow(-1);
+      if (scrape(true) !== null) throw Error('Missing final period accepted');
+      table.insertRow().innerHTML = '<td>16</td>' + '<td></td>'.repeat(7);
       return { weekly, next, jumped, selectedVal, week };
     }, { ctrlSrc: useTimetableControl.toString(), scrapeSrc: scrapeWeeklyCalendar.toString() });
 

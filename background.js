@@ -303,7 +303,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     const jobId = nextId('purge');
     const controller = new AbortController();
     activeJob = { jobId, controller };
-    executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, signal: controller.signal })
+    executePurgeSyncedEvents({ scope: message.scope, kind: message.kind, perCalendar: message.perCalendar, signal: controller.signal })
       .then(result => {
         if (activeJob?.jobId === jobId) activeJob = null;
         sendResponse(result);

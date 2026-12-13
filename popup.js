@@ -1,7 +1,7 @@
 // popup.js — 320px toolbar popup coordinator.
 import { PORTAL_URL } from './lib/config.mjs';
 import {
-  applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded,
+  applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded, isValidIsoDate,
   loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, saveSettings,
   schedulePage, SETTINGS
 } from './lib/shared.mjs';
@@ -15,7 +15,7 @@ import {
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule } from './lib/analytics.mjs';
-import { requestCachedScheduleSave } from './lib/schedule-cache.mjs';
+import { coversToday, requestCachedScheduleSave } from './lib/schedule-cache.mjs';
 import {
   renderPopupExamView, renderPopupScheduleView, renderStaleNotice, renderUpNextCard
 } from './lib/popup-cards.mjs';
@@ -28,6 +28,7 @@ hydrateVersionBadges();
 const $ = id => document.getElementById(id);
 
 let scheduleData = [];
+let scheduleRange = null;
 let examSchedule = null;
 let activePage = 'outside';
 let lastOverlapCount = 0;
@@ -72,7 +73,7 @@ async function cacheReadSchedule(options) {
   const cache = await requestCachedScheduleSave(options);
   if (!cache) return;
   cachedSchedule = cache;
-  clearStaleAlertIfFresh(cache, { clearChanges: Array.isArray(options.classes) });
+  if (coversToday(options.replaceRanges)) clearStaleAlertIfFresh(cache, { clearChanges: true });
   renderUpNext();
   renderStale();
 }
@@ -158,7 +159,7 @@ bindExportActions({
 
 const syncCtrl = createPopupSyncController({
   els,
-  getState: () => ({ examSchedule, scheduleData, visibleData, visibleExams, settings: SETTINGS }),
+  getState: () => ({ examSchedule, scheduleData, scheduleRange, visibleData, visibleExams, settings: SETTINGS }),
   onSyncRunningChange: () => syncModeToggleUI(),
   setStatus,
   onSettingsRefreshed: () => {
@@ -297,8 +298,11 @@ function updateWorkflow(stage) {
     els.fetchBtn.textContent = tr('common.refresh');
     if (exams) {
       const hasExams = visibleExams().length > 0;
-      setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'exam.statusReady' : 'exam.allHidden'));
-      els.syncGoogleBtn.disabled = !hasExams || isReadingSchedule || syncCtrl.isRunning();
+      if (!examSchedule.complete) setStatus('error', tr('exam.partialRead'));
+      else setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'exam.statusReady' : 'exam.allHidden'));
+      els.syncGoogleBtn.disabled = !examSchedule.complete || !hasExams || isReadingSchedule || syncCtrl.isRunning();
+    } else if (!scheduleRange) {
+      setStatus('error', tr('popup.partialWeek'));
     } else if (!lastOverlapCount) {
       setStatus('success', tr('popup.statusReady'));
     }
@@ -317,7 +321,7 @@ function setReadingState(reading) {
   syncModeToggleUI();
   const isExam = examSchedule !== null;
   const hasExportable = isExam ? visibleExams().length > 0 : visibleData().length > 0;
-  els.syncGoogleBtn.disabled = busy || (isExam && !visibleExams().length);
+  els.syncGoogleBtn.disabled = busy || (isExam ? !examSchedule.complete || !visibleExams().length : !scheduleRange);
   els.exportICS.disabled = reading || !hasExportable;
   els.exportExcel.disabled = reading || !hasExportable;
   els.exportPNG.hidden = isExam;
@@ -330,6 +334,7 @@ function clearScheduleView() {
   if (els.exportDialog.open) els.exportDialog.close();
   colorPopover.close(false);
   scheduleData = [];
+  scheduleRange = null;
   examSchedule = null;
   selectedDayKey = null;
   lastOverlapCount = 0;
@@ -392,7 +397,8 @@ async function handleFetchClick() {
   try {
     const result = await ext.scripting.executeScript({
       target: { tabId: tab.id },
-      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar
+      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar,
+      args: readingExams ? [] : ['manual']
     });
     const rawData = result[0] && result[0].result;
     if (readingExams) {
@@ -407,9 +413,9 @@ async function handleFetchClick() {
         return;
       }
       scheduleData = [];
+      scheduleRange = null;
       examSchedule = exams;
       renderExamSchedule();
-      if (!exams.complete) setStatus('error', tr('exam.partialRead'));
       document.body.classList.add('schedule-ready');
       els.scheduleContainer.open = true;
       els.scheduleContainer.classList.add('visible');
@@ -425,7 +431,8 @@ async function handleFetchClick() {
       els.fetchBtn.textContent = tr('popup.retryBtn');
       return;
     }
-    const data = Array.isArray(rawData) ? rawData.slice(0, 200).map(sanitizeClass).filter(Boolean) : [];
+    const scraped = rawData?.classes || [];
+    const data = scraped.slice(0, 200).map(sanitizeClass).filter(Boolean);
     if (!data.length) {
       clearScheduleView();
       setStatus('error', tr('popup.noDataError'));
@@ -436,8 +443,11 @@ async function handleFetchClick() {
     selectedDayKey = null;
     examSchedule = null;
     scheduleData = data;
-    const scrapedRange = weekRange(data);
-    await cacheReadSchedule({ classes: data, replaceRanges: scrapedRange ? [scrapedRange] : null });
+    const { from, last } = rawData;
+    const verified = isValidIsoDate(from) && last === offsetCalendarDate(from, 6) && data.length === scraped.length &&
+      data.every(cls => cls.exactDate && cls.exactDate >= from && cls.exactDate <= last);
+    scheduleRange = verified ? { from, to: offsetCalendarDate(from, 7) } : null;
+    if (scheduleRange) await cacheReadSchedule({ classes: data, replaceRanges: [scheduleRange] });
     renderSchedule(data);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));

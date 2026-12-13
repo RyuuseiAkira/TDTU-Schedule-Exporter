@@ -192,10 +192,18 @@ function installChromeExtensionMock() {
     },
     identity: { getRedirectURL: () => 'https://demo.chromiumapp.org/' },
     scripting: {
-      executeScript: async () => {
+      executeScript: async ({ args }) => {
         if (window.mode === 'slow') await new Promise(resolve => setTimeout(resolve, 500));
         if (window.mode === 'error') throw Error('Test failure');
         if (window.mode === 'general') return [{ result: { view: 'general' } }];
+        if (args?.[0] === 'manual' && Array.isArray(window.fixture)) {
+          const classes = window.fixture;
+          if (window.mode === 'partial' || !classes.length) return [{ result: { classes } }];
+          const { weekRange } = await import('/lib/export.mjs');
+          const { offsetCalendarDate } = await import('/lib/dates.mjs');
+          const { from, to } = weekRange(classes);
+          return [{ result: { classes, from, last: offsetCalendarDate(to, -1) } }];
+        }
         return [{ result: window.fixture }];
       }
     }

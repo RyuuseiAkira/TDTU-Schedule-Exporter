@@ -405,7 +405,7 @@ async function startWorkspace() {
 
     const hasData = activeList.length > 0;
     const allDone = mode === 'exams'
-      ? (examTabs.length > 0 && examTabs.every((_, idx) => syncCtrl.isExamTabSynced(idx, cutoff)))
+      ? (examTabs.length > 0 && examTabs.every((tab, idx) => !tab.complete || syncCtrl.isExamTabSynced(idx, cutoff)))
       : (weeks.length > 0 && weeks.every((_, idx) => syncCtrl.isWeekSynced(idx, cutoff)));
 
     els.syncBtnLabel.textContent = mode === 'exams' ? tr('exam.syncBtn') : tr('collection.syncAllBtn');

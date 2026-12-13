@@ -112,6 +112,7 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
   const after = await analytics.loadCachedSchedule();
   assert.deepEqual(after.classes.map(c => c.name), ['Next Week Class']);
   assert.deepEqual(after.exams.map(e => e.name), ['Keep Final', 'Other Semester']);
+  await analytics.saveCachedSchedule({ classes: [], replaceRanges: [{ from: '2026-11-16', to: '2026-11-23' }], now: new Date(now.getTime() + 86400000) });
   await analytics.saveCachedSchedule({ exams: [], now: new Date(now.getTime() + 2 * 86400000) });
   assert.equal((await analytics.loadCachedSchedule()).classesUpdatedAt, now.getTime());
 
@@ -131,7 +132,8 @@ test('v4 review fixes: saveCachedSchedule replaces stale classes/exams in range 
     return { ok: true, status: 204, headers: new Map(), json: async () => null };
   };
   try {
-    await bg.executePurgeSyncedEvents({ scope: 'all', kind: 'all' });
+    const { perCalendar } = await bg.scanSyncedEvents({ scope: 'all' });
+    await bg.executePurgeSyncedEvents({ scope: 'all', perCalendar });
     assert.equal('lastCollection' in sessionData, false);
     assert.equal(typeof localData.purgeEpoch, 'number');
   } finally {
@@ -361,7 +363,7 @@ test('cache coverage distinguishes empty days from weeks that were never collect
   assert.equal(analytics.diffCachedSchedules([], [lesson], [], replaceRanges).totalChanges, 0);
 });
 
-test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates and diffCachedExams detects room/time shifts', async () => {
+test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates', async () => {
   const { analytics } = await modPromise;
 
   const prevClasses = [
@@ -385,31 +387,6 @@ test('Task 3: diffCachedSchedules detects period/added/removed on overlapping da
   assert.equal(classDiff.removed.length, 1);
   assert.equal(classDiff.removed[0].code, '502044');
   assert.equal(classDiff.totalChanges, 3);
-
-  const prevExams = [
-    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A101', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
-    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T08:00:00', end: '2026-11-13T09:30:00', examKind: 'midterm' },
-    { key: '136|midterm|302053||1', name: 'Dropped Midterm', code: '302053', room: 'C301', start: '2026-11-14T08:00:00', end: '2026-11-14T09:30:00', examKind: 'midterm' }
-  ];
-  const nextExams = [
-    { key: '136|midterm|501042||1', name: 'PPLT Midterm', code: '501042', room: 'A205', start: '2026-11-12T08:00:00', end: '2026-11-12T09:30:00', examKind: 'midterm' },
-    { key: '136|midterm|502044||1', name: 'Algo Midterm', code: '502044', room: 'B204', start: '2026-11-13T13:30:00', end: '2026-11-13T15:00:00', examKind: 'midterm' },
-    { key: '136|midterm|404001||1', name: 'Added Midterm', code: '404001', room: 'E0201', start: '2026-11-15T09:00:00', end: '2026-11-15T10:30:00', examKind: 'midterm' },
-    { key: '136|final|501042||1', name: 'PPLT Final', code: '501042', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }
-  ];
-
-  const examDiff = analytics.diffCachedExams(prevExams, nextExams);
-  assert.equal(examDiff.roomChanges.length, 1);
-  assert.equal(examDiff.roomChanges[0].fromRoom, 'A101');
-  assert.equal(examDiff.roomChanges[0].toRoom, 'A205');
-  assert.equal(examDiff.timeChanges.length, 1);
-  assert.equal(examDiff.timeChanges[0].fromStart, '2026-11-13T08:00:00');
-  assert.equal(examDiff.timeChanges[0].toStart, '2026-11-13T13:30:00');
-  assert.equal(examDiff.added.length, 1);
-  assert.equal(examDiff.added[0].code, '404001');
-  assert.equal(examDiff.removed.length, 1);
-  assert.equal(examDiff.removed[0].code, '302053');
-  assert.equal(examDiff.totalChanges, 4);
 });
 
 test('v8 Task 2: formatScheduleDiffDetails in analytics.mjs formats room, period, absent, makeup, added, and removed', async () => {

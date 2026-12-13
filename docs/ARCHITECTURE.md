@@ -174,7 +174,7 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 - `computeFreeSlots()` — finds completely free Mon–Sat days and open daytime windows (`06:50–17:55`, gaps `>= 90` min).
 - `computeExamCountdown()` — computes Vietnam-calendar `daysUntil` (`D-N`) for upcoming non-blacklisted exams and identifies `nextExam`.
 - `findExamClassOverlaps()` — detects minute-level overlaps between eligible exams and classes on the same Vietnam calendar date.
-- `diffCachedSchedules()` / `diffCachedExams()` — diffs previous vs newly collected sessions on overlapping dates/examKinds (reporting room changes, period/time moves, additions, removals, `GV báo vắng`, and `GV dạy bù`).
+- `diffCachedSchedules()` compares class sessions across overlapping dates.
 
 ### Unified Export & 2x HiDPI PNG Renderer (`lib/export.mjs`, `lib/timetable-png.mjs`)
 - **Unified `CalendarItem` (`lib/export.mjs`):** `toCalendarItem(entry, kind, settings)` normalizes classes (`PERIOD_TIMES` 1–16) and exams, embedding personal subject notes and TDTU room hints (`parseRoomInfo()`) into `description` when `showRoomHelper` is enabled.
@@ -236,7 +236,7 @@ Input Payload
 | `recheck:now` | `options.html` | Triggers an immediate non-interactive background recheck (`runSilentRecheck({ force: true })`), returning status & change count. |
 | `history:clear` | `options.html` | Removes `storage.local.syncHistory` and returns `{ cleared: true }`. |
 | `sync:purgePreview` | `options.html` | Runs `scanSyncedEvents({ scope, kind })` under `previewInFlight` lock (zero deletions); returns `{ total, classes, exams, perCalendar }`. |
-| `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
+| `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind, perCalendar })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
 | `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 diff planning (`previewSync`) under `previewInFlight` mutex (zero writes); returns `{ counts, breakdown, itemDiffs }`. |
 | `sync:start` | `popup.html`, `collection.html` | Starts a single `runSyncJob` (`kind: 'classes' \| 'classWeek' \| 'exams'`) under `AbortController`, writes throttled `syncJob` + `syncStatus` (`leaseUntil`), and appends `syncHistory`. |
 | `sync:cancel` | `popup.html`, `collection.html` | Aborts the matching `activeJob` immediately via `AbortController.abort()`. |

@@ -149,6 +149,25 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       }
     }
 
+    // A partial manual read preserves the cached week and still allows exports.
+    await open('en');
+    await page.evaluate(async lesson => {
+      const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('/lib/dates.mjs');
+      const monday = mondayOfIso(vietnamDate());
+      const saved = { ...lesson, dayOfWeek: 2, exactDate: offsetCalendarDate(monday, 1) };
+      localStorage.setItem('cachedSchedule', JSON.stringify({ classes: [saved], exams: [] }));
+      window.fixture = { classes: [{ ...lesson, exactDate: monday }] };
+    }, base);
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    assert.match(await page.locator('#statusText').innerText(), /Google Calendar sync requires a complete week/);
+    const cachedDays = await page.evaluate(() => JSON.parse(localStorage.getItem('cachedSchedule')).classes.map(cls => cls.dayOfWeek));
+    assert.deepEqual(cachedDays, [2]);
+    assert.equal(await page.locator('#syncGoogle').isDisabled(), true);
+    assert.equal(await page.locator('#syncStatus').isVisible(), false);
+    assert.equal(await page.locator('#exportICS').isEnabled(), true);
+    checks++;
+
     // 2. Popup Exam mode ICS download
     await open('en');
     await page.evaluate(() => {
