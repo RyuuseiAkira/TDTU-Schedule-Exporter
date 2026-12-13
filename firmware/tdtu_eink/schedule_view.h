@@ -185,11 +185,11 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     const int headerBaseline = y + (layout.compact ? 10 : 12);
     const bool isNextGroup = cJSON_IsTrue(field(group, "next"));
     const int headerH = layout.headerH + (isNextGroup ? 5 : 0);
-    const int pillBaseline = y + (layout.compact ? 12 : 13);
+    const int pillBaseline = y + (layout.compact ? 13 : 14);
     if (isNextGroup) {
-      const int pillH = layout.compact ? 16 : 18;
+      const int pillH = layout.compact ? 17 : 19;
       const int pillW = min(260, width(u8g2, BoldRegular, heading) + 16);
-      canvas.fillRoundRect(Left, y, pillW, pillH, 2, Ink);
+      canvas.fillRoundRect(Left, y - 1, pillW, pillH, 2, Ink);
       centered(u8g2, BoldRegular, heading, Left, pillBaseline, pillW, Paper);
     } else {
       line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
