@@ -21,8 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Install single runtime dependency (playwright-core only, using system ARM64/AMD64 chromium)
-COPY eink/package.json /app/eink/package.json
-RUN npm --prefix /app/eink install --omit=dev --no-audit --no-fund
+COPY eink/package.json eink/package-lock.json /app/eink/
+RUN npm --prefix /app/eink ci --omit=dev --no-audit --no-fund
 
 # Copy ONLY headless scraper/config primitives from lib/ (strips all extension GUI, icons, styles, OAuth, calendar sync)
 COPY lib/config.mjs /app/lib/config.mjs

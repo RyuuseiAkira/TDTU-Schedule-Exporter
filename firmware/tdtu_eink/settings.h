@@ -110,7 +110,7 @@ static void loadRuntimeConfig() {
 }
 
 static void drawSetupPortalScreen() {
-  if (!clearPanelFingerprint()) return;
+  clearPanelFingerprint();
   invalidatePanelSchedule();
   panelFrame.invalidate();
   clearBaseSchedule();

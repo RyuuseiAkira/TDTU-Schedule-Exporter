@@ -237,6 +237,10 @@ int main() {
   afterReset.savedFingerprint = storage.fingerprint;
   prepareFrame(dst1, src, sizeof(src), false, false);
   assert(afterReset.decide(dst1, true) == RefreshMode::Skip);
+  afterReset.commit(dst1, RefreshMode::Full);
+  prepareFrame(dst1, src, sizeof(src), true, false);
+  assert(afterReset.decide(dst1, true) == RefreshMode::Partial);
+  afterReset.invalidate();
   prepareFrame(dst1, src, sizeof(src), true, false);
   assert(afterReset.decide(dst1, true) == RefreshMode::Full);
   prepareFrame(dst1, src, sizeof(src), false, true);

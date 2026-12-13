@@ -395,7 +395,7 @@ async function scrapeWeeks(page, count, timeoutMs) {
   return { weeks, classes: allClasses };
 }
 
-async function scrapeExams(page, timeoutMs) {
+async function scrapeExams(page, timeoutMs, prevExams = []) {
   await page.goto(`${SCHEDULE_URL}/xemlichthi.aspx`, { waitUntil: 'load', timeout: timeoutMs });
   const firstRaw = await waitUntil(async () => {
     const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
@@ -405,32 +405,43 @@ async function scrapeExams(page, timeoutMs) {
 
   const kinds = ['midterm', 'final', 'second-final'];
   const allExams = [];
+  const readKinds = new Set();
+  let examWarning = '';
   let termName = firstRaw.termName || '';
 
   for (const idx of new Set(firstRaw.availableTabs)) {
     const targetKind = kinds[Number(idx)];
-    const status = await page.evaluate(useExamTabControl, idx).catch(() => false);
-    let raw = null;
-    if (status === 'active') {
-      raw = await page.evaluate(scrapeExamSchedule).catch(() => null);
-    } else if (status === 'clicked') {
-      raw = await waitUntil(async () => {
-        const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
-        return r?.termId === firstRaw.termId && r.kind === targetKind && !r.pendingTerm && !r.tablePending ? r : null;
-      }, 12000);
+    let clean = null;
+    for (let attempt = 0; attempt < 2 && !clean?.complete; attempt++) {
+      const status = await page.evaluate(useExamTabControl, idx).catch(() => false);
+      let raw = null;
+      if (status === 'active') {
+        raw = await page.evaluate(scrapeExamSchedule).catch(() => null);
+      } else if (status === 'clicked') {
+        raw = await waitUntil(async () => {
+          const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
+          return r?.termId === firstRaw.termId && r.kind === targetKind && !r.pendingTerm && !r.tablePending ? r : null;
+        }, 12000);
+      }
+      clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.pendingTerm
+        ? sanitizeExamSchedule(raw)
+        : null;
     }
-    const clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.pendingTerm
-      ? sanitizeExamSchedule(raw)
-      : null;
     if (!clean?.complete) {
+      if (targetKind === 'second-final' && readKinds.size > 0) {
+        allExams.push(...prevExams.filter(ex => ex?.examKind === 'second-final'));
+        examWarning = 'Could not read the second-final exam tab';
+        continue;
+      }
       throw new Error(`Could not read the ${targetKind} exam tab`);
     }
+    readKinds.add(targetKind);
     if (clean.termName) termName = clean.termName;
     allExams.push(...clean.exams);
   }
 
   allExams.sort((a, b) => a.start.localeCompare(b.start));
-  return { examTerm: termName, exams: allExams };
+  return { examTerm: termName, exams: allExams, examWarning };
 }
 
 export async function runPortalSync({ config, secrets, openBrowser = withBrowser }) {
@@ -476,7 +487,7 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
         let examData, examError;
         if (config.scrape.collectExams) {
           try {
-            examData = await scrapeExams(schedPage, config.scrape.timeoutMs);
+            examData = await scrapeExams(schedPage, config.scrape.timeoutMs, prev.exams);
           } catch (err) {
             examError = String(err?.message || err).slice(0, 300);
           }
@@ -513,6 +524,9 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       lastErrorCode: errorCode
     };
     if (!superseded) atomicWriteJson(paths.schedule, next);
+    if (result.examData?.examWarning) {
+      console.warn(`[sync] warning: ${result.examData.examWarning}`);
+    }
     return {
       ok: !error,
       status: error ? 'error' : superseded ? 'superseded' : 'ok',

@@ -87,10 +87,11 @@ static void invalidatePanelSchedule() {
   panelWeek = 255;
 }
 
-static bool clearPanelFingerprint() {
-  if (panelFrame.saveFingerprint(prefs, 0)) return true;
-  Serial.println("[nvs] could not clear the saved display state");
-  return false;
+static void clearPanelFingerprint() {
+  if (!panelFrame.saveFingerprint(prefs, 0)) {
+    panelFrame.savedFingerprint = 0;
+    Serial.println("[nvs] could not clear the saved display state");
+  }
 }
 
 static void clearBaseSchedule() {
@@ -409,15 +410,16 @@ static void tryOtaUpdate(const String& expectedVersion) {
   ESP.restart();
 }
 
-static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
+static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
   FrameCache::prepareFrame(preparedFrame, bitmap, EPD_BUF_SIZE, invert, flip180);
   const FrameCache::RefreshMode mode = panelFrame.decide(preparedFrame, partial);
   if (mode == FrameCache::RefreshMode::Skip) {
+    if (!panelFrame.valid) panelFrame.commit(preparedFrame, FrameCache::RefreshMode::Full);
     Serial.println("[epd] frame unchanged, skipping refresh");
-    return true;
+    return;
   }
   // A power cut during the refresh must leave an unknown frame in flash.
-  if (!clearPanelFingerprint()) return false;
+  clearPanelFingerprint();
   invalidatePanelSchedule();
   ScopedRgbLed epdLed(!menuState.active, 24, 16, 0);
   const bool usePartial = (mode == FrameCache::RefreshMode::Partial);
@@ -439,11 +441,10 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
       !panelFrame.saveFingerprint(prefs, FrameCache::fingerprint(preparedFrame, EPD_BUF_SIZE))) {
     Serial.println("[nvs] could not save the display state");
   }
-  return true;
 }
 
-static bool cleanScreen() {
-  if (!clearPanelFingerprint()) return false;
+static void cleanScreen() {
+  clearPanelFingerprint();
   invalidatePanelSchedule();
   clearBaseSchedule();
   lastErrorSig = 0;
@@ -458,7 +459,6 @@ static bool cleanScreen() {
   panelFrame.invalidate();
   display.hibernate();
   SPI.end();
-  return true;
 }
 
 static bool fetchErrorBlink = false;
@@ -492,7 +492,7 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   ScheduleView::drawErrorOverlay(canvas, err.title, err.detail);
   const uint8_t savedView = panelView;
   const uint8_t savedWeek = panelWeek;
-  if (!drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0)) return;
+  drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0);
   if (hasBaseSchedule && savedView != 255) {
     panelView = savedView;
     panelWeek = savedWeek;
@@ -616,10 +616,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
                 viewCache.store(settings.view, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
                 if (newEtag != lastEtag) viewCache.invalidate(settings.view == 0 ? 1 : 0);
               }
-              if (!drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0)) {
-                transport.end();
-                return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
-              }
+              drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
               memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
               hasBaseSchedule = true;
               errorOverlayVisible = false;
@@ -629,10 +626,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
               failKind = ErrorInfo::Kind::InvalidSchedule;
             }
           } else {
-            if (!drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0)) {
-              transport.end();
-              return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
-            }
+            drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
             memcpy(baseScheduleFrame, frameBuffer, EPD_BUF_SIZE);
             hasBaseSchedule = true;
             errorOverlayVisible = false;
@@ -659,10 +653,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
         if ((errorOverlayVisible || !panelFrame.valid) && hasBaseSchedule) {
           const uint8_t savedView = panelView;
           const uint8_t savedWeek = panelWeek;
-          if (!drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0)) {
-            transport.end();
-            return failedFetch(makeError(ErrorInfo::Kind::DisplayStorage));
-          }
+          drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0);
           panelView = savedView;
           panelWeek = savedWeek;
           errorOverlayVisible = false;
@@ -736,7 +727,7 @@ static bool drawCachedView(uint8_t view, bool partial = true) {
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
   if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
 
-  if (!drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0)) return false;
+  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
   memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
   hasBaseSchedule = true;
   errorOverlayVisible = false;
@@ -861,10 +852,9 @@ static void drawSettingsMenu(bool partial) {
   SettingsMenu::draw(canvas, menuState, statusRight);
 
   ScopedButtonCapture capture;
-  if (drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0)) {
-    errorOverlayVisible = false;
-    lastErrorSig = 0;
-  }
+  drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
+  errorOverlayVisible = false;
+  lastErrorSig = 0;
 }
 
 static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
@@ -889,10 +879,7 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   const bool intervalChanged = settings.intervalSec != prevIntervalSec;
   menuState.active = false;
   panelFrame.invalidate();
-  if (runClean && !cleanScreen()) {
-    nextRefreshAt = millis() + failedFetch(makeError(ErrorInfo::Kind::DisplayStorage)) * 1000;
-    return;
-  }
+  if (runClean) cleanScreen();
   if (forceRefresh) viewCache.clear();
   if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
       settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, false)) {

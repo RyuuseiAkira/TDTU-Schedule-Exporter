@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { mondayOfIso, offsetCalendarDate, vietnamDate } from '../lib/dates.mjs';
 import { computeEtag, decodePng, encodeMonoPng, packMonochrome1Bit, pngToEinkFrame } from './bitmap.mjs';
 import { withBrowser } from './browser.mjs';
-import { DEFAULT_CONFIG, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
+import { DEFAULT_CONFIG, atomicWriteJson, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
 import { buildViewModel, computeRefreshAfterSec, isHourInWindow } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
@@ -824,6 +824,9 @@ test('end-to-end: Playwright 400x300 render + HTTP /api/schedule.bin 200 -> 304 
     assert.equal((await weekly.arrayBuffer()).byteLength, 15000);
     assert.equal((await fetch(`${base}/api/schedule.bin?view=agenda`, { headers: switched })).status, 304);
     assert.equal((await fetch(`${base}/api/schedule.bin?view=unknown`, { headers })).status, 400);
+    const badAt = await fetch(`${base}/api/preview.png?at=not-a-date`, { headers });
+    assert.equal(badAt.status, 400);
+    assert.equal(badAt.headers.get('x-error-code'), 'BAD_REQUEST');
 
     // Remote override -> invalidates ETag
     const ov = await fetch(`${base}/api/override`, {
@@ -1832,4 +1835,122 @@ test('scraper: runPortalSync persists and returns error codes on partial and fat
   assert.equal(genericRes.status, 'error');
   assert.equal(genericRes.code, 'SCRAPE_ERROR');
   assert.equal(genericRes.store.lastErrorCode, 'SCRAPE_ERROR');
+});
+
+test('sync: retries transient exam tab failure and keeps midterm/final when second-final fails', async () => {
+  const dataDir = makeTmpDir();
+  const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1 } });
+  const today = vietnamDate();
+  const monday = mondayOfIso(today);
+  const savedRetake = {
+    name: 'Retake Exam',
+    code: '501099',
+    group: '01',
+    start: `${today}T13:30:00`,
+    end: `${today}T15:00:00`,
+    examKind: 'second-final',
+    key: '1|second-final|501099|01|1'
+  };
+  saveIngestedSchedule(dataDir, { exams: [savedRetake], examTerm: 'Current term' });
+
+  let activeTab = '0';
+  let finalClicks = 0;
+  const page = {
+    currentUrl: '',
+    async goto(url) { this.currentUrl = url; activeTab = '0'; },
+    url() { return this.currentUrl; },
+    async waitForLoadState() {},
+    setDefaultTimeout() {},
+    async evaluate(fn, arg) {
+      if (fn.name === 'scrapeWeeklyCalendar') {
+        return {
+          from: monday,
+          last: offsetCalendarDate(monday, 6),
+          classes: [{ name: 'Portal class', code: '501042', dayOfWeek: 1, exactDate: monday, periodStart: 1, periodEnd: 3 }]
+        };
+      }
+      if (fn.name === 'useExamTabControl') {
+        if (arg === '1') finalClicks++;
+        if (arg === '2') return false; // second-final tab stays unreadable on both attempts
+        if (arg === activeTab) return 'active';
+        activeTab = arg;
+        return 'clicked';
+      }
+      if (fn.name === 'scrapeExamSchedule') {
+        const kind = activeTab === '0' ? 'midterm' : 'final';
+        if (kind === 'final' && finalClicks === 1) {
+          return { termId: '1', termName: 'Current term', availableTabs: ['0', '1', '2'], kind: 'final', complete: false, exams: [] };
+        }
+        return {
+          termId: '1',
+          termName: 'Current term',
+          availableTabs: ['0', '1', '2'],
+          kind,
+          complete: true,
+          exams: [{
+            name: kind === 'midterm' ? 'Midterm Exam' : 'Final Exam',
+            code: kind === 'midterm' ? '501001' : '501002',
+            group: '01',
+            start: `${today}T08:00:00`,
+            duration: 90
+          }]
+        };
+      }
+      assert.fail(`Unexpected browser action ${fn.name}`);
+    }
+  };
+  const openBrowser = (_opts, run) => run({
+    async newContext() {
+      return { async newPage() { return page; }, async storageState() {}, async close() {} };
+    }
+  });
+
+  try {
+    const res = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'ok');
+    assert.equal(finalClicks, 2);
+    assert.deepEqual(res.store.exams.map(e => e.examKind).sort(), ['final', 'midterm', 'second-final']);
+
+    const srv = createEinkServer({
+      configPath: path.join(dataDir, 'config.json'),
+      cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+    });
+    const { port } = await srv.start();
+    try {
+      const ready = await fetch(`http://127.0.0.1:${port}/api/ready`, {
+        headers: { 'X-Device-Token': process.env.DEVICE_TOKEN || '', 'X-Api-Token': process.env.API_TOKEN || '' }
+      });
+      assert.equal(ready.status, 200);
+    } finally {
+      await srv.stop();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('config & cli: atomicWriteJson cleans temp files and cli render supports --view', () => {
+  const tmp = makeTmpDir();
+  try {
+    const file = path.join(tmp, 'state.json');
+    atomicWriteJson(file, { step: 1 });
+    atomicWriteJson(file, { step: 2 });
+    assert.deepEqual(fs.readdirSync(tmp), ['state.json']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { step: 2 });
+
+    const outPng = path.join(tmp, 'out.png');
+    const outBin = path.join(tmp, 'out.bin');
+    const stdout = execFileSync(process.execPath, [
+      path.join(__dirname, 'cli.mjs'),
+      'render', '--sample', '--view', 'agenda',
+      '--out', outPng, '--bin', outBin
+    ], { encoding: 'utf8' });
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.mode, 'agenda');
+    assert.equal(fs.statSync(outBin).size, 15000);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

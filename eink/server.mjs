@@ -361,6 +361,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         }
         const modeOverride = url.searchParams.get('mode') || '';
         const atIso = url.searchParams.get('at') || '';
+        if (atIso && !Number.isFinite(Date.parse(atIso))) {
+          return sendError(res, 400, 'BAD_REQUEST', 'Invalid at timestamp');
+        }
         const view = url.searchParams.get('view') || '';
         if (view && view !== 'agenda' && view !== 'weekly') return sendError(res, 400, 'BAD_REQUEST', 'Unknown view');
         const weekOffset = parseWeekParam(url);

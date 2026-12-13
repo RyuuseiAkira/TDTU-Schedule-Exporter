@@ -109,9 +109,11 @@ function sampleStore() {
       }
     ],
     examTerm: 'HK1 2026-2027',
+    lastSavedAt: new Date().toISOString(),
     lastSuccessAt: new Date().toISOString(),
     syncStatus: 'ok',
-    lastError: ''
+    lastError: '',
+    lastErrorCode: ''
   };
 }
 
@@ -234,13 +236,26 @@ async function main() {
   }
 
   if (cmd === 'render') {
+    const view = flags.view ? String(flags.view) : '';
+    if (view && view !== 'agenda' && view !== 'weekly') {
+      console.error('Unknown --view: expected agenda or weekly');
+      process.exit(1);
+    }
+    const rawWeek = flags.week !== undefined ? String(flags.week) : '0';
+    const weekOffset = /^\d{1,2}$/.test(rawWeek) ? Number.parseInt(rawWeek, 10) : -1;
+    if (weekOffset < 0 || weekOffset > 11) {
+      console.error('Invalid --week: expected 0..11');
+      process.exit(1);
+    }
     const store = flags.sample ? sampleStore() : loadScheduleStore(ctx.config.dataDir);
     const now = flags.at ? new Date(String(flags.at)) : new Date();
     const frame = await renderFrame({
       store,
       config: ctx.config,
       secrets: ctx.secrets,
-      now: Number.isFinite(now.getTime()) ? now : new Date()
+      now: Number.isFinite(now.getTime()) ? now : new Date(),
+      view,
+      weekOffset
     });
     const outPng = path.resolve(String(flags.out || path.join(ctx.config.dataDir, 'preview.png')));
     const outBin = path.resolve(String(flags.bin || path.join(ctx.config.dataDir, 'schedule.bin')));
