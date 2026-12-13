@@ -85,13 +85,60 @@ function eventBadge(badge) {
   return `<span class="badge event-badge" role="img" aria-label="${type}">${badge}</span>`;
 }
 
-function agendaRow(event) {
+const AGENDA_BODY_HEIGHT = 192;
+const AGENDA_MAX_DAYS = 5;
+const AGENDA_MAX_ROWS = 7;
+
+export function agendaLayout(days, rows, emptyGroups = 0) {
+  if (days < 1 || days > AGENDA_MAX_DAYS || rows < 0 || rows > AGENDA_MAX_ROWS) {
+    return { fits: false };
+  }
+  if (rows === 0) {
+    return {
+      fits: true,
+      compact: false,
+      headerH: 15,
+      rowH: 36,
+      rowGap: 3,
+      groupGap: days > 1 ? 14 : 0,
+      inlineEmpty: false
+    };
+  }
+  const inlineEmpty = days === 2 && rows === 4 && emptyGroups === 1;
+  const occupiedDays = days - emptyGroups;
+  const extraEmptyH = emptyGroups * (inlineEmpty ? 0 : 24);
+  const fixedA = days * 15 + extraEmptyH + Math.max(0, rows - occupiedDays) * 3 + (days - 1) * 4;
+  const availA = Math.floor((AGENDA_BODY_HEIGHT - fixedA) / rows);
+  if (availA >= 30) {
+    const rowH = Math.min(36, availA);
+    const used = fixedA - (days - 1) * 4 + rows * rowH;
+    const spare = Math.max(0, AGENDA_BODY_HEIGHT - used);
+    const groupGap = days > 1 ? Math.min(16, Math.floor(spare / (days - 1))) : 0;
+    return { fits: true, compact: false, headerH: 15, rowH, rowGap: 3, groupGap, inlineEmpty };
+  }
+  if (emptyGroups === 0) {
+    const fixedB = days * 13 + Math.max(0, rows - days) * 2 + (days - 1) * 4;
+    const availB = Math.floor((AGENDA_BODY_HEIGHT - fixedB) / rows);
+    if (availB >= 20) {
+      const rowH = Math.min(26, availB);
+      const used = fixedB - (days - 1) * 4 + rows * rowH;
+      const spare = Math.max(0, AGENDA_BODY_HEIGHT - used);
+      const groupGap = days > 1 ? Math.min(14, Math.floor(spare / (days - 1))) : 0;
+      return { fits: true, compact: true, headerH: 13, rowH, rowGap: 2, groupGap, inlineEmpty: false };
+    }
+  }
+  return { fits: false };
+}
+
+function agendaRow(event, compact = false) {
   const session = event.badge === 'E' ? (event.active ? 'NOW' : '')
     : event.session + (event.active ? ' · NOW' : '');
+  const time = compact
+    ? (event.end && event.end !== '—' ? `${escape(event.start)}–${escape(event.end)}` : escape(event.start))
+    : `${escape(event.start)} – ${escape(event.end)}
+      <span>${session}</span>`;
   return `<div class="event${event.active ? ' active' : ''}">
-    <div class="event-time">${escape(event.start)} – ${escape(event.end)}
-      <span>${session}</span>
-    </div>
+    <div class="event-time">${time}</div>
     <div class="agenda-name">${eventBadge(event.badge)}<div class="event-name">${escape(event.title)}</div></div>
     <span class="event-room">${escape(event.room)}</span>
   </div>`;
@@ -106,7 +153,7 @@ function weeklySlot(event) {
   </div>`;
 }
 
-export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = false } = {}) {
+export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = false, agendaMode = 'dynamic' } = {}) {
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso);
   const ongoing = today.filter(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
@@ -160,13 +207,15 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
       });
     });
   } else {
+    const mode = legacyAgenda ? 'legacy' : agendaMode;
+    const maxDays = mode === 'legacy' ? 2 : mode === '4' ? 4 : AGENDA_MAX_DAYS;
     const byDate = new Map();
     for (const event of list) {
       if (event.exactDate < vm.todayIso) continue;
       const until = event.endTime ? event.endMin : event.startMin;
       if (event.exactDate === vm.todayIso && until <= vm.now.minutesOfDay) continue;
       if (!byDate.has(event.exactDate)) {
-        if (byDate.size === (legacyAgenda ? 2 : 4)) break;
+        if (byDate.size === maxDays) break;
         byDate.set(event.exactDate, []);
       }
       const rows = byDate.get(event.exactDate);
@@ -192,20 +241,34 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
       }))
     });
     model.groups = [];
-    let remaining = 4;
-    for (const [iso, events] of byDate) {
-      if (!remaining) break;
-      const limit = legacyAgenda && byDate.size === 2
-        ? Math.min(remaining, model.groups.length ? 2 : 3)
-        : remaining;
-      const section = group(events, heading(iso), limit);
-      model.groups.push(section);
-      remaining -= section.rows.length;
+    if (mode === 'dynamic') {
+      let totalRows = 0;
+      for (const [iso, dayEvents] of byDate) {
+        const nextDays = model.groups.length + 1;
+        if (!agendaLayout(nextDays, totalRows + 1).fits) break;
+        let limit = 1;
+        while (limit < dayEvents.length && agendaLayout(nextDays, totalRows + limit + 1).fits) {
+          limit++;
+        }
+        model.groups.push(group(dayEvents, heading(iso), limit));
+        totalRows += limit;
+      }
+    } else {
+      let remaining = 4;
+      for (const [iso, dayEvents] of byDate) {
+        if (!remaining) break;
+        const limit = mode === 'legacy' && byDate.size === 2
+          ? Math.min(remaining, model.groups.length ? 2 : 3)
+          : remaining;
+        const section = group(dayEvents, heading(iso), limit);
+        model.groups.push(section);
+        remaining -= section.rows.length;
+      }
     }
     if (!model.groups.length) {
       model.groups.push(group([], heading(vm.todayIso), 0, today.length ? 'No more classes today' : 'No classes scheduled'));
     }
-    if (model.groups.length === 1 && (legacyAgenda || !byDate.size)) {
+    if (model.groups.length === 1 && (mode === 'legacy' || !byDate.size)) {
       model.groups.push(byDate.size && !byDate.has(vm.todayIso)
         ? group([], 'Later', 0, 'No later dates')
         : group([], heading(vm.tomorrowIso), 0, 'No classes tomorrow'));
@@ -228,6 +291,10 @@ export function renderStudio(vm, view, tz, opts = {}) {
     `<span${i === selectedDay ? ' class="selected" aria-current="date"' : ''}>${label}</span>`
   ).join('');
   const weekly = view === 'weekly';
+  const totalRows = weekly ? 0 : groups.reduce((n, g) => n + g.rows.length, 0);
+  const emptyGroups = weekly ? 0 : groups.filter(g => g.rows.length === 0).length;
+  const layout = weekly ? null : agendaLayout(groups.length, totalRows, emptyGroups);
+  const compact = Boolean(layout?.compact);
   const content = weekly ? `<section class="week-grid">
     <div class="days"><span class="axis">SES</span>${strip}</div>
     <div class="grid">
@@ -235,10 +302,10 @@ export function renderStudio(vm, view, tz, opts = {}) {
       ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}
     </div>
   </section>` : `<div class="days">${strip}</div>
-    <div class="agenda" data-days="${groups.length}">${groups.map(group =>
+    <div class="agenda" data-days="${groups.length}" data-rows="${totalRows}" data-density="${compact ? 'compact' : 'roomy'}">${groups.map(group =>
       `<section class="agenda-group"><div class="group-label"><h2>${group.title}</h2>
         ${group.overflow ? `<b>+${group.overflow} more</b>` : ''}</div>
-        ${group.rows.length ? group.rows.map(agendaRow).join('') : `<div class="empty">${group.empty}</div>`}
+        ${group.rows.length ? group.rows.map(row => agendaRow(row, compact)).join('') : `<div class="empty">${group.empty}</div>`}
       </section>`).join('')}</div>`;
 
   const nextLabel = next

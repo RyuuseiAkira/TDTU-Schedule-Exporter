@@ -145,7 +145,7 @@ static String buildNativeScheduleUrl(uint8_t view, uint8_t weekOffset) {
   String url = buildServerUrl("/api/schedule.json");
   url += "?view=";
   url += views[view];
-  if (view == 0) url += "&days=4";
+  if (view == 0) url += "&days=dynamic";
   if (view == 1 && weekOffset > 0) {
     url += "&week=";
     url += weekOffset;

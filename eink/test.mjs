@@ -17,7 +17,7 @@ import { buildViewModel, computeRefreshAfterSec } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
-import { buildStudioPayload, renderStudio } from './studio.mjs';
+import { agendaLayout, buildStudioPayload, renderStudio } from './studio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -163,66 +163,127 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
   const { tz } = DEFAULT_CONFIG;
   const at = new Date('2026-12-12T06:45:00+07:00');
   const room = 'HT_10A';
-  const today = [1, 4, 7, 10, 13].map(periodStart => ({
-    name: 'Công nghệ phần mềm và quản lý dự án', exactDate: '2026-12-12',
-    periodStart, periodEnd: periodStart + 2, room
+  const makeDay = (exactDate, count) => Array.from({ length: count }, (_, i) => ({
+    name: 'Công nghệ phần mềm và quản lý dự án',
+    ...(i === 0 ? { engName: 'Database Management Systems', lab: true, room: 'B201' } : { room }),
+    exactDate,
+    periodStart: i * 2 + 1,
+    periodEnd: i * 2 + 2
   }));
-  today[0] = { ...today[0], engName: 'Database Management Systems', lab: true, room: 'B201' };
+  const today = makeDay('2026-12-12', 5);
   const tomorrow = { ...today[0], exactDate: '2026-12-13' };
-  const monday = { ...today[2], exactDate: '2026-12-14' };
-  const friday = { ...today[3], exactDate: '2026-12-18' };
-  const overlap = { ...today[0], periodStart: 2 };
+  const overlap = { ...today[0], periodStart: 2, periodEnd: 3 };
+  const dates = ['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16'];
+  const agendaCases = [
+    [1, 5, 'roomy', makeDay(dates[0], 5)],
+    [1, 7, 'compact', makeDay(dates[0], 7)],
+    [2, 6, 'compact', [...makeDay(dates[0], 3), ...makeDay(dates[1], 3)]],
+    [2, 7, 'compact', [...makeDay(dates[0], 4), ...makeDay(dates[1], 3)]],
+    [3, 6, 'compact', [...makeDay(dates[0], 2), ...makeDay(dates[1], 2), ...makeDay(dates[2], 2)]],
+    [4, 6, 'compact', [...makeDay(dates[0], 2), ...makeDay(dates[1], 2), ...makeDay(dates[2], 1), ...makeDay(dates[3], 1)]],
+    [5, 5, 'compact', dates.flatMap(d => makeDay(d, 1))],
+    [4, 4, 'roomy', dates.slice(0, 4).flatMap(d => makeDay(d, 1))],
+    [2, 2, 'roomy', dates.slice(0, 2).flatMap(d => makeDay(d, 1))]
+  ];
   await withBrowser({}, async browser => {
     const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
-    for (const [view, classes] of [
-      ['agenda', today],
-      ['agenda', [...today, tomorrow]],
-      ['agenda', [...today.slice(0, 2), tomorrow, { ...tomorrow, periodStart: 4, periodEnd: 6 }]],
-      ['agenda', [today[0], tomorrow, monday, friday]],
-      ['agenda', [today[0], today[1], tomorrow, monday]],
-      ['agenda', [today[0], tomorrow, { ...monday, exactDate: tomorrow.exactDate }, { ...friday, exactDate: tomorrow.exactDate }]],
-      ['weekly', [...today, overlap, tomorrow]]
-    ]) {
+    for (const [expectedDays, expectedRows, expectedDensity, classes] of agendaCases) {
       const vm = buildViewModel({ classes }, DEFAULT_CONFIG, at);
-      await page.setContent(renderStudio(vm, view, tz));
+      await page.setContent(renderStudio(vm, 'agenda', tz));
       await page.evaluate(() => document.fonts.ready);
       const layout = await page.locator('main').evaluate(el => {
+        const agenda = el.querySelector('.agenda');
+        const mainRight = el.getBoundingClientRect().right;
         const footerTop = el.querySelector('footer').getBoundingClientRect().top;
         const title = el.querySelector('.event .event-name');
+        const groups = [...el.querySelectorAll('.agenda-group')].map(g => g.getBoundingClientRect());
         return {
-          fits: [...el.querySelectorAll('.event, .empty, .group-label')].every(row => row.getBoundingClientRect().bottom <= footerTop),
-          roomsFit: [...el.querySelectorAll('.event-room')].every(room => room.scrollWidth <= room.clientWidth),
-          timesFit: [...el.querySelectorAll('.event-time')].every(time => time.scrollWidth <= time.clientWidth),
-          badgedTitlesFit: [...el.querySelectorAll('.slot-name .event-badge + .event-name')]
-            .every(name => name.scrollWidth <= name.clientWidth),
-          titleSize: getComputedStyle(title).fontSize,
+          days: Number(agenda.dataset.days),
           rows: el.querySelectorAll('.agenda .event').length,
-          roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize
+          density: agenda.dataset.density,
+          fits: [...el.querySelectorAll('.event, .empty, .group-label')].every(row => row.getBoundingClientRect().bottom <= footerTop),
+          horizontalFit: [...el.querySelectorAll('.agenda .event')].every(row => row.getBoundingClientRect().right <= mainRight),
+          roomsFit: [...el.querySelectorAll('.event-room')].every(r => r.scrollWidth <= r.clientWidth),
+          timesFit: [...el.querySelectorAll('.event-time')].every(t => t.scrollWidth <= t.clientWidth),
+          compactNamesFit: agenda.dataset.density !== 'compact' ||
+            [...el.querySelectorAll('.agenda-name')].every(n => n.scrollWidth <= n.clientWidth) &&
+            [...el.querySelectorAll('.event-name')].every(n => n.scrollHeight <= n.clientHeight),
+          titleSize: getComputedStyle(title).fontSize,
+          roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize,
+          groupGap: groups.length >= 2 ? groups[1].top - groups[0].bottom : null
         };
       });
-      assert.deepEqual(layout, view === 'weekly'
-        ? { fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '10px', rows: 0, roomSize: '11px' }
-        : { fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '15px', rows: 4, roomSize: '14px' });
+      assert.deepEqual(layout, {
+        days: expectedDays,
+        rows: expectedRows,
+        density: expectedDensity,
+        fits: true,
+        horizontalFit: true,
+        roomsFit: true,
+        timesFit: true,
+        compactNamesFit: true,
+        titleSize: expectedDensity === 'compact' ? '13px' : '15px',
+        roomSize: expectedDensity === 'compact' ? '12px' : '14px',
+        groupGap: layout.groupGap
+      }, `agenda (${expectedDays},${expectedRows})`);
+      if (expectedDays === 2 && expectedRows === 2) {
+        assert.ok(layout.groupGap !== null && layout.groupGap <= 18, `expected groupGap <= 18, got ${layout.groupGap}`);
+      }
     }
+
+    const weeklyVm = buildViewModel({ classes: [...today, overlap, tomorrow] }, DEFAULT_CONFIG, at);
+    await page.setContent(renderStudio(weeklyVm, 'weekly', tz));
+    await page.evaluate(() => document.fonts.ready);
+    const weeklyLayout = await page.locator('main').evaluate(el => {
+      const footerTop = el.querySelector('footer').getBoundingClientRect().top;
+      const title = el.querySelector('.event .event-name');
+      return {
+        fits: [...el.querySelectorAll('.event, .empty, .group-label')].every(row => row.getBoundingClientRect().bottom <= footerTop),
+        roomsFit: [...el.querySelectorAll('.event-room')].every(r => r.scrollWidth <= r.clientWidth),
+        timesFit: [...el.querySelectorAll('.event-time')].every(t => t.scrollWidth <= t.clientWidth),
+        badgedTitlesFit: [...el.querySelectorAll('.slot-name .event-badge + .event-name')]
+          .every(name => name.scrollWidth <= name.clientWidth),
+        titleSize: getComputedStyle(title).fontSize,
+        rows: el.querySelectorAll('.agenda .event').length,
+        roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize
+      };
+    });
+    assert.deepEqual(weeklyLayout, {
+      fits: true, roomsFit: true, timesFit: true, badgedTitlesFit: true, titleSize: '10px', rows: 0, roomSize: '11px'
+    });
   });
 });
 
-test('agenda fills four rows across empty dates and drops finished events', () => {
+test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day modes, and drops finished events', () => {
+  assert.equal(agendaLayout(0, 1).fits, false);
+  assert.equal(agendaLayout(6, 1).fits, false);
+  assert.equal(agendaLayout(1, 8).fits, false);
+  assert.deepEqual(agendaLayout(1, 0), { fits: true, compact: false, headerH: 15, rowH: 36, rowGap: 3, groupGap: 0, inlineEmpty: false });
+  assert.deepEqual(agendaLayout(1, 5), { fits: true, compact: false, headerH: 15, rowH: 33, rowGap: 3, groupGap: 0, inlineEmpty: false });
+  assert.equal(agendaLayout(1, 6).compact, true);
+  assert.equal(agendaLayout(2, 4, 1).inlineEmpty, true);
+  assert.equal(agendaLayout(5, 5).compact, true);
+  assert.equal(agendaLayout(5, 6).fits, false);
+
   const classes = [12, 12, 15, 19, 20].map((day, i) => ({
     name: 'Course ' + i, exactDate: '2026-12-' + day, periodStart: i === 1 ? 4 : 1, periodEnd: i === 1 ? 6 : 3
   }));
   const exams = [{ name: 'Final', start: '2026-12-17T08:00:00', end: '2026-12-17T09:00:00' }];
-  const groupsAt = (when, legacyAgenda = false) => {
+  const groupsAt = (when, opts = {}) => {
     const vm = buildViewModel({ classes, exams }, DEFAULT_CONFIG, new Date(when + '+07:00'));
-    return JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz, { legacyAgenda })).groups;
+    return JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz, opts)).groups;
   };
-  const current = groupsAt('2026-12-12T10:00:00');
-  assert.deepEqual(current.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19']);
-  assert.deepEqual(current.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3']);
-  assert.equal(current[0].rows[0].active, true);
-  assert.equal(current[2].rows[0].badge, 'E');
-  assert.equal(groupsAt('2026-12-12T12:00:00')[3].rows[0].title, 'Course 4');
-  assert.equal(groupsAt('2026-12-12T12:00:00', true).length, 2);
+  const dynamic = groupsAt('2026-12-12T10:00:00');
+  assert.deepEqual(dynamic.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19', 'Sun . Dec 20']);
+  assert.deepEqual(dynamic.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3', 'Course 4']);
+  assert.equal(dynamic[0].rows[0].active, true);
+  assert.equal(dynamic[2].rows[0].badge, 'E');
+
+  const fourDay = groupsAt('2026-12-12T10:00:00', { agendaMode: '4' });
+  assert.deepEqual(fourDay.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19']);
+  assert.deepEqual(fourDay.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3']);
+  assert.equal(groupsAt('2026-12-12T12:00:00', { agendaMode: '4' })[3].rows[0].title, 'Course 4');
+  assert.equal(groupsAt('2026-12-12T12:00:00', { legacyAgenda: true }).length, 2);
   assert.equal(groupsAt('2026-12-20T15:00:00')[0].empty, 'No more classes today');
 });
 
@@ -359,8 +420,8 @@ test('server: native schedule data is authenticated and changes at a class start
     assert.deepEqual(active.groups[0].rows.map(row => row.active), [true, false]);
     assert.equal(active.next.title, 'Phap luat dai cuong');
 
-    saveIngestedSchedule(tmp, { classes: [12, 14, 16, 18].map((day, i) => ({
-      name: 'Lab', exactDate: '2026-12-' + day, dayOfWeek: [6, 1, 3, 5][i],
+    saveIngestedSchedule(tmp, { classes: [12, 14, 16, 18, 20].map((day, i) => ({
+      name: 'Lab', exactDate: '2026-12-' + day, dayOfWeek: [6, 1, 3, 5, 0][i],
       periodStart: 7, periodEnd: 9
     })) });
     const legacy = await fetch(url + '?view=agenda', { headers });
@@ -370,6 +431,13 @@ test('server: native schedule data is authenticated and changes at a class start
     });
     assert.equal(expanded.status, 200);
     assert.equal((await expanded.json()).groups.length, 4);
+    const dynamicRes = await fetch(url + '?view=agenda&days=dynamic', {
+      headers: { ...headers, 'If-None-Match': expanded.headers.get('etag') }
+    });
+    assert.equal(dynamicRes.status, 200);
+    const dynamicJson = await dynamicRes.json();
+    assert.equal(dynamicJson.groups.length, 5);
+    assert.equal(dynamicJson.groups.reduce((sum, g) => sum + g.rows.length, 0), 5);
   } finally {
     globalThis.Date = realDate;
     await srv.stop();

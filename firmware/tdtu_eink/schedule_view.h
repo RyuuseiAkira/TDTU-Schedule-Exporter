@@ -166,77 +166,104 @@ inline void weeklyGrid(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json col
 inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups) {
   const int days = cJSON_GetArraySize(groups);
   int count = 0;
+  int emptyGroups = 0;
   for (Json group = groups->child; group; group = group->next) {
-    count += cJSON_GetArraySize(field(group, "rows"));
+    const int size = cJSON_GetArraySize(field(group, "rows"));
+    count += size;
+    if (!size) ++emptyGroups;
   }
-  const int rowHeight = count == 4 && days > 2 ? (days == 4 ? 30 : 33) : 36;
-  const int rowStep = rowHeight + 3;
-  const int inset = (36 - rowHeight) / 2;
-  // Distribute the space between the date strip and footer across occupied days.
-  const int used = days * 15 + count * rowHeight + (count - days) * 3;
-  const int groupGap = days > 2 ? (260 - 69 - used) / (days - 1) : 0;
-  const bool compact = days == 2 && count == 4;
-  int y = 69;
+  const AgendaLayout layout = computeAgendaLayout(days, count, emptyGroups);
+  if (!layout.fits) return;
+
+  int y = AgendaBodyTop;
   for (Json group = groups->child; group; group = group->next) {
     Json rows = field(group, "rows");
     const int size = cJSON_GetArraySize(rows);
-    if (days == 2 && group != groups->child) {
-      y = 260 - 15 - (size ? size * rowStep - 3 : (compact ? 0 : 24));
-    }
     char heading[41];
     snprintf(heading, sizeof(heading), "%s", label(group, "title"));
     for (char* p = heading; *p; ++p) *p = toupper(*p);
-    line(u8g2, BoldRegular, heading, Left, y + 12, 260);
+    const int headerBaseline = y + (layout.compact ? 10 : 12);
+    line(u8g2, BoldRegular, heading, Left, headerBaseline, 260);
     const int other = field(group, "overflow")->valueint;
     if (other) {
       char overflow[16];
       snprintf(overflow, sizeof(overflow), "+%d more", other);
       const int w = width(u8g2, BodyRegular, overflow);
-      line(u8g2, BodyRegular, overflow, Right - w, y + 12, w);
+      line(u8g2, BodyRegular, overflow, Right - w, headerBaseline, w);
     }
     if (!size) {
-      const int x = compact ? Left + width(u8g2, BoldRegular, heading) + 9 : Left;
-      const int top = compact ? y : y + 15;
-      canvas.fillRect(x, top, 2, compact ? 14 : 24, Ink);
-      line(u8g2, BodyRegular, label(group, "empty"), x + 8, top + (compact ? 12 : 17), Right - x - 8);
-    }
-    y += 15;
-    for (Json event = rows->child; event; event = event->next, y += rowStep) {
-      const bool active = cJSON_IsTrue(field(event, "active"));
-      const uint16_t color = active ? Paper : Ink;
-      if (active) canvas.fillRoundRect(Left, y, Right - Left, rowHeight, 2, Ink);
-      else canvas.fillRect(Left, y, 2, rowHeight, Ink);
-      const int top = y - inset;
-      const char* badge = label(event, "badge");
-      char time[16], session[16];
-      snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
-      if (badge && badge[0] == 'E') snprintf(session, sizeof(session), "%s", active ? "NOW" : "");
-      else snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
-      if (session[0]) {
-        line(u8g2, BoldRegular, time, Left + 8, top + 15, 94, color);
-        line(u8g2, BodyRegular, session, Left + 8, top + 29, 94, color);
-      } else {
-        line(u8g2, BoldRegular, time, Left + 8, top + 23, 94, color);
+      const int x = layout.inlineEmpty ? Left + width(u8g2, BoldRegular, heading) + 9 : Left;
+      const int top = layout.inlineEmpty ? y : y + layout.headerH;
+      canvas.fillRect(x, top, 2, layout.inlineEmpty ? 14 : 24, Ink);
+      line(u8g2, BodyRegular, label(group, "empty"), x + 8, top + (layout.inlineEmpty ? 12 : 17), Right - x - 8);
+      y += layout.headerH + (layout.inlineEmpty ? 0 : 24);
+    } else {
+      y += layout.headerH;
+      for (Json event = rows->child; event; event = event->next) {
+        const bool active = cJSON_IsTrue(field(event, "active"));
+        const uint16_t color = active ? Paper : Ink;
+        const char* badge = label(event, "badge");
+        const char* room = label(event, "room");
+        const char* name = label(event, "title");
+        if (!layout.compact) {
+          const int rowHeight = layout.rowH;
+          const int inset = (36 - rowHeight) / 2;
+          if (active) canvas.fillRoundRect(Left, y, Right - Left, rowHeight, 2, Ink);
+          else canvas.fillRect(Left, y, 2, rowHeight, Ink);
+          const int top = y - inset;
+          char time[16], session[16];
+          snprintf(time, sizeof(time), "%s - %s", label(event, "start"), label(event, "end"));
+          if (badge && badge[0] == 'E') snprintf(session, sizeof(session), "%s", active ? "NOW" : "");
+          else snprintf(session, sizeof(session), "%s%s", label(event, "session"), active ? " . NOW" : "");
+          if (session[0]) {
+            line(u8g2, BoldRegular, time, Left + 8, top + 15, 94, color);
+            line(u8g2, BodyRegular, session, Left + 8, top + 29, 94, color);
+          } else {
+            line(u8g2, BoldRegular, time, Left + 8, top + 23, 94, color);
+          }
+          const int roomWidth = min(82, width(u8g2, BoldLarge, room) + 12);
+          const int roomX = Right - roomWidth - 6;
+          canvas.fillRoundRect(roomX, top + 7, roomWidth, 22, 2, Paper);
+          canvas.drawRoundRect(roomX, top + 7, roomWidth, 22, 2, color);
+          centered(u8g2, BoldLarge, room, roomX + 4, top + 24, roomWidth - 8);
+          const int nameX = drawEventBadge(canvas, u8g2, badge, Left + 106, top + 22, color);
+          const int nameWidth = roomX - nameX - 6;
+          if (width(u8g2, BoldLarge, name) <= nameWidth) {
+            line(u8g2, BoldLarge, name, nameX, top + 24, nameWidth, color);
+          } else if (width(u8g2, BoldRegular, name) <= nameWidth) {
+            line(u8g2, BoldRegular, name, nameX, top + 23, nameWidth, color);
+          } else {
+            const char* next = line(u8g2, BoldRegular, name, nameX, top + 15, nameWidth, color, true);
+            line(u8g2, BoldRegular, next, nameX, top + (rowHeight <= 31 ? 29 : 31), nameWidth, color);
+          }
+        } else {
+          if (active) canvas.fillRoundRect(Left, y, Right - Left, layout.rowH, 2, Ink);
+          else canvas.fillRect(Left, y, 2, layout.rowH, Ink);
+          const int baseline = y + (layout.rowH + 10) / 2;
+          char time[16];
+          const char* start = label(event, "start");
+          const char* end = label(event, "end");
+          if (strcmp(end, "-") == 0) snprintf(time, sizeof(time), "%s", start);
+          else snprintf(time, sizeof(time), "%s-%s", start, end);
+          line(u8g2, BoldRegular, time, Left + 7, baseline, 78, color);
+
+          const int pillH = min(layout.rowH - 2, 18);
+          const int pillY = y + (layout.rowH - pillH) / 2;
+          const int roomWidth = min(74, width(u8g2, BoldRegular, room) + 10);
+          const int roomX = Right - roomWidth - 5;
+          canvas.fillRoundRect(roomX, pillY, roomWidth, pillH, 2, Paper);
+          canvas.drawRoundRect(roomX, pillY, roomWidth, pillH, 2, color);
+          centered(u8g2, BoldRegular, room, roomX + 4, pillY + (pillH + 10) / 2, roomWidth - 8);
+
+          const int nameX = drawEventBadge(canvas, u8g2, badge, Left + 88, baseline - 1, color);
+          const int nameWidth = roomX - nameX - 5;
+          line(u8g2, BoldRegular, name, nameX, baseline, nameWidth, color, false);
+        }
+        y += layout.rowH;
+        if (event->next) y += layout.rowGap;
       }
-      const char* room = label(event, "room");
-      const int roomWidth = min(82, width(u8g2, BoldLarge, room) + 12);
-      const int roomX = Right - roomWidth - 6;
-      canvas.fillRoundRect(roomX, top + 7, roomWidth, 22, 2, Paper);
-      canvas.drawRoundRect(roomX, top + 7, roomWidth, 22, 2, color);
-      centered(u8g2, BoldLarge, room, roomX + 4, top + 24, roomWidth - 8);
-      const char* name = label(event, "title");
-      const int nameX = drawEventBadge(canvas, u8g2, badge, Left + 106, top + 22, color);
-      const int nameWidth = roomX - nameX - 6;
-      if (width(u8g2, BoldLarge, name) <= nameWidth) {
-        line(u8g2, BoldLarge, name, nameX, top + 24, nameWidth, color);
-      } else if (width(u8g2, BoldRegular, name) <= nameWidth) {
-        line(u8g2, BoldRegular, name, nameX, top + 23, nameWidth, color);
-      } else {
-        const char* next = line(u8g2, BoldRegular, name, nameX, top + 15, nameWidth, color, true);
-        line(u8g2, BoldRegular, next, nameX, top + (rowHeight == 30 ? 29 : 31), nameWidth, color);
-      }
     }
-    y += groupGap - 3;
+    if (group->next) y += layout.groupGap;
   }
 }
 

@@ -273,9 +273,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (native) {
           const now = new Date();
           const vm = buildViewModel(store, state.config, now);
-          // Older panels accept exactly two groups and at most two rows in the second.
-          const legacyAgenda = url.searchParams.get('days') !== '4';
-          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, legacyAgenda }));
+          const daysParam = url.searchParams.get('days');
+          const agendaMode = daysParam === 'dynamic' ? 'dynamic' : daysParam === '4' ? '4' : 'legacy';
+          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, agendaMode }));
           frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
         } else {
           frame = await getFreshFrame({ view, weekOffset, store });

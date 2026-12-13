@@ -22,9 +22,9 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .days .axis { font-size: 11px }
 .selected, .event.active { color: white; background: black; border-radius: 2px; font-weight: 700 }
 .agenda, .week-grid, .grid { flex: 1; min-height: 0 }
-.agenda, .week-grid { display: flex; flex-direction: column; justify-content: space-between; gap: 6px }
-.agenda { gap: 5px }
-.week-grid { gap: 4px }
+.agenda, .week-grid { display: flex; flex-direction: column; gap: 6px }
+.agenda { justify-content: flex-start; gap: 10px }
+.week-grid { justify-content: space-between; gap: 4px }
 .agenda-group { display: grid; gap: 3px }
 .group-label { font-size: 12px; letter-spacing: .03em; line-height: 1.1; text-transform: uppercase }
 .group-label h2 { font-size: inherit; font-weight: 800 }
@@ -46,12 +46,25 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .event-time span { display: block; font-size: 11px; margin-top: 1px }
 .agenda .event-room { font-size: 14px; line-height: 1.1; border: 1.5px solid; border-radius: 2px; color: black; background: white; padding: 3px 4px; max-width: 78px }
 .agenda .active .event-room { border-color: white }
-.agenda:is([data-days="3"], [data-days="4"]) { gap: 4px }
-.agenda[data-days="3"]:has(.event + .event) .event { padding-block: 1px }
-.agenda[data-days="3"]:has(.event + .event) .event-name { line-height: 15px }
-.agenda[data-days="4"] .agenda-group { gap: 1px }
-.agenda[data-days="4"] .event { padding-block: 1px }
-.agenda[data-days="4"] .event-name { line-height: 14px }
+.agenda[data-density="roomy"]:is([data-days="3"], [data-days="4"]) { gap: 4px }
+.agenda[data-density="roomy"][data-days="3"]:has(.event + .event) .event { padding-block: 1px }
+.agenda[data-density="roomy"][data-days="3"]:has(.event + .event) .event-name { line-height: 15px }
+.agenda[data-density="roomy"][data-days="4"] .agenda-group { gap: 1px }
+.agenda[data-density="roomy"][data-days="4"] .event { padding-block: 1px }
+.agenda[data-density="roomy"][data-days="4"] .event-name { line-height: 14px }
+.agenda[data-density="roomy"][data-rows="5"] { gap: 4px }
+.agenda[data-density="roomy"][data-rows="5"] .agenda-group { gap: 2px }
+.agenda[data-density="roomy"][data-rows="5"] .event { padding-block: 1px }
+.agenda[data-density="roomy"][data-rows="5"] .event.active { padding-block: 2px }
+.agenda[data-density="roomy"][data-rows="5"] .event-name { line-height: 15px }
+.agenda[data-density="compact"] { gap: 4px }
+.agenda[data-density="compact"] .agenda-group { gap: 2px }
+.agenda[data-density="compact"] .group-label { font-size: 11px }
+.agenda[data-density="compact"] .event { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 5px; padding: 1px 5px }
+.agenda[data-density="compact"] .event.active { padding: 2px 7px }
+.agenda[data-density="compact"] .event-time { font-size: 12px }
+.agenda[data-density="compact"] .event-name { font-size: 13px; line-height: 16px; white-space: nowrap; display: block; text-overflow: ellipsis; -webkit-line-clamp: unset }
+.agenda[data-density="compact"] .event-room { font-size: 12px; padding: 1px 4px; max-width: 74px }
 .empty { border-left: 2.5px solid; padding: 6px; font-size: 12px }
 .day-column { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0 }
 .grid .event { display: flex; flex-direction: column; justify-content: center; padding: 2px; gap: 2px; font-size: 12px; line-height: 1.15 }

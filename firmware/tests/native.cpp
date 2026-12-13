@@ -1,4 +1,5 @@
 #include <cassert>
+#include <initializer_list>
 #include <string>
 #include "menu_input.h"
 #include "schedule_payload.h"
@@ -99,7 +100,69 @@ int main() {
   const auto fourDays = agendaStart + day + "," + day + "," + day + "," + day + "]}";
   assert(parsePayload(fourDays.c_str(), fourDays.size(), false));
   const auto fiveDays = agendaStart + day + "," + day + "," + day + "," + day + "," + day + "]}";
-  assert(!parsePayload(fiveDays.c_str(), fiveDays.size(), false));
+  assert(parsePayload(fiveDays.c_str(), fiveDays.size(), false));
+
+  auto makeDay = [&](const char* title, int rows) {
+    std::string out = std::string(R"({"title":")") + title + R"(","empty":"Free","overflow":0,"rows":[)";
+    for (int i = 0; i < rows; ++i) {
+      if (i > 0) out += ",";
+      out += upcoming;
+    }
+    return out + "]}";
+  };
+  auto makeAgenda = [&](std::initializer_list<int> counts) {
+    std::string out = agendaStart;
+    int idx = 0;
+    for (int n : counts) {
+      if (idx++ > 0) out += ",";
+      out += makeDay("Mon", n);
+    }
+    return out + "]}";
+  };
+  const auto a55 = makeAgenda({1, 1, 1, 1, 1});
+  assert(parsePayload(a55.c_str(), a55.size(), false));
+  const auto a46 = makeAgenda({2, 2, 1, 1});
+  assert(parsePayload(a46.c_str(), a46.size(), false));
+  const auto a27 = makeAgenda({3, 4});
+  assert(parsePayload(a27.c_str(), a27.size(), false));
+  const auto a26 = makeAgenda({2, 4});
+  assert(parsePayload(a26.c_str(), a26.size(), false));
+  const auto a15 = makeAgenda({5});
+  assert(parsePayload(a15.c_str(), a15.size(), false));
+  const auto a241 = makeAgenda({4, 0});
+  assert(parsePayload(a241.c_str(), a241.size(), false));
+
+  const auto r66 = makeAgenda({1, 1, 1, 1, 1, 1});
+  assert(!parsePayload(r66.c_str(), r66.size(), false));
+  const auto r56 = makeAgenda({2, 1, 1, 1, 1});
+  assert(!parsePayload(r56.c_str(), r56.size(), false));
+  const auto r37 = makeAgenda({3, 2, 2});
+  assert(!parsePayload(r37.c_str(), r37.size(), false));
+  const auto r18 = makeAgenda({8});
+  assert(!parsePayload(r18.c_str(), r18.size(), false));
+
+  const auto l15 = computeAgendaLayout(1, 5);
+  assert(l15.fits && !l15.compact && !l15.inlineEmpty && l15.rowH == 33 && l15.groupGap == 0);
+  const auto l17 = computeAgendaLayout(1, 7);
+  assert(l17.fits && l17.compact && !l17.inlineEmpty && l17.rowH == 23 && l17.groupGap == 0);
+  const auto l22 = computeAgendaLayout(2, 2);
+  assert(l22.fits && !l22.compact && !l22.inlineEmpty && l22.rowH == 36 && l22.groupGap == 16);
+  const auto l241 = computeAgendaLayout(2, 4, 1);
+  assert(l241.fits && !l241.compact && l241.inlineEmpty && l241.rowH == 36 && l241.groupGap == 9);
+  const auto l26 = computeAgendaLayout(2, 6);
+  assert(l26.fits && l26.compact && !l26.inlineEmpty && l26.rowH == 25 && l26.groupGap == 8);
+  const auto l36 = computeAgendaLayout(3, 6);
+  assert(l36.fits && l36.compact && !l36.inlineEmpty && l36.rowH == 23 && l36.groupGap == 4);
+  const auto l44 = computeAgendaLayout(4, 4);
+  assert(l44.fits && !l44.compact && !l44.inlineEmpty && l44.rowH == 30 && l44.groupGap == 4);
+  const auto l46 = computeAgendaLayout(4, 6);
+  assert(l46.fits && l46.compact && !l46.inlineEmpty && l46.rowH == 20 && l46.groupGap == 5);
+  const auto l55 = computeAgendaLayout(5, 5);
+  assert(l55.fits && l55.compact && !l55.inlineEmpty && l55.rowH == 22 && l55.groupGap == 4);
+  const auto l56 = computeAgendaLayout(5, 6);
+  assert(!l56.fits);
+  const auto l202 = computeAgendaLayout(2, 0, 2);
+  assert(l202.fits && !l202.compact && !l202.inlineEmpty && l202.rowH == 36 && l202.groupGap == 14);
   const std::string nextWeekBase = R"({"version":1,"selectedDay":-1,"title":"Dec 14-20","count":"Next Week","sync":"Sync 12:00","days":["M 14","T 15","W 16","T 17","F 18","S 19","S 20"],"next":{"title":"Final","time":"Dec 14 . 08:00","room":"A101","badge":"E"},)";
   const std::string labRow = R"({"title":"OOP","room":"B201","badge":"L","active":false,"code":false,"overflow":0})";
   const auto nextWeek = nextWeekBase + R"("view":"weekly","columns":[[)" + labRow + ",null,null,null,null]" +
