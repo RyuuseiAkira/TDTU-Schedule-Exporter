@@ -2,7 +2,7 @@
 import {
   applyRawSettings, autoAssignSubjectColors, colorForClass, dateCutoff, ext, h,
   loadSettings, markUIFeedback, offsetCalendarDate, sanitizeSettings, saveSettings,
-  SETTINGS, toggleSkippedSession, vietnamDate
+  SETTINGS, toggleSkippedSession, toStorageSettings, vietnamDate
 } from './lib/shared.mjs';
 import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
@@ -236,8 +236,9 @@ async function startWorkspace() {
   async function handleSkipSession(cls) {
     gridInspector.close(false);
     const wasSynced = els.shell.dataset.phase === 'synced';
+    const base = toStorageSettings(SETTINGS);
     toggleSkippedSession(SETTINGS, cls);
-    await saveSettings(SETTINGS);
+    await saveSettings(SETTINGS, base);
     previewDiffMap = Object.create(null);
     refreshCurrentPreviews(wasSynced);
   }
@@ -548,12 +549,13 @@ async function startWorkspace() {
     const items = (mode === 'exams' ? allEligibleExams() : allEligibleClasses())
       .filter(item => item.code && !colorForClass(item, SETTINGS).assigned);
     if (!items.length) return;
+    const base = toStorageSettings(SETTINGS);
     const count = autoAssignSubjectColors(SETTINGS, items);
     if (!count) return;
     previewDiffMap = Object.create(null);
     refreshCurrentPreviews(false);
     setStatus('success', tr('collection.autoColorDone', { count }));
-    await saveSettings(SETTINGS);
+    await saveSettings(SETTINGS, base);
   });
 
   document.addEventListener('keydown', event => {

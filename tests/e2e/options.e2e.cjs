@@ -85,6 +85,23 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeKey].name, 'Updated Note');
     checks++;
 
+    // Simulate Collection saving a color while Settings has a debounced edit to the same subject.
+    await page.evaluate(async code => {
+      const note = document.querySelector('#subjects input.subject-note');
+      const original = JSON.parse(localStorage.getItem('settings'));
+      note.value = 'Keep this draft';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+      original.subjects[code].color = 'peacock';
+      await chrome.storage.local.set({ settings: original });
+    }, firstCodeKey);
+    await page.waitForFunction(code => {
+      const entry = JSON.parse(localStorage.getItem('settings')).subjects[code];
+      return entry.note === 'Keep this draft' && entry.color === 'peacock';
+    }, firstCodeKey);
+    assert.equal(await page.locator('#subjects input.subject-note').first().inputValue(), 'Keep this draft');
+    await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
+    checks++;
+
     // 3. Auto-assign colors & Palette preset preserve subject notes & reminders
     await page.locator('#autoAssignColorsBtn').click();
     await page.locator('#palettePreset').selectOption('calm');
@@ -103,12 +120,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.match(await page.locator('#skippedSessionsList li').first().innerText(), /2099-12-09 · 501042 · P1–3/);
     await page.locator('#skippedSessionsList li button').first().click();
     await page.waitForFunction(() => document.querySelectorAll('#skippedSessionsList li').length === 1);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings')).skippedSessions.length === 1);
     assert.deepEqual(
       await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions),
       ['2099-12-10|502044|4|6']
     );
     await page.locator('#restoreAllSkippedBtn').click();
     await page.waitForFunction(() => document.querySelector('#skippedSessionsBlock').hidden === true);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings')).skippedSessions.length === 0);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions), []);
     checks++;
 

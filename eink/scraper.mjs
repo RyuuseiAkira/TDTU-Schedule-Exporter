@@ -82,7 +82,8 @@ export function loadScheduleStore(dataDir) {
       throw new Error('Invalid schedule');
     }
     validateExams(existing.exams);
-    return { ...existing, classes, weeks, exams: existing.exams.map(normalizeExamRoom) };
+    const lastSavedAt = existing.lastSavedAt ?? (existing.lastSuccessAt || (weeks.length ? existing.lastAttemptAt : '') || '');
+    return { ...existing, lastSavedAt, classes, weeks, exams: existing.exams.map(normalizeExamRoom) };
   } catch (err) {
     if (err.code !== 'ENOENT') throw Object.assign(new Error('Cannot read saved schedule'), { status: 503, cause: err });
   }
@@ -92,6 +93,7 @@ export function loadScheduleStore(dataDir) {
     exams: [],
     examTerm: '',
     weeks: [],
+    lastSavedAt: '',
     lastSuccessAt: '',
     lastAttemptAt: '',
     syncStatus: 'idle',
@@ -121,6 +123,7 @@ export function saveIngestedSchedule(dataDir, payload) {
     exams: payload.exams?.map(normalizeExamRoom) ?? prev.exams,
     weeks: payload.classes ? [] : prev.weeks,
     examTerm: typeof payload.examTerm === 'string' ? payload.examTerm.slice(0, 80) : prev.examTerm,
+    lastSavedAt: nowIso,
     lastSuccessAt: nowIso,
     lastAttemptAt: nowIso,
     syncStatus: 'ok',
@@ -464,13 +467,15 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       result.classes.push(...latest.classes.filter(cls => cls.exactDate > last));
       result.weeks.push(...(latest.weeks || []).filter(week => week.from > last));
     }
+    const savedAt = new Date().toISOString();
     const next = {
       version: 1,
       classes: result.classes,
       exams: result.examData?.exams ?? latest.exams,
       examTerm: result.examData?.examTerm ?? latest.examTerm,
       weeks: result.weeks,
-      lastSuccessAt: error ? latest.lastSuccessAt : new Date().toISOString(),
+      lastSavedAt: savedAt,
+      lastSuccessAt: error ? latest.lastSuccessAt : savedAt,
       lastAttemptAt: attemptIso,
       syncStatus: error ? 'error' : 'ok',
       lastError: error

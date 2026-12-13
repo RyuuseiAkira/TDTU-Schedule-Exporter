@@ -92,6 +92,8 @@ test('schedule-logic: daytime today -> evening tomorrow -> exam day -> overnight
   // 23:30 Vietnam (+07:00) -> sleeps straight to 06:00 (~6.5h = 23460s)
   const nightSleep = computeRefreshAfterSec(new Date('2026-12-07T23:30:00+07:00'), config);
   assert.ok(nightSleep >= 23000 && nightSleep <= 24000, `expected ~23460s, got ${nightSleep}`);
+  const sameDay = sanitizeConfig({ sleep: { nightStartHour: 18, nightEndHour: 20 } });
+  assert.equal(computeRefreshAfterSec(new Date('2026-12-07T18:00:00+07:00'), sameDay), 7260);
 });
 
 test('config: dot-key updates persist and reload cleanly', () => {
@@ -240,7 +242,11 @@ test('server: a cached frame expires when the class-start minute begins', async 
     saveIngestedSchedule(tmp, {
       classes: [{ name: 'Test Class', exactDate: '2026-12-12', dayOfWeek: 6, periodStart: 4, periodEnd: 6 }]
     });
-    const before = await srv.getFreshFrame({ view: 'agenda' });
+    const pending = srv.getFreshFrame({ view: 'agenda' });
+    const shared = srv.getFreshFrame({ view: 'agenda' });
+    await assert.rejects(srv.getFreshFrame({ atIso: '2026-12-12T09:00:00+07:00' }), { status: 503 });
+    const before = await pending;
+    assert.equal(await shared, before);
     now += 5000;
     assert.equal(await srv.getFreshFrame({ view: 'agenda' }), before);
     const cached = await fetch(`http://127.0.0.1:${addr.port}/api/schedule.bin?view=agenda`, {
@@ -456,6 +462,27 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     }
   });
   try {
+    const first = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(first.store.lastSuccessAt, '');
+    assert.ok(Number.isFinite(Date.parse(first.store.lastSavedAt)));
+    const srv = createEinkServer({
+      configPath: path.join(dataDir, 'config.json'),
+      cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+    });
+    const { port } = await srv.start();
+    const headers = {
+      'X-Device-Token': process.env.DEVICE_TOKEN || '',
+      'X-Api-Token': process.env.API_TOKEN || ''
+    };
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/schedule.json?view=weekly`, { headers });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).view, 'weekly');
+      const status = await fetch(`http://127.0.0.1:${port}/api/status`, { headers });
+      assert.match((await status.json()).lastError, /final exam tab/);
+    } finally {
+      await srv.stop();
+    }
     const original = saveIngestedSchedule(dataDir, { exams: [exam], examTerm: 'Saved term' });
     const partial = await runPortalSync({ config, secrets: {}, openBrowser });
     assert.equal(partial.ok, false);
@@ -1046,6 +1073,13 @@ test('cli: override and config set do not bake PORT/DATA_DIR env vars or transie
     assert.equal(afterSet.port, DEFAULT_CONFIG.port);
     assert.equal(afterSet.host, DEFAULT_CONFIG.host);
     assert.notEqual(afterSet.dataDir, envDataDir);
+
+    const damaged = '{"firmware":{"version":"2.5.0"},"display":';
+    fs.writeFileSync(cfgPath, damaged);
+    assert.throws(() => execFileSync(process.execPath, [cliPath, '--config', cfgPath, 'override', 'note'], {
+      env: childEnv, stdio: 'pipe'
+    }), /Cannot read config/);
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), damaged);
     assert.notEqual(afterSet.dataDir, flagDataDir);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

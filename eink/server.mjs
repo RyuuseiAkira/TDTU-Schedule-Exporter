@@ -84,6 +84,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
   const frames = new Map();
   const rendering = new Map();
   let cachedFrame = null;
+  let renderInFlight = false;
   let syncInFlight = null;
   let cronTimer = null;
 
@@ -136,7 +137,11 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     }
     const running = rendering.get(frameKey);
     if (!customQuery && running?.revision === revision) return running.task;
+    if (renderInFlight) {
+      throw Object.assign(new Error('Frame rendering is busy. Retry shortly.'), { status: 503 });
+    }
 
+    renderInFlight = true;
     const task = (async () => {
       const effectiveConfig = modeOverride
         ? sanitizeConfig({
@@ -153,7 +158,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         view,
         weekOffset
       });
-    })();
+    })().finally(() => { renderInFlight = false; });
 
     if (!customQuery) {
       const entry = { revision, task };
@@ -237,6 +242,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         return sendJson(res, 200, {
           ok: true,
           syncStatus: store.syncStatus,
+          lastSavedAt: store.lastSavedAt,
           lastSuccessAt: store.lastSuccessAt,
           lastAttemptAt: store.lastAttemptAt,
           lastError: store.lastError,
@@ -260,8 +266,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         const weekOffset = parseWeekParam(url);
         if (weekOffset === null) return sendJson(res, 400, { error: 'Invalid week offset' });
         const store = loadScheduleStore(state.config.dataDir);
-        if (!Number.isFinite(Date.parse(store.lastSuccessAt))) {
-          return sendJson(res, 503, { error: 'Waiting for first successful schedule sync' });
+        if (!Number.isFinite(Date.parse(store.lastSavedAt))) {
+          return sendJson(res, 503, { error: 'Waiting for first saved schedule' });
         }
         let frame;
         if (native) {

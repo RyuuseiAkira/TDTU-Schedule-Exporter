@@ -68,18 +68,19 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       await page.locator('#modeAutoBtn').click();
       assert.equal(await page.locator('#modeAutoBtn').getAttribute('aria-pressed'), 'true');
       assert(await page.locator('#autoWeeksBadge').isVisible());
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), true);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable === true);
       await noOverflow();
       await page.screenshot({ path: path.join(outDir, `popup-auto-${language}.png`), fullPage: true });
       await page.locator('#modeManualBtn').click();
       assert.equal(await page.locator('#modeManualBtn').getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), false);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable === false);
       checks++;
 
       await fetchClasses([base]);
       assert(await page.locator('#exportICS').isEnabled());
       // Switching Manual -> Auto while a manual schedule is loaded clears the inline schedule cleanly
       await page.locator('#modeAutoBtn').click();
+      await page.locator('.class-card').first().waitFor({ state: 'detached' });
       assert.equal(await page.locator('.class-card').count(), 0);
       assert(!(await page.locator('#exportBtns').isVisible()));
       await page.locator('#modeManualBtn').click();
@@ -110,7 +111,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       await page.locator('.popup-color-btn').first().click();
       await page.locator('#colorPopover').waitFor({ state: 'visible' });
       await page.locator('#colorPopoverGrid button[data-color="banana"]').click();
-      assert.equal(await page.locator('.class-card').first().evaluate(el => el.style.getPropertyValue('--subject-color')), '#F6BF26');
+      await page.waitForFunction(() => document.querySelector('.class-card')?.style.getPropertyValue('--subject-color') === '#F6BF26');
       checks++;
 
       await fetchClasses([base, { ...base, periodStart: 7, periodEnd: 9 }, { ...base, code: '502044', dayOfWeek: 2, exactDate: '2026-11-10' }]);

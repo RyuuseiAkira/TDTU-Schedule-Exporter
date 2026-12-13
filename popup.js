@@ -3,7 +3,7 @@ import { PORTAL_URL } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded,
   loadSettings, markUIFeedback, offsetCalendarDate, saveSettings,
-  schedulePage, SETTINGS
+  schedulePage, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
@@ -222,9 +222,10 @@ function syncModeToggleUI() {
 
 async function setPopupAutoMode(enabled) {
   if (isReadingSchedule || syncCtrl.isRunning() || Boolean(SETTINGS.automaticTimetable) === enabled) return;
+  const base = toStorageSettings(SETTINGS);
   SETTINGS.automaticTimetable = enabled;
   syncModeToggleUI();
-  await saveSettings(SETTINGS).catch(() => {});
+  await saveSettings(SETTINGS, base).catch(() => {});
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   if (tab?.url) activePage = schedulePage(tab.url);
   hideGuideMessage();

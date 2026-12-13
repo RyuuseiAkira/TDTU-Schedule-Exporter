@@ -212,6 +212,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     // 7. Cancel in-flight sync (sync:cancel)
     await page.evaluate(() => { window.holdSyncForCancel = true; });
     await page.locator('#syncAllBtn').click();
+    await page.waitForFunction(() => window.batch?.type === 'sync:start');
     await page.locator('#cancelSyncBtn').waitFor({ state: 'visible' });
     await page.locator('#cancelSyncBtn').click();
     await page.getByRole('status').filter({ hasText: 'Sync cancelled.' }).waitFor();
@@ -220,7 +221,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
 
     // 8. Full sync partial failure -> retry -> synced
     await page.locator('#syncAllBtn').click();
-    assert.equal(await page.evaluate(() => window.batch.type), 'sync:start');
+    await page.waitForFunction(() => window.batch?.type === 'sync:start');
     await page.getByRole('status').filter({ hasText: 'Simulated partial failure' }).waitFor();
     await page.locator('#syncAllBtn').click();
     await page.getByRole('status').filter({ hasText: 'All weeks synced.' }).waitFor();
@@ -249,7 +250,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#autoColorBtn').waitFor({ state: 'visible' });
     await page.locator('#autoColorBtn').click();
     await page.waitForFunction(() => document.querySelector('#autoColorBtn').hidden === true);
-    assert(await page.evaluate(() => Boolean(window.collectionSettings.subjects['302053']?.color)));
+    await page.waitForFunction(() => Boolean(window.collectionSettings.subjects['302053']?.color));
     checks++;
 
     for (const width of [320, 1100]) {

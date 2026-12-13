@@ -299,9 +299,11 @@ test('upcoming sync protects past Calendar events using Vietnam midnight cutoff'
       }
       return null;
     };
-    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-23', to: '2026-11-30' }, cutoff: '2026-12-03', apiCall });
+    const past = await sync.planClassSync({ rawEvents: [], rawRange: { from: '2026-11-23', to: '2026-11-30' }, cutoff: '2026-12-03', apiCall });
+    await sync.applySyncPlan(past, apiCall);
     assert.equal(requests.length, 0);
-    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-30', to: '2026-12-07' }, cutoff: '2026-12-03', apiCall });
+    const mixed = await sync.planClassSync({ rawEvents: [], rawRange: { from: '2026-11-30', to: '2026-12-07' }, cutoff: '2026-12-03', apiCall });
+    await sync.applySyncPlan(mixed, apiCall);
     assert.deepEqual(requests.map(([m]) => m), ['GET', 'DELETE']);
     assert(requests[0][1].includes('timeMin=2026-12-03T00%3A00%3A00%2B07%3A00'));
     assert.equal(requests[1][1], '/' + upcoming);
@@ -395,6 +397,13 @@ test('UTC Sunday-night timestamp (Monday morning Vietnam) matches same-week resc
   }];
   const matches = sync.matchRescheduledEvents(incoming, existing);
   assert.equal(matches.get(incoming[0])?.id, 'gcal_utc_mon');
+  const otherMove = { ...incoming[0], key: 'another-class' };
+  const otherEvent = { ...existing[0], id: 'another-event' };
+  assert.throws(() => sync.computeClassSyncPlan({
+    items: [...incoming, otherMove],
+    legacyIds: [],
+    existingMap: new Map([...existing, otherEvent].map(event => [event.id, event]))
+  }), /Several class changes/);
 
   // Malformed week payload rejected with localized range error before OAuth
   const bad = await bg.runSyncJob('bad-week', { kind: 'classes', weeks: [{ range: null, events: [] }] });
@@ -410,6 +419,41 @@ test('UTC Sunday-night timestamp (Monday morning Vietnam) matches same-week resc
   assert.equal(overlaps.length, 1);
   assert.equal(overlaps[0].from, 3);
   assert.equal(overlaps[0].to, 3);
+});
+
+test('a failed sync records Calendar writes that finished first', async t => {
+  const { bg, config } = await modPromise;
+  const storage = { settings: {
+    schemaVersion: config.SETTINGS_SCHEMA_VERSION,
+    clientId: '12345-test.apps.googleusercontent.com', upcomingOnly: false, language: 'en'
+  } };
+  t.mock.method(mockChrome.storage.local, 'get', async key => ({ [key]: storage[key] }));
+  t.mock.method(mockChrome.storage.local, 'set', async values => Object.assign(storage, values));
+  t.mock.method(mockChrome.storage.session, 'get', async () => ({ cachedAuth: {
+    token: 'test', scopes: [config.SCOPE], clientId: storage.settings.clientId, expiresAt: Date.now() + 60000
+  } }));
+  let firstWritten;
+  const first = new Promise(resolve => { firstWritten = resolve; });
+  t.mock.method(globalThis, 'fetch', async (_url, { method, body }) => {
+    if (method === 'GET') return Response.json({ items: [] });
+    const event = JSON.parse(body);
+    if (event.summary === 'First') return { ok: true, json: async () => {
+      firstWritten();
+      return event;
+    } };
+    await first;
+    return Response.json({}, { status: 400 });
+  });
+  const event = name => ({
+    key: name, body: { summary: name, colorId: '1', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+  });
+  const result = await bg.runSyncJob('partially-written', {
+    kind: 'classWeek', range: { from: '2026-11-09', to: '2026-11-16' }, events: [event('First'), event('Fails')]
+  });
+  assert.match(result.error, /HTTP 400/);
+  assert.equal(result.created, 1);
+  assert.deepEqual(result.completedIndices, []);
+  assert.equal(storage.syncHistory[0].counts.created, 1);
 });
 
 test('v4: 20-week mergeContiguousWeeks chunks cleanly within 62-day API range limit', async () => {

@@ -127,12 +127,7 @@ export function computeRefreshAfterSec(now, config, { activeClasses = [], todayE
     : (t.hour >= sleep.nightStartHour && t.hour < sleep.nightEndHour);
 
   if (inNight) {
-    let minsUntilWake;
-    if (t.hour >= sleep.nightStartHour) {
-      minsUntilWake = (24 - t.hour) * 60 - t.minute + sleep.nightEndHour * 60;
-    } else {
-      minsUntilWake = sleep.nightEndHour * 60 - t.minutesOfDay;
-    }
+    const minsUntilWake = (sleep.nightEndHour * 60 - t.minutesOfDay + 1440) % 1440;
     return clamp(minsUntilWake * 60 - t.second + 60);
   }
 
@@ -247,7 +242,7 @@ export function buildViewModel(store, config, now = new Date()) {
       noteBody: override?.noteBody || ''
     },
     sync: {
-      lastSuccessAt: store?.lastSuccessAt || '',
+      lastSuccessAt: store?.lastSavedAt || store?.lastSuccessAt || '',
       status: store?.syncStatus || 'idle',
       error: store?.lastError || ''
     },

@@ -133,12 +133,14 @@ export function atomicWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-export function readJsonSafe(filePath, fallback = null) {
+function readConfigFile(filePath) {
   try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
+    const config = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!isObj(config)) throw new Error('Expected a JSON object');
+    return config;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error('Cannot read config: ' + filePath, { cause: error });
   }
 }
 
@@ -209,8 +211,8 @@ export function sanitizeConfig(raw, baseDir = __dirname) {
     sleep: {
       dayRefreshSec: clampInt(m.sleep.dayRefreshSec, 1800, minSec, maxSec),
       examDayRefreshSec: clampInt(m.sleep.examDayRefreshSec, 900, minSec, maxSec),
-      nightStartHour: clampInt(m.sleep.nightStartHour, 23, 18, 23),
-      nightEndHour: clampInt(m.sleep.nightEndHour, 6, 4, 10),
+      nightStartHour: clampInt(m.sleep.nightStartHour, 23, 0, 23),
+      nightEndHour: clampInt(m.sleep.nightEndHour, 6, 0, 23),
       minSec,
       maxSec
     },
@@ -229,8 +231,7 @@ export function sanitizeConfig(raw, baseDir = __dirname) {
 
 export function loadPersistedConfig(configPath = null) {
   const resolvedPath = resolveConfigPath(configPath);
-  const fromFile = readJsonSafe(resolvedPath, {});
-  const config = sanitizeConfig(fromFile || {}, path.dirname(resolvedPath));
+  const config = sanitizeConfig(readConfigFile(resolvedPath), path.dirname(resolvedPath));
   return { config, configPath: resolvedPath };
 }
 
@@ -283,7 +284,7 @@ export function applyMutableConfigPatch(baseConfig, rawPatch, baseDir = __dirnam
 export function loadConfig({ configPath = null, envPath = null, cliOverrides = {} } = {}) {
   loadDotEnv(envPath);
   const resolvedPath = resolveConfigPath(configPath);
-  const fromFile = readJsonSafe(resolvedPath, {});
+  const fromFile = readConfigFile(resolvedPath);
   const envPatch = {};
   if (process.env.HOST) envPatch.host = process.env.HOST;
   if (process.env.PORT) envPatch.port = Number(process.env.PORT);
@@ -323,7 +324,7 @@ export function loadConfig({ configPath = null, envPath = null, cliOverrides = {
     envPatch.firmware = { ...(envPatch.firmware || {}), version: process.env.FIRMWARE_VERSION };
   }
 
-  const merged = deepMerge(deepMerge(fromFile || {}, envPatch), cliOverrides || {});
+  const merged = deepMerge(deepMerge(fromFile, envPatch), cliOverrides || {});
   const config = sanitizeConfig(merged, path.dirname(resolvedPath));
   return {
     config,

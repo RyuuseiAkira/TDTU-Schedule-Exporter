@@ -1,7 +1,7 @@
 // options.js — Settings page coordinator (decomposed section controllers, atomic autosave, a11y, and CSP compliance).
 import { DEFAULTS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
 import {
-  applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
+  applyRawSettings, createSettingsStore, ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
 import { clearPortalCredentials, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
@@ -20,7 +20,8 @@ hydrateIcons();
 hydrateMascot();
 
 let timer = null;
-let lastSavedSnapshot = '';
+let formSnapshot = '';
+let pendingWrites = 0;
 let saveChain = Promise.resolve();
 let noticeTimer;
 
@@ -144,20 +145,24 @@ function collectCurrentSettings() {
   };
 }
 
-function flushSave({ silent = false } = {}) {
+function flushSave({ silent = false, replace = false } = {}) {
   cancelPendingSave();
+  pendingWrites++;
   const run = async () => {
-    const current = collectCurrentSettings();
-    const prevSnapshot = lastSavedSnapshot;
-    // Update snapshot before saveSettings() so synchronous/early storage.onChanged never drops active input focus.
-    lastSavedSnapshot = snapshotSettings(current);
     try {
-      const saved = await saveSettings(current);
-      lastSavedSnapshot = snapshotSettings(saved);
+      const current = collectCurrentSettings();
+      const draftSnapshot = snapshotSettings(current);
+      const saved = await saveSettings(current, replace ? null : JSON.parse(formSnapshot || snapshotSettings(SETTINGS)));
+      formSnapshot = draftSnapshot;
+      if (pendingWrites === 1 && snapshotSettings(saved) !== draftSnapshot &&
+          !hasPendingSave() && snapshotSettings(collectCurrentSettings()) === draftSnapshot) {
+        loadIntoUI(saved);
+      }
     } catch {
-      lastSavedSnapshot = prevSnapshot;
       showSettingsNotice(tr('settings.saveFailed'), true);
       return false;
+    } finally {
+      pendingWrites--;
     }
     if (!silent) showSettingsNotice(tr('settings.saved'));
     return true;
@@ -192,6 +197,7 @@ function loadIntoUI(s, { skipVaultStatus = false, resetVerification = false } = 
   portalCtrl.load(s);
   calendarCtrl.load(s, { resetVerification });
   render({ skipVaultStatus });
+  formSnapshot = snapshotSettings(s);
 }
 
 $('language').addEventListener('change', () => {
@@ -232,7 +238,7 @@ $('importSettingsFile').addEventListener('change', async event => {
     const imported = parseImportedSettings(text, calendarCtrl.getClientId());
     cancelPendingSave();
     loadIntoUI(imported);
-    const ok = await flushSave({ silent: true });
+    const ok = await flushSave({ silent: true, replace: true });
     if (ok) {
       const subjects = Object.keys(imported.subjects || {}).length;
       const rules = Array.isArray(imported.blacklist) ? imported.blacklist.length : 0;
@@ -250,12 +256,11 @@ $('reset').addEventListener('click', async () => {
   cancelPendingSave();
   const defaults = JSON.parse(JSON.stringify(DEFAULTS));
   applyRawSettings(defaults);
-  lastSavedSnapshot = snapshotSettings(defaults);
   portalCtrl.resetFields();
   clientIdReveal.mask();
   portalPassReveal.mask();
   loadIntoUI(defaults, { skipVaultStatus: true, resetVerification: true });
-  await ext.storage.local.remove('settings');
+  await createSettingsStore(ext.storage.local).reset();
   await clearPortalCredentials().catch(() => {});
   await portalCtrl.renderStatus();
 });
@@ -312,15 +317,13 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
 (async function init() {
   calendarCtrl.initRedirectUrl();
   const initial = await loadSettings();
-  lastSavedSnapshot = snapshotSettings(initial);
   loadIntoUI(initial);
   await calendarCtrl.loadSyncHistory();
   ext.storage.onChanged.addListener(async (ch, area) => {
-    if (area === 'local' && ch.settings) {
+    if (area === 'local' && ch.settings && !hasPendingSave() && !pendingWrites) {
       const incoming = await loadSettings();
       const incomingSnapshot = snapshotSettings(incoming);
-      if (incomingSnapshot !== lastSavedSnapshot) {
-        lastSavedSnapshot = incomingSnapshot;
+      if (!hasPendingSave() && !pendingWrites && incomingSnapshot !== formSnapshot) {
         loadIntoUI(incoming);
       }
     }
