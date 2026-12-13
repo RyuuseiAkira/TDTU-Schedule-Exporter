@@ -40,6 +40,51 @@ test('exam sync removes events only from the requested semester and exam tab', a
   assert.deepEqual((await sync.planExamSync(options)).remove, []);
 });
 
+test('exam sync preserves the existing event when an earlier exam changes its sequence number', async () => {
+  const { sync } = await modPromise;
+  const { sanitizeExamSchedule } = await import('../../lib/scrapers.mjs');
+  const exams = (...dates) => sanitizeExamSchedule({
+    termId: '136', kind: 'final', complete: true,
+    exams: dates.map(date => ({
+      name: 'Databases', code: '501042', group: '1', start: `2026-12-${date}T08:00:00`, duration: 60
+    }))
+  }).exams;
+  const [saved] = exams(16);
+  const old = {
+    id: 'original', status: 'confirmed', summary: saved.name, colorId: '1', description: 'Exam notes',
+    start: { dateTime: saved.start + '+07:00' }, end: { dateTime: saved.end + '+07:00' },
+    extendedProperties: { private: {
+      tdtuApp: 'schedule-exporter', tdtuKind: 'exam', tdtuKey: saved.key, tdtuTerm: '136', tdtuExamKind: 'final'
+    } }
+  };
+  const plan = (dates, complete = true) => sync.planExamSync({
+    termId: '136', examKind: 'final', complete,
+    rawEvents: exams(...dates).map(exam => ({
+      key: exam.key, body: {
+        summary: exam.name, colorId: '1', start: { dateTime: exam.start }, end: { dateTime: exam.end }
+      }
+    })),
+    apiCall: async (_method, path) => {
+      if (path.startsWith('?')) return { items: [old] };
+      throw Object.assign(new Error('Not found'), { status: 404 });
+    }
+  });
+  const inserted = await plan([14, 16]);
+  assert.equal(inserted.create[0].body.start.dateTime, '2026-12-14T08:00:00');
+  assert.equal(inserted.patch[0].body.start.dateTime, saved.start);
+  assert.equal(inserted.patch[0].id, old.id);
+  assert.equal(Object.hasOwn(inserted.patch[0].body, 'description'), false);
+  assert.deepEqual(inserted.remove, []);
+  const moved = await plan([17]);
+  assert.equal(moved.patch[0].id, old.id);
+  assert.equal(moved.patch[0].body.start.dateTime, '2026-12-17T08:00:00');
+  await assert.rejects(plan([14, 17]), /Several exam changes/);
+  const partial = await plan([14], false);
+  assert.deepEqual(partial.patch, []);
+  assert.deepEqual(partial.remove, []);
+  assert.equal(partial.create.length, 1);
+});
+
 test('changing either destination makes the corresponding collection pending again', async () => {
   const { createCollectionSync } = await import('../../lib/collection-sync.mjs');
   const settings = { calendarId: 'primary', examCalendarId: 'exams@example.com' };

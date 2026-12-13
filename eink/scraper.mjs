@@ -447,12 +447,18 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       timeoutMs: config.scrape.timeoutMs
     }, async browser => {
       const savedAuth = loadAuthState(paths.authState);
-      const context = await browser.newContext({
-        ...(savedAuth ? { storageState: savedAuth } : {}),
+      const options = {
         viewport: { width: 1280, height: 900 },
         locale: 'vi-VN',
         timezoneId: config.tz
-      });
+      };
+      const context = savedAuth
+        ? await browser.newContext({ ...options, storageState: savedAuth }).catch(error => {
+            if (!/^browser\.newContext: (?:storageState\b|Cookie should have\b)/.test(error.message)) throw error;
+            try { fs.unlinkSync(paths.authState); } catch {}
+            return browser.newContext(options);
+          })
+        : await browser.newContext(options);
       try {
         const page = await context.newPage();
         page.setDefaultTimeout(config.scrape.timeoutMs);

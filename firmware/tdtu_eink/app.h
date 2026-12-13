@@ -104,6 +104,13 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
 #include "settings_menu.h"
 static SettingsMenu::State menuState;
 static void resetButtonInput();
+static void beginButtonCapture();
+static void endButtonCapture();
+
+struct ScopedButtonCapture {
+  ScopedButtonCapture() { beginButtonCapture(); }
+  ~ScopedButtonCapture() { endButtonCapture(); }
+};
 #include "settings.h"
 
 struct ScopedRgbLed {
@@ -146,6 +153,7 @@ static bool connectWifi() {
 }
 
 static bool ensureWifi() {
+  ScopedButtonCapture capture;
   if (WiFi.status() != WL_CONNECTED && !connectWifi()) return false;
   if (!webServerStarted) startSettingsServer();
   return true;
@@ -452,8 +460,9 @@ static ErrorInfo::Message makeError(ErrorInfo::Kind kind, int httpCode = 0,
 
 static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   const uint32_t sig = ErrorInfo::signature(err);
-  if (!panelFrame.valid && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && sig == lastErrorSig) {
-    Serial.println("[epd] error banner unchanged across deep sleep, skipping refresh");
+  if (!panelFrame.valid && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
+      (sig == lastErrorSig || (!hasBaseSchedule && panelView != 255))) {
+    Serial.println("[epd] keeping existing frame after deep sleep");
     return;
   }
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
@@ -495,6 +504,7 @@ static uint32_t failedFetch(const ErrorInfo::Message& err) {
 }
 
 static uint32_t refreshFrame(bool force = false, bool partial = true) {
+  ScopedButtonCapture capture;
   ScopedRgbLed greenLed(force, 0, 24, 0);
   if (WiFi.status() != WL_CONNECTED) return failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
 
@@ -724,6 +734,7 @@ static void prefetchCachedView(uint8_t view) {
     if (!getLocalTime(&clockTime, 0)) return;
   }
 
+  ScopedButtonCapture capture;
   HttpTransport transport;
   if (!transport.begin(buildNativeScheduleUrl(view, 0))) return;
 
@@ -775,13 +786,13 @@ static uint32_t bootLowSince = 0;
 static bool menuPendingRedraw = false;
 static uint32_t menuDrawDueAt = 0;
 static uint32_t tapAckUntil = 0;
-static volatile bool menuDrawBusy = false;
+static volatile bool captureBootEdges = false;
 static volatile SettingsMenu::PressTracker menuBtn;
 static volatile SettingsMenu::PressQueue menuPresses;
 
 static void resetButtonInput() {
   noInterrupts();
-  menuDrawBusy = false;
+  captureBootEdges = false;
   menuPresses.clear();
   interrupts();
   bootLowSince = 0;
@@ -790,9 +801,24 @@ static void resetButtonInput() {
 }
 
 static void ARDUINO_ISR_ATTR onBootButtonChange() {
-  if (!menuDrawBusy) return;
+  if (!captureBootEdges) return;
   const uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
   menuBtn.onEdge(digitalRead(BOOT_BUTTON_PIN) == LOW, now, menuPresses);
+}
+
+static void beginButtonCapture() {
+  noInterrupts();
+  const bool isLow = digitalRead(BOOT_BUTTON_PIN) == LOW;
+  menuBtn.sync(isLow, isLow && bootLowSince ? bootLowSince : millis());
+  captureBootEdges = true;
+  interrupts();
+}
+
+static void endButtonCapture() {
+  noInterrupts();
+  captureBootEdges = false;
+  bootLowSince = menuBtn.down ? menuBtn.downAt : 0;
+  interrupts();
 }
 
 static void drawSettingsMenu(bool partial) {
@@ -809,22 +835,9 @@ static void drawSettingsMenu(bool partial) {
   }
   SettingsMenu::draw(canvas, menuState, statusRight);
 
-  noInterrupts();
-  const bool isLow = digitalRead(BOOT_BUTTON_PIN) == LOW;
-  menuBtn.sync(isLow, isLow && bootLowSince ? bootLowSince : millis());
-  menuDrawBusy = true;
-  interrupts();
-
+  ScopedButtonCapture capture;
   drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
   errorOverlayVisible = false;
-
-  noInterrupts();
-  menuDrawBusy = false;
-  const bool stillDown = menuBtn.down;
-  const uint32_t downAt = menuBtn.downAt;
-  interrupts();
-
-  bootLowSince = stillDown ? downAt : 0;
 }
 
 static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
@@ -1038,14 +1051,15 @@ void loop() {
   if (bootLowSince != 0 && pendingPrefetchView >= 0) {
     prefetchDueAt = millis() + 2000;
   }
-  if (pendingPrefetchView >= 0 && !menuState.active && !setupApMode && bootLowSince == 0 &&
+  if (pendingPrefetchView >= 0 && !menuState.active && !setupApMode && bootLowSince == 0 && menuPresses.empty() &&
       !settings.deepSleep && WiFi.status() == WL_CONNECTED &&
       static_cast<int32_t>(millis() - prefetchDueAt) >= 0) {
     const uint8_t target = static_cast<uint8_t>(pendingPrefetchView);
     pendingPrefetchView = -1;
     prefetchCachedView(target);
   }
-  if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
+  if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 &&
+      menuPresses.empty() && static_cast<int32_t>(millis() - settingsUntil) >= 0) {
     const uint32_t remaining = sleepSecondsUntil(nextRefreshAt, millis(), MAX_SLEEP_SEC);
     if (remaining) enterDeepSleep(remaining);
   }

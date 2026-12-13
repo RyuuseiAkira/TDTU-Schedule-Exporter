@@ -69,6 +69,8 @@ function events(vm) {
     const endSession = Math.max(session, event.endTime ? sessionStarts.filter(time => time < event.endTime).length : session);
     return {
       ...event,
+      start: event.exam ? event.start : `${event.exactDate}T${event.startTime}:00`,
+      end: event.exam ? event.end || event.start : `${event.exactDate}T${event.endTime}:00`,
       title: name,
       shortTitle: code || shortenCourseName(name),
       showCourseCode: Boolean(code),
@@ -76,7 +78,7 @@ function events(vm) {
       session,
       endSession
     };
-  }).sort((a, b) => a.exactDate.localeCompare(b.exactDate) || a.startMin - b.startMin);
+  }).sort((a, b) => a.start.localeCompare(b.start));
 }
 
 function eventBadge(badge) {
@@ -154,13 +156,13 @@ function weeklySlot(event) {
   </div>`;
 }
 
-export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = false, agendaMode = 'dynamic' } = {}) {
+export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dynamic' } = {}) {
   const list = events(vm);
-  const today = list.filter(event => event.exactDate === vm.todayIso);
-  const ongoing = today.filter(event => event.startMin <= vm.now.minutesOfDay && vm.now.minutesOfDay < event.endMin);
+  const today = list.filter(event => event.exactDate === vm.todayIso ||
+    (event.exactDate < vm.todayIso && event.end > vm.now.localTime));
+  const ongoing = today.filter(event => event.start <= vm.now.localTime && event.end > vm.now.localTime);
   const active = ongoing.find(event => event.exam) || ongoing[0];
-  const next = list.find(event => event.exactDate > vm.todayIso ||
-    event.exactDate === vm.todayIso && event.startMin > vm.now.minutesOfDay);
+  const next = list.find(event => event.start > vm.now.localTime);
   const weekly = view === 'weekly';
   const shiftDays = weekly && weekOffset > 0 ? weekOffset * 7 : 0;
   const monday = offsetCalendarDate(mondayOfIso(vm.todayIso), shiftDays);
@@ -208,18 +210,17 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, legacyAgenda = f
       });
     });
   } else {
-    const mode = legacyAgenda ? 'legacy' : agendaMode;
+    const mode = agendaMode;
     const maxDays = mode === 'legacy' ? 2 : mode === '4' ? 4 : AGENDA_MAX_DAYS;
     const byDate = new Map();
     for (const event of list) {
-      if (event.exactDate < vm.todayIso) continue;
-      const until = event.endTime ? event.endMin : event.startMin;
-      if (event.exactDate === vm.todayIso && until <= vm.now.minutesOfDay) continue;
-      if (!byDate.has(event.exactDate)) {
+      if (event.end <= vm.now.localTime) continue;
+      const iso = event.exactDate < vm.todayIso ? vm.todayIso : event.exactDate;
+      if (!byDate.has(iso)) {
         if (byDate.size === maxDays) break;
-        byDate.set(event.exactDate, []);
+        byDate.set(iso, []);
       }
-      const rows = byDate.get(event.exactDate);
+      const rows = byDate.get(iso);
       if (event === active) rows.unshift(event);
       else rows.push(event);
     }

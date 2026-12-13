@@ -18,15 +18,16 @@ export function nowParts(now = new Date(), tz = 'Asia/Ho_Chi_Minh') {
   const dateIso = `${get('year')}-${get('month')}-${get('day')}`;
   const hour = Number.parseInt(get('hour'), 10);
   const minute = Number.parseInt(get('minute'), 10);
-  const second = Number.parseInt(get('second'), 10);
+  const seconds = get('second');
   const dow = new Date(dateIso + 'T00:00:00Z').getUTCDay();
   return {
     dateIso,
     hour,
     minute,
-    second,
+    second: Number.parseInt(seconds, 10),
     minutesOfDay: hour * 60 + minute,
     hhmm: `${get('hour')}:${get('minute')}`,
+    localTime: `${dateIso}T${get('hour')}:${get('minute')}:${seconds}`,
     dow
   };
 }
@@ -62,7 +63,7 @@ export function enrichExam(exam, todayIso, display) {
   const dateIso = String(exam.start || '').slice(0, 10);
   const startTime = String(exam.start || '').slice(11, 16);
   const endTime = String(exam.end || '').slice(11, 16);
-  const daysLeft = daysBetweenIso(todayIso, dateIso);
+  const daysLeft = Math.max(0, daysBetweenIso(todayIso, dateIso));
   const titleFormat = display.titleFormat || 'vi';
   let title = exam.name || '';
   if (titleFormat === 'en' && exam.engName) title = exam.engName;
@@ -95,11 +96,10 @@ function filterClasses(classes, display) {
 
 function filterUpcomingExams(exams, now, display) {
   const list = Array.isArray(exams) ? exams : [];
-  const localTime = `${now.dateIso}T${now.hhmm}:00`;
   return list
     .filter(ex => ex && typeof ex.start === 'string' && ex.start.length >= 16)
     .map(ex => enrichExam(ex, now.dateIso, display))
-    .filter(ex => ex.daysLeft >= 0 && (ex.end || ex.start) > localTime)
+    .filter(ex => (ex.end || ex.start) > now.localTime)
     .sort((a, b) => a.start.localeCompare(b.start));
 }
 
@@ -112,24 +112,33 @@ function isOverrideActive(override, now) {
   return true;
 }
 
-export function computeRefreshAfterSec(now, config, { activeClasses = [], todayExams = [] } = {}) {
+export function isHourInWindow(hour, start, end) {
+  return start > end ? hour >= start || hour < end : hour >= start && hour < end;
+}
+
+export function computeRefreshAfterSec(now, config, { activeClasses = [], todayExams = [], upcomingExams = todayExams } = {}) {
   const { sleep, tz } = config;
   const t = nowParts(now, tz);
   const clamp = s => Math.max(sleep.minSec, Math.min(sleep.maxSec, Math.round(s)));
 
-  // Overnight sleep window: sleep straight through until nightEndHour:00 (plus 60s margin).
-  const inNight = sleep.nightStartHour > sleep.nightEndHour
-    ? (t.hour >= sleep.nightStartHour || t.hour < sleep.nightEndHour)
-    : (t.hour >= sleep.nightStartHour && t.hour < sleep.nightEndHour);
+  // Exams can interrupt quiet hours.
+  const nowWallMs = Date.parse(t.localTime + 'Z');
+  let examWake = Infinity;
+  for (const exam of upcomingExams) {
+    for (const boundary of [exam.start, exam.end]) {
+      const delay = (Date.parse(boundary + 'Z') - nowWallMs) / 1000;
+      if (delay > 0) examWake = Math.min(examWake, delay);
+    }
+  }
 
-  if (inNight) {
+  if (isHourInWindow(t.hour, sleep.nightStartHour, sleep.nightEndHour)) {
     const minsUntilWake = (sleep.nightEndHour * 60 - t.minutesOfDay + 1440) % 1440;
-    return clamp(minsUntilWake * 60 - t.second + 60);
+    return clamp(Math.min(examWake, minsUntilWake * 60 - t.second + 60));
   }
 
   const baseSec = todayExams.length > 0 ? sleep.examDayRefreshSec : sleep.dayRefreshSec;
 
-  let wakeSec = baseSec;
+  let wakeSec = Math.min(baseSec, examWake);
   for (const item of [...activeClasses, ...todayExams]) {
     for (const time of sessionStarts) {
       const boundary = parseHM(time);
@@ -137,6 +146,8 @@ export function computeRefreshAfterSec(now, config, { activeClasses = [], todayE
         wakeSec = Math.min(wakeSec, (boundary - t.minutesOfDay) * 60 - t.second);
       }
     }
+  }
+  for (const item of activeClasses) {
     if (item.startMin > t.minutesOfDay) {
       wakeSec = Math.min(wakeSec, (item.startMin - t.minutesOfDay) * 60 - t.second);
     }
@@ -214,7 +225,8 @@ export function buildViewModel(store, config, now = new Date()) {
 
   const refreshAfterSec = computeRefreshAfterSec(now, config, {
     activeClasses: todayClasses,
-    todayExams
+    todayExams,
+    upcomingExams: allUpcomingExams
   });
 
   return {

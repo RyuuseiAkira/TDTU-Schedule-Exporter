@@ -6,7 +6,7 @@ import path from 'node:path';
 import { computeEtag } from './bitmap.mjs';
 import { applyMutableConfigPatch, loadConfig, loadPersistedConfig, persistConfig, sanitizeConfig } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
-import { buildViewModel, nowParts } from './schedule-logic.mjs';
+import { buildViewModel, isHourInWindow, nowParts } from './schedule-logic.mjs';
 import { loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { buildStudioPayload, withoutAccents } from './studio.mjs';
 
@@ -230,7 +230,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
   function inActiveScrapeWindow(now = new Date()) {
     const t = nowParts(now, state.config.tz);
     const { activeStartHour, activeEndHour } = state.config.scrape;
-    return t.hour >= activeStartHour && t.hour <= activeEndHour;
+    return activeStartHour === activeEndHour + 1 || isHourInWindow(t.hour, activeStartHour, activeEndHour + 1);
   }
 
   const server = http.createServer(async (req, res) => {

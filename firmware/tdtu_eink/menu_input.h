@@ -125,11 +125,13 @@ inline bool isTimedOut(const State& state, uint32_t nowMs) {
 constexpr uint32_t SetupMs = 5000;
 inline uint32_t holdMs(bool menu) { return menu ? 700 : 800; }
 
-// Only the interrupt writes during a panel refresh. The main loop drains after it ends.
+// The interrupt writes while the main loop is blocked. The main loop drains afterward.
 struct PressQueue {
   uint32_t durations[20];
   uint8_t count = 0;
   uint8_t next = 0;
+
+  bool empty() const volatile { return next == count; }
 
   void clear() volatile {
     next = 0;
@@ -143,7 +145,7 @@ struct PressQueue {
   }
 
   uint32_t pop() volatile {
-    if (next == count) return 0;
+    if (empty()) return 0;
     const uint32_t held = durations[next];
     next = next + 1;
     if (next == count) {

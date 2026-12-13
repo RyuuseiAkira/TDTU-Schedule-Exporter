@@ -13,7 +13,7 @@ import { computeEtag, decodePng, encodeMonoPng, packMonochrome1Bit, pngToEinkFra
 import { withBrowser } from './browser.mjs';
 import { DEFAULT_CONFIG, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
-import { buildViewModel, computeRefreshAfterSec } from './schedule-logic.mjs';
+import { buildViewModel, computeRefreshAfterSec, isHourInWindow } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
@@ -94,6 +94,22 @@ test('schedule-logic: daytime today -> evening tomorrow -> exam day -> overnight
   assert.ok(nightSleep >= 23000 && nightSleep <= 24000, `expected ~23460s, got ${nightSleep}`);
   const sameDay = sanitizeConfig({ sleep: { nightStartHour: 18, nightEndHour: 20 } });
   assert.equal(computeRefreshAfterSec(new Date('2026-12-07T18:00:00+07:00'), sameDay), 7260);
+  assert.deepEqual([21, 22, 0, 6, 7].map(hour => isHourInWindow(hour, 22, 7)), [false, true, true, true, false]);
+});
+
+test('a midnight-spanning exam stays active and controls refresh until it ends', () => {
+  const exams = [{ name: 'Night exam', start: '2026-12-13T23:30:00', end: '2026-12-14T00:30:00' }];
+  for (const [at, refresh] of [['2026-12-13T23:50:00', 2400], ['2026-12-14T00:10:00', 1200]]) {
+    const vm = buildViewModel({ exams }, DEFAULT_CONFIG, new Date(at + '+07:00'));
+    const { groups } = JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz));
+    assert.equal(groups[0].rows[0].title, 'Night exam');
+    assert.equal(groups[0].rows[0].active, true);
+    assert.equal(vm.resolvedView, 'exams');
+    assert.equal(vm.nextExam.daysLeft, 0);
+    assert.equal(vm.refreshAfterSec, refresh);
+  }
+  const ended = buildViewModel({ exams }, DEFAULT_CONFIG, new Date('2026-12-14T00:30:00+07:00'));
+  assert.deepEqual(ended.upcomingExams, []);
 });
 
 test('config: dot-key updates persist and reload cleanly', () => {
@@ -287,7 +303,7 @@ test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day mode
   assert.deepEqual(fourDay.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19']);
   assert.deepEqual(fourDay.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3']);
   assert.equal(groupsAt('2026-12-12T12:00:00', { agendaMode: '4' })[3].rows[0].title, 'Course 4');
-  assert.equal(groupsAt('2026-12-12T12:00:00', { legacyAgenda: true }).length, 2);
+  assert.equal(groupsAt('2026-12-12T12:00:00', { agendaMode: 'legacy' }).length, 2);
   const doneGroups = groupsAt('2026-12-20T15:00:00');
   assert.equal(doneGroups[0].empty, 'No more classes today');
   assert.deepEqual(doneGroups.map(g => Boolean(g.next)), [false, false]);
@@ -1381,10 +1397,11 @@ test('sync: recovers from corrupt auth-state.json and handles semester-break wee
   const nextTermWeek = offsetCalendarDate(monday, 7);
   const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1, collectExams: false } });
 
-  for (const scenario of ['from-prev-term', 'already-next-term', 'invalid-origins']) {
+  for (const scenario of ['from-prev-term', 'already-next-term', 'invalid-origins', 'invalid-cookie']) {
     if (scenario === 'invalid-origins') {
       fs.writeFileSync(authPath, '{"cookies":[],"origins":"bad"}');
     }
+    if (scenario === 'invalid-cookie') fs.writeFileSync(authPath, '{"cookies":[{}],"origins":[]}');
     let switched = scenario !== 'from-prev-term';
     let receivedStorageState = 'unset';
     let authExistsAtLaunch = true;
@@ -1422,6 +1439,9 @@ test('sync: recovers from corrupt auth-state.json and handles semester-break wee
     };
     const openBrowser = (_opts, run) => run({
       async newContext(ctxOpts) {
+        if (scenario === 'invalid-cookie' && ctxOpts.storageState) {
+          throw new Error('browser.newContext: storageState.cookies[0].name: expected string, got undefined');
+        }
         receivedStorageState = ctxOpts.storageState;
         authExistsAtLaunch = fs.existsSync(authPath);
         return {
@@ -1435,7 +1455,7 @@ test('sync: recovers from corrupt auth-state.json and handles semester-break wee
     const res = await runPortalSync({ config, secrets: {}, openBrowser });
     assert.equal(res.ok, true, `${scenario}: ${res.error}`);
     assert.deepEqual(res.store.weeks.map(w => w.from), [nextTermWeek]);
-    if (scenario === 'from-prev-term' || scenario === 'invalid-origins') {
+    if (scenario !== 'already-next-term') {
       assert.equal(receivedStorageState, undefined, `${scenario}: auth-state.json should be ignored`);
       assert.equal(authExistsAtLaunch, false, `${scenario}: auth-state.json should be unlinked`);
       assert.deepEqual(JSON.parse(fs.readFileSync(authPath, 'utf8')).cookies[0].name, 'sid');

@@ -76,7 +76,12 @@ int main() {
   tracker.onEdge(false, 1125, presses);
   assert(presses.pop() == 116);
   assert(presses.pop() == 0);
-  assert(isTimedOut(menu, 721 + TimeoutMs));
+  tracker.sync(false, 2000);
+  tracker.onEdge(true, 2050, presses);
+  tracker.onEdge(false, 2100, presses);
+  assert(!presses.empty() && presses.pop() == 50 && presses.empty());
+  assert(!isTimedOut(menu, 724 + TimeoutMs - 1));
+  assert(isTimedOut(menu, 724 + TimeoutMs));
 
   using namespace ScheduleView;
   const std::string base = R"({"version":1,"selectedDay":0,"title":"Dec","count":"1 Class","sync":"Sync 12:00","days":["M","T","W","T","F","S","S"],"next":null,)";
