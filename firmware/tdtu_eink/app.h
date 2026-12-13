@@ -403,7 +403,7 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
     return false;
   }
   invalidatePanelSchedule();
-  ScopedRgbLed epdLed(true, 24, 16, 0);
+  ScopedRgbLed epdLed(!menuState.active, 24, 16, 0);
   const bool usePartial = (mode == FrameCache::RefreshMode::Partial);
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, !usePartial, 2, false);
@@ -624,7 +624,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
         if (native && settings.view <= 1 && cfgWeekOffset == 0) {
           viewCache.touch(settings.view, validUntil);
         }
-        if (errorOverlayVisible && hasBaseSchedule) {
+        if ((errorOverlayVisible || !panelFrame.valid) && hasBaseSchedule) {
           const uint8_t savedView = panelView;
           const uint8_t savedWeek = panelWeek;
           drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0);
@@ -632,7 +632,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
           panelWeek = savedWeek;
           errorOverlayVisible = false;
           lastErrorSig = 0;
-          Serial.println("[epd] 304 Not Modified, cleared error overlay");
+          Serial.println(partial ? "[epd] 304 Not Modified, restored schedule" : "[epd] 304 Not Modified, full restored schedule");
         } else {
           Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
         }
@@ -848,16 +848,16 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   }
   const bool intervalChanged = settings.intervalSec != prevIntervalSec;
   menuState.active = false;
+  panelFrame.invalidate();
   if (runClean) cleanScreen();
   if (forceRefresh) viewCache.clear();
-  const bool partial = !(cfgFullOnSwitch && (viewChanged || weekChanged));
   if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
-      settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, partial)) {
+      settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, false)) {
     if (intervalChanged) nextRefreshAt = millis() + clampSleepSec(settings.intervalSec) * 1000;
     return;
   }
   const uint32_t delaySec = ensureWifi()
-    ? refreshFrame(forceRefresh, partial)
+    ? refreshFrame(forceRefresh, false)
     : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
   nextRefreshAt = millis() + delaySec * 1000;
 }
