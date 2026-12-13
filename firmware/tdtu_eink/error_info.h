@@ -154,4 +154,19 @@ inline Message classify(Kind kind, int httpCode, const char* serverCode, const c
   out.retrySec = clampRetrySec(retryAfterSec, fallbackSec, minSec, maxSec);
   return out;
 }
+
+inline uint32_t signature(const Message& msg) {
+  uint32_t hash = 2166136261UL;
+  auto feed = [&](const char* s) {
+    for (size_t i = 0; s && s[i]; ++i) {
+      hash ^= static_cast<unsigned char>(s[i]);
+      hash *= 16777619UL;
+    }
+    hash ^= 0xFFU;
+    hash *= 16777619UL;
+  };
+  feed(msg.title);
+  feed(msg.detail);
+  return hash ? hash : 1UL;
+}
 } // namespace ErrorInfo

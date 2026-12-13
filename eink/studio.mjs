@@ -27,7 +27,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({
 const connectingWords = new Set(['a', 'an', 'and', 'for', 'in', 'of', 'the', 'to', 'with']);
 const conventionalShortNames = new Map([['database management systems', 'DBMS']]);
 
-function withoutAccents(name) {
+export function withoutAccents(name) {
   return name.normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replaceAll('Đ', 'D');
 }
 
@@ -90,7 +90,8 @@ const AGENDA_MAX_DAYS = 5;
 const AGENDA_MAX_ROWS = 7;
 
 export function agendaLayout(days, rows, emptyGroups = 0) {
-  if (days < 1 || days > AGENDA_MAX_DAYS || rows < 0 || rows > AGENDA_MAX_ROWS) {
+  if (days < 1 || days > AGENDA_MAX_DAYS || rows < 0 || rows > AGENDA_MAX_ROWS ||
+      emptyGroups < 0 || emptyGroups > days || (rows > 0 && days - emptyGroups <= 0)) {
     return { fits: false };
   }
   if (rows === 0) {

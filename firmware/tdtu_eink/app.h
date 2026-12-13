@@ -55,6 +55,7 @@ static int8_t pendingPrefetchView = -1;
 static uint32_t prefetchDueAt = 0;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static RTC_DATA_ATTR uint8_t panelWeek = 255;
+static RTC_DATA_ATTR uint32_t lastErrorSig = 0;
 static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
 
 static uint32_t clampSleepSec(long raw) {
@@ -416,6 +417,7 @@ static bool drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
 static void cleanScreen() {
   invalidatePanelSchedule();
   clearBaseSchedule();
+  lastErrorSig = 0;
   SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);
   display.init(115200, true, 2, false);
   display.setRotation(0);
@@ -440,6 +442,11 @@ static ErrorInfo::Message makeError(ErrorInfo::Kind kind, int httpCode = 0,
 }
 
 static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
+  const uint32_t sig = ErrorInfo::signature(err);
+  if (!panelFrame.valid && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && sig == lastErrorSig) {
+    Serial.println("[epd] error banner unchanged across deep sleep, skipping refresh");
+    return;
+  }
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
   if (!canvas.getBuffer()) {
     Serial.println("[epd] could not allocate error overlay buffer");
@@ -454,11 +461,12 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   const uint8_t savedView = panelView;
   const uint8_t savedWeek = panelWeek;
   drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0);
-  if (hasBaseSchedule) {
+  if (hasBaseSchedule && savedView != 255) {
     panelView = savedView;
     panelWeek = savedWeek;
   }
   errorOverlayVisible = true;
+  lastErrorSig = sig;
 }
 
 static uint32_t failedFetch(const ErrorInfo::Message& err) {
@@ -469,11 +477,11 @@ static uint32_t failedFetch(const ErrorInfo::Message& err) {
   }
   refreshStatus = refreshStatusBuf;
   Serial.printf("[err] %s | %s (retry=%lus)\n", err.title, err.detail, static_cast<unsigned long>(err.retrySec));
-  fetchErrorBlinkAt = millis();
-  fetchErrorBlink = true;
   if (!menuState.active && !setupApMode) {
     drawErrorOverlayOnPanel(err);
   }
+  fetchErrorBlinkAt = millis();
+  fetchErrorBlink = true;
   return err.retrySec;
 }
 
@@ -577,6 +585,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
               memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
               hasBaseSchedule = true;
               errorOverlayVisible = false;
+              lastErrorSig = 0;
             } else {
               Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
               failKind = ErrorInfo::Kind::InvalidSchedule;
@@ -586,6 +595,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
             memcpy(baseScheduleFrame, frameBuffer, EPD_BUF_SIZE);
             hasBaseSchedule = true;
             errorOverlayVisible = false;
+            lastErrorSig = 0;
             frameOk = true;
           }
           if (frameOk) {
@@ -612,6 +622,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
           panelView = savedView;
           panelWeek = savedWeek;
           errorOverlayVisible = false;
+          lastErrorSig = 0;
           Serial.println("[epd] 304 Not Modified, cleared error overlay");
         } else {
           Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
@@ -685,6 +696,7 @@ static bool drawCachedView(uint8_t view, bool partial = true) {
   memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
   hasBaseSchedule = true;
   errorOverlayVisible = false;
+  lastErrorSig = 0;
   if (slot->etag[0] && (prefs.getString("jsonEtag", "") == slot->etag || prefs.putString("jsonEtag", slot->etag))) {
     panelView = view;
     panelWeek = 0;
@@ -817,10 +829,7 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
       settings = menuState.draft;
       cfgWeekOffset = menuState.weekOffset;
       cfgFullOnSwitch = menuState.fullOnSwitch;
-      if (viewChanged || weekChanged || themeOrRotChanged) {
-        invalidatePanelSchedule();
-        clearBaseSchedule();
-      }
+      if (viewChanged || weekChanged || themeOrRotChanged) invalidatePanelSchedule();
       if (themeOrRotChanged) panelFrame.invalidate();
       Serial.println("[menu] settings saved");
     } else {
@@ -883,7 +892,6 @@ static void handleBootButton() {
         settings = updated;
         cfgWeekOffset = 0;
         invalidatePanelSchedule();
-        clearBaseSchedule();
       } else {
         refreshStatus = "Could not save the display view.";
         Serial.println("[nvs] could not save display view");
@@ -953,7 +961,10 @@ void setup() {
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BOOT_BUTTON_PIN), onBootButtonChange, CHANGE);
   setRgbLed(0, 0, 0);
-  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) invalidatePanelSchedule();
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+    invalidatePanelSchedule();
+    lastErrorSig = 0;
+  }
   if (!prefs.begin("eink", false)) {
     Serial.println("[nvs] prefs.begin failed");
   }

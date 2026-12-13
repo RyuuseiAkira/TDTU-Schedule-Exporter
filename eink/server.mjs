@@ -8,7 +8,7 @@ import { applyMutableConfigPatch, loadConfig, loadPersistedConfig, persistConfig
 import { renderFrame } from './renderer.mjs';
 import { buildViewModel, nowParts } from './schedule-logic.mjs';
 import { loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
-import { buildStudioPayload } from './studio.mjs';
+import { buildStudioPayload, withoutAccents } from './studio.mjs';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap on JSON POSTs
 const MAX_FIRMWARE_BYTES = 16 * 1024 * 1024;
@@ -70,11 +70,7 @@ function parseWeekParam(url) {
 }
 
 function asciiHeader(value, maxLen = 64) {
-  return String(value ?? '')
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
+  return withoutAccents(String(value ?? ''))
     .replace(/[^\x20-\x7E]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -82,6 +78,7 @@ function asciiHeader(value, maxLen = 64) {
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
+  if (res.headersSent || res.writableEnded) return;
   const body = Buffer.from(JSON.stringify(data) + '\n', 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -264,7 +261,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
             ? 'PORTAL_BLOCKED'
             : store.syncStatus === 'error'
               ? 'SYNC_FAILED'
-              : 'AWAITING_SYNC';
+              : (store.syncStatus === 'ok' && Number.isFinite(lastSync))
+                ? 'STALE_SCHEDULE'
+                : 'AWAITING_SYNC';
           return sendError(res, 503, readyCode, 'Schedule sync is missing, failed or stale', { 'Retry-After': '60' });
         }
         try {
@@ -329,15 +328,16 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         } else {
           frame = await getFreshFrame({ view, weekOffset, store });
         }
+        const syncErrorHeader = (store.syncStatus === 'blocked' || store.syncStatus === 'error')
+          ? asciiHeader(store.lastError, 64)
+          : '';
         const headers = {
           'ETag': frame.etag,
           'X-Refresh-After': String(secondsUntilRefresh(frame)),
           'X-Display-Mode': frame.mode,
           'X-Firmware-Version': state.config.firmware.version,
           'X-Sync-Status': store.syncStatus || 'idle',
-          ...((store.syncStatus === 'blocked' || store.syncStatus === 'error')
-            ? { 'X-Sync-Error': asciiHeader(store.lastError, 64) }
-            : {}),
+          ...(syncErrorHeader ? { 'X-Sync-Error': syncErrorHeader } : {}),
           'Cache-Control': 'no-cache'
         };
         const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
@@ -490,7 +490,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
       );
       const extraHeaders = err?.retryAfterSec ? { 'Retry-After': String(err.retryAfterSec) } : {};
       console.error(`[http] ${method} ${pathname} -> ${status}:`, err?.message || err);
-      return sendError(res, status, code, err?.message || 'Internal error', extraHeaders);
+      const clientMessage = status >= 500 && !err?.status ? 'Internal server error' : (err?.message || 'Internal error');
+      return sendError(res, status, code, clientMessage, extraHeaders);
     }
   });
   server.headersTimeout = 15_000;

@@ -331,4 +331,12 @@ int main() {
 
   m = classify(Kind::CacheMismatch, 304, "", "", 0, 300, 15, 28800);
   assert(strcmp(m.title, "CACHE OUT OF SYNC") == 0 && m.retrySec == 30);
+
+  const auto sig1 = signature(m);
+  const auto sig2 = signature(m);
+  const auto wifiMsg = classify(Kind::WifiOffline, 0, "", "", 0, 300, 15, 28800);
+  assert(sig1 != 0 && sig1 == sig2 && sig1 != signature(wifiMsg));
+  Message diffDetail = m;
+  diffDetail.detail[0] = 'X';
+  assert(signature(diffDetail) != sig1);
 }

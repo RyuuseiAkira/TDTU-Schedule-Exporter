@@ -24,43 +24,65 @@ inline int width(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text) {
   return u8g2.getUTF8Width(text);
 }
 
-inline const char* line(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
-                       int x, int y, int available, uint16_t color = Ink, bool wrap = false) {
+inline const char* fitLine(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
+                           int available, char* out, size_t outSize,
+                           bool wrap = false, bool ellipsize = false) {
+  if (!out || outSize == 0) return "";
+  out[0] = '\0';
+  if (!text) return "";
+  while (*text == ' ') ++text;
+  if (!*text) return "";
+
   u8g2.setFont(font);
-  u8g2.setFontMode(1);
-  u8g2.setForegroundColor(color);
-  char buf[204];
   int len = 0;
-  while (text[len] && len < 200) {
-    buf[len] = text[len];
-    buf[len + 1] = '\0';
-    if (u8g2.getUTF8Width(buf) > available) break;
+  while (text[len] && static_cast<size_t>(len + 1) < outSize) {
+    out[len] = text[len];
+    out[len + 1] = '\0';
+    if (u8g2.getUTF8Width(out) > available) {
+      out[len] = '\0';
+      break;
+    }
     ++len;
   }
-  buf[len] = '\0';
 
-  if (text[len] && !wrap) {
+  if (text[len] && !wrap && ellipsize) {
+    if (len > static_cast<int>(outSize) - 4) len = static_cast<int>(outSize) - 4;
+    if (len < 0) len = 0;
+    while (len > 0 && out[len - 1] == ' ') --len;
     while (len > 0) {
-      memcpy(buf + len, "...", 4);
-      if (u8g2.getUTF8Width(buf) <= available) break;
+      memcpy(out + len, "...", 4);
+      if (u8g2.getUTF8Width(out) <= available) break;
       --len;
+      while (len > 0 && out[len - 1] == ' ') --len;
     }
     if (len == 0) {
-      if (u8g2.getUTF8Width("...") <= available) memcpy(buf, "...", 4);
-      else buf[0] = '\0';
+      if (outSize >= 4 && u8g2.getUTF8Width("...") <= available) memcpy(out, "...", 4);
+      else out[0] = '\0';
     }
   } else if (text[len] && text[len] != ' ') {
     for (int split = len; split > 0; --split) {
       if (text[split - 1] == ' ') {
         len = split - 1;
-        buf[len] = '\0';
         break;
       }
     }
   }
-  u8g2.drawUTF8(x, y, buf);
+  if (!text[len] || !ellipsize) {
+    while (len > 0 && out[len - 1] == ' ') --len;
+    out[len] = '\0';
+  }
   const char* end = text + len;
   while (*end == ' ') ++end;
+  return end;
+}
+
+inline const char* line(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
+                        int x, int y, int available, uint16_t color = Ink, bool wrap = false) {
+  u8g2.setFontMode(1);
+  u8g2.setForegroundColor(color);
+  char buf[204];
+  const char* end = fitLine(u8g2, font, text, available, buf, sizeof(buf), wrap, !wrap);
+  u8g2.drawUTF8(x, y, buf);
   return end;
 }
 
@@ -292,63 +314,6 @@ inline bool draw(GFXcanvas1& canvas, const char* payload, size_t length, bool we
   else agenda(canvas, u8g2, field(root.get(), "groups"));
   return true;
 }
-inline const char* wrapErrorLine(U8G2_FOR_ADAFRUIT_GFX& u8g2, Font font, const char* text,
-                                 int maxW, char* out, size_t outSize, bool ellipsize) {
-  if (!out || outSize == 0) return "";
-  out[0] = '\0';
-  if (!text) return "";
-  while (*text == ' ') ++text;
-  if (!*text) return "";
-
-  u8g2.setFont(font);
-  int len = 0;
-  while (text[len] && static_cast<size_t>(len + 1) < outSize) {
-    out[len] = text[len];
-    out[len + 1] = '\0';
-    if (u8g2.getUTF8Width(out) > maxW) {
-      out[len] = '\0';
-      break;
-    }
-    ++len;
-  }
-
-  if (text[len]) {
-    if (!ellipsize) {
-      if (text[len] != ' ') {
-        for (int split = len; split > 0; --split) {
-          if (text[split - 1] == ' ') {
-            len = split - 1;
-            while (len > 0 && out[len - 1] == ' ') --len;
-            out[len] = '\0';
-            break;
-          }
-        }
-      }
-      while (len > 0 && out[len - 1] == ' ') out[--len] = '\0';
-    } else {
-      if (len > static_cast<int>(outSize) - 4) len = static_cast<int>(outSize) - 4;
-      if (len < 0) len = 0;
-      while (len > 0 && out[len - 1] == ' ') --len;
-      while (len > 0) {
-        memcpy(out + len, "...", 4);
-        if (u8g2.getUTF8Width(out) <= maxW) break;
-        --len;
-        while (len > 0 && out[len - 1] == ' ') --len;
-      }
-      if (len == 0) {
-        if (outSize >= 4 && u8g2.getUTF8Width("...") <= maxW) memcpy(out, "...", 4);
-        else out[0] = '\0';
-      }
-    }
-  } else {
-    while (len > 0 && out[len - 1] == ' ') out[--len] = '\0';
-  }
-
-  const char* next = text + len;
-  while (*next == ' ') ++next;
-  return next;
-}
-
 inline void drawErrorOverlay(GFXcanvas1& canvas, const char* title, const char* detail = "") {
   if (!canvas.getBuffer()) return;
   U8G2_FOR_ADAFRUIT_GFX u8g2;
@@ -371,9 +336,9 @@ inline void drawErrorOverlay(GFXcanvas1& canvas, const char* title, const char* 
   char line1[68]{};
   char line2[68]{};
   if (detail && *detail) {
-    const char* rest = wrapErrorLine(u8g2, BodyRegular, detail, maxTextW, line1, sizeof(line1), false);
+    const char* rest = fitLine(u8g2, BodyRegular, detail, maxTextW, line1, sizeof(line1), true, false);
     if (rest && *rest) {
-      wrapErrorLine(u8g2, BodyRegular, rest, maxTextW, line2, sizeof(line2), true);
+      fitLine(u8g2, BodyRegular, rest, maxTextW, line2, sizeof(line2), false, true);
     }
   }
 

@@ -258,6 +258,8 @@ test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day mode
   assert.equal(agendaLayout(0, 1).fits, false);
   assert.equal(agendaLayout(6, 1).fits, false);
   assert.equal(agendaLayout(1, 8).fits, false);
+  assert.equal(agendaLayout(2, 1, 2).fits, false);
+  assert.equal(agendaLayout(2, 1, -1).fits, false);
   assert.deepEqual(agendaLayout(1, 0), { fits: true, compact: false, headerH: 15, rowH: 36, rowGap: 3, groupGap: 0, inlineEmpty: false });
   assert.deepEqual(agendaLayout(1, 5), { fits: true, compact: false, headerH: 15, rowH: 33, rowGap: 3, groupGap: 0, inlineEmpty: false });
   assert.equal(agendaLayout(1, 6).compact, true);
@@ -1620,7 +1622,23 @@ test('server: structured error codes, Retry-After, ASCII header sanitization, an
   assert.equal(stale304.headers.get('x-sync-status'), 'error');
   assert.equal(stale304.headers.get('x-sync-error'), 'Dong bo that bai Dot thi');
 
-  // 6. Other structured error routes: BAD_IMPORT, INVALID_JSON, NOT_FOUND
+  // Empty lastError omits X-Sync-Error; stale syncStatus==='ok' reports STALE_SCHEDULE
+  fs.writeFileSync(scheduleFile, JSON.stringify({ ...savedStore, syncStatus: 'error', lastError: '' }));
+  const emptyErrRes = await fetch(`${base}/api/schedule.json?view=agenda`, { headers: devHeaders });
+  assert.equal(emptyErrRes.status, 200);
+  assert.equal(emptyErrRes.headers.get('x-sync-status'), 'error');
+  assert.equal(emptyErrRes.headers.get('x-sync-error'), null);
+
+  fs.writeFileSync(scheduleFile, JSON.stringify({
+    ...savedStore,
+    syncStatus: 'ok',
+    lastSuccessAt: '2020-01-01T00:00:00.000Z'
+  }));
+  const readyStale = await fetch(`${base}/api/ready`, { headers: devHeaders });
+  assert.equal(readyStale.status, 503);
+  assert.equal(readyStale.headers.get('x-error-code'), 'STALE_SCHEDULE');
+
+  // 6. Other structured error routes: BAD_IMPORT, INVALID_JSON, NOT_FOUND, and masked 500
   const badImportRes = await fetch(`${base}/api/ingest`, {
     method: 'POST',
     headers: apiHeaders,
@@ -1640,6 +1658,22 @@ test('server: structured error codes, Retry-After, ASCII header sanitization, an
   const notFoundRes = await fetch(`${base}/api/nonexistent`);
   assert.equal(notFoundRes.status, 404);
   assert.equal(notFoundRes.headers.get('x-error-code'), 'NOT_FOUND');
+
+  // Unhandled 500 masks internal exception text from HTTP response while preserving INTERNAL_ERROR
+  fs.mkdirSync(cfgPath, { recursive: true });
+  const crashRes = await fetch(`${base}/api/override`, {
+    method: 'POST',
+    headers: apiHeaders,
+    body: JSON.stringify({ mode: 'auto' })
+  });
+  assert.equal(crashRes.status, 500);
+  assert.equal(crashRes.headers.get('x-error-code'), 'INTERNAL_ERROR');
+  assert.equal(crashRes.headers.get('x-error-message'), 'Internal server error');
+  assert.deepEqual(await crashRes.json(), {
+    ok: false,
+    error: 'Internal server error',
+    code: 'INTERNAL_ERROR'
+  });
 });
 
 test('scraper: runPortalSync persists and returns error codes on partial and fatal errors', async t => {
