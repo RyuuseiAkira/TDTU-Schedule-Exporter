@@ -6,7 +6,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.0**). Xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
+Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.5**). Xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
 
 [Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
 
@@ -230,7 +230,7 @@ Tính năng tự động đăng nhập Student Portal **mặc định tắt** v�
 - **Hai chế độ khoá:**
   - **Mã PIN khoá (khuyên dùng trên máy chung):** Tạo khoá 256-bit bằng **PBKDF2-SHA256 (310.000 vòng lặp)** và salt ngẫu nhiên 16 byte. Khi mở khoá, khoá phiên chỉ giữ trên RAM (`chrome.storage.session`) và tự xoá khi đóng trình duyệt hoặc khi bạn bấm **Khoá ngay**. Khi chạy lấy lịch lúc đang khoá, tiện ích mở hộp thoại nhập PIN kèm nút **Đăng nhập thủ công**.
   - **Tự động mở khoá (không đặt PIN):** Tạo `CryptoKey` AES-GCM-256 **không thể trích xuất (`extractable: false`)** lưu trong IndexedDB của tiện ích (`tdtu-portal-vault`).
-- **Khoá nguồn trang, dừng khi có CAPTCHA/OTP & cầu chì chống khoá tài khoản:** Chỉ điền biểu mẫu trên trang cấp cao nhất có đúng nguồn `https://stdportal.tdtu.edu.vn/login*` và `form.action` trỏ về đúng `https://stdportal.tdtu.edu.vn`. Nếu phát hiện CAPTCHA (reCAPTCHA, hCaptcha, Turnstile, ảnh CAPTCHA) hoặc ô nhập mã OTP, tiện ích dừng ngay lập tức không điền gì cả và đưa tab lên trước để bạn tự xác minh. Nếu một lần tự đăng nhập báo lỗi hoặc quá thời gian chờ (`10s`), cầu chì chống khoá tài khoản sẽ tạm dừng auto-login ngay (chỉ 1 lần thử) cho tới khi bạn bấm **Tiếp tục tự động đăng nhập** hoặc tự đăng nhập thành công.
+- **Khoá nguồn trang, dừng khi có CAPTCHA/OTP & cầu chì chống khoá tài khoản:** Chỉ điền biểu mẫu trên trang cấp cao nhất có đúng nguồn `https://stdportal.tdtu.edu.vn/login*` và `form.action` trỏ về đúng `https://stdportal.tdtu.edu.vn`. Khi có CAPTCHA hoặc OTP, tiện ích dừng tự điền và hiện nút **Mở cổng thông tin sinh viên** trong trang thu thập để bạn tự xác minh. Nếu lần tự đăng nhập báo lỗi hoặc quá thời gian chờ (`10s`), tiện ích tạm dừng tự động đăng nhập cho tới khi bạn bấm **Tiếp tục tự động đăng nhập** hoặc tự đăng nhập thành công.
 - **Mô hình đe doạ thực tế trên máy cá nhân:** Mã hoá cục bộ giúp mật khẩu không bị lộ dưới dạng văn bản thuần trong `storage.local` hay file sao lưu JSON, và chế độ PIN bảo vệ thông tin trên ổ đĩa khi đang khoá. Tuy nhiên, một khi đã mở khoá (hoặc ở chế độ tự động mở khoá không PIN), bất kỳ phần mềm nào có toàn quyền trên phiên đăng nhập hệ điều hành hoặc hồ sơ trình duyệt đang mở đều có thể truy cập bộ nhớ phiên hoặc ngữ cảnh trình duyệt. Hãy luôn đặt mã PIN trên máy dùng chung và xoá thông tin đã lưu khi không còn dùng.
 
 ## Xử lý lỗi thường gặp

@@ -440,17 +440,19 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
   }
 });
 
-test('v7 Task 7: node build.js all --zip emits valid v2.1.0 Chrome & Firefox ZIP archives with forward slashes and target manifests', () => {
+test('Chrome and Firefox ZIP archives use the manifest version and forward-slash paths', () => {
   const { execFileSync } = require('node:child_process');
   const fs = require('node:fs');
   const path = require('node:path');
   const zlib = require('node:zlib');
   const root = path.resolve(__dirname, '..', '..');
+  const { version } = require('../../manifest.json');
+  assert.equal(require('../../package.json').version, version);
 
   execFileSync(process.execPath, [path.join(root, 'build.js'), 'all', '--zip'], { cwd: root, stdio: 'pipe' });
 
   for (const target of ['chrome', 'firefox']) {
-    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-v2.1.0-${target}.zip`);
+    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-v${version}-${target}.zip`);
     assert(fs.existsSync(zipPath), `Expected zip archive at ${zipPath}`);
     const buf = fs.readFileSync(zipPath);
     assert.equal(buf.readUInt32LE(0), 0x04034b50, 'ZIP must start with local file header');
@@ -495,7 +497,7 @@ test('v7 Task 7: node build.js all --zip emits valid v2.1.0 Chrome & Firefox ZIP
     assert(names.includes('manifest.json'), `${target} zip missing manifest.json`);
     assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
     assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
-    assert.equal(manifestJson.version, '2.1.0');
+    assert.equal(manifestJson.version, version);
     if (target === 'chrome') {
       assert.equal(manifestJson.background.service_worker, 'background.js');
     } else {

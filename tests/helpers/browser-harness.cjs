@@ -91,7 +91,11 @@ function installChromeExtensionMock() {
   window.chrome = {
     storage: {
       local: {
-        get: async keys => Object.fromEntries([keys].flat().map(key => [key, JSON.parse(localStorage.getItem(key) || 'null')])),
+        get: async keys => {
+          const names = [keys].flat();
+          if (sessionStorage.getItem('failSettingsRead') && names.includes('settings')) throw Error('Settings read failed');
+          return Object.fromEntries(names.map(key => [key, JSON.parse(localStorage.getItem(key) || 'null')]));
+        },
         set: async object => {
           if (window.failSave) throw Error('Storage failed');
           for (const key in object) {
@@ -123,7 +127,16 @@ function installChromeExtensionMock() {
       openOptionsPage: () => {},
       getURL: url => '/' + url,
       sendMessage: async msg => {
+        if (msg?.type === 'diagnostics:record') {
+          const { recordDiagnostic } = await import('/lib/diagnostics.mjs');
+          return { saved: await recordDiagnostic(msg.event, msg.count) };
+        }
+        if (msg?.type === 'diagnostics:read') {
+          const { readDiagnostics } = await import('/lib/diagnostics.mjs');
+          return { entries: await readDiagnostics() };
+        }
         if (msg?.type === 'collection:open-tab') {
+          if (sessionStorage.getItem('missingCollectionWorker')) return undefined;
           return { tab: await chrome.tabs.create({ url: msg.url, active: msg.active }) };
         }
         if (window.failMessage) throw Error('No worker');
@@ -248,31 +261,25 @@ function installChromeExtensionMock() {
   ];
   window.autoLoginCalls = [];
   window.tabEventLog = [];
+  const getLocal = chrome.storage.local.get;
+  const setLocal = chrome.storage.local.set;
   chrome.storage.local.get = async keys => {
     const list = [keys].flat();
-    const out = {};
-    for (const k of list) {
-      if (k === 'settings') out.settings = window.collectionSettings;
-      else if (k === 'syncHistory') out.syncHistory = window.collectionSyncHistory;
-      else if (k === 'portalVault') out.portalVault = JSON.parse(localStorage.getItem('portalVault') || 'null');
-      else if (k === 'cachedSchedule') out.cachedSchedule = JSON.parse(localStorage.getItem('cachedSchedule') || 'null');
-      else out[k] = null;
-    }
+    const out = await getLocal(keys);
+    if (list.includes('settings')) out.settings = window.collectionSettings;
+    if (list.includes('syncHistory')) out.syncHistory = window.collectionSyncHistory;
     return out;
   };
-  chrome.storage.local.set = async obj => {
-    if (obj.settings) {
-      window.collectionSettings = obj.settings;
-      listeners.forEach(fn => fn({ settings: { newValue: obj.settings } }, 'local'));
+  chrome.storage.local.set = async ({ settings, syncHistory, ...stored }) => {
+    if (settings) {
+      window.collectionSettings = settings;
+      listeners.forEach(fn => fn({ settings: { newValue: settings } }, 'local'));
     }
-    if (obj.syncHistory) {
-      window.collectionSyncHistory = obj.syncHistory;
-      listeners.forEach(fn => fn({ syncHistory: { newValue: obj.syncHistory } }, 'local'));
+    if (syncHistory) {
+      window.collectionSyncHistory = syncHistory;
+      listeners.forEach(fn => fn({ syncHistory: { newValue: syncHistory } }, 'local'));
     }
-    if ('portalVault' in obj) {
-      localStorage.setItem('portalVault', JSON.stringify(obj.portalVault));
-      listeners.forEach(fn => fn({ portalVault: { newValue: obj.portalVault } }, 'local'));
-    }
+    await setLocal(stored);
   };
   chrome.storage.local.remove = async keys => {
     for (const k of [keys].flat()) {
@@ -287,11 +294,11 @@ function installChromeExtensionMock() {
 
   const review = location.pathname === '/collection.html';
   const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
-  const timetable = { id: 2, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+  const timetable = { id: 2, openerTabId: portal.id, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
   const examTab = { id: 7, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
   const stale = { ...timetable, id: 5 };
   const fallback = { ...timetable, id: 6 };
-  const probe = { id: 8, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
+  const probe = { id: 8, url: 'about:blank', status: 'complete' };
   const surveyUrl = 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx';
   const surveyMode = sessionStorage.getItem('surveyMode');
   const examFastSession = () => sessionStorage.getItem('examSession') === '1';
@@ -325,10 +332,10 @@ function installChromeExtensionMock() {
         if (surveyMode === 'wait') fallback.url = surveyUrl;
         return fallback;
       }
-      if (url !== 'https://stdportal.tdtu.edu.vn' || (!active && !window.collectionSettings.autoPortalLogin)) {
+      if (url !== 'https://stdportal.tdtu.edu.vn' || active) {
         throw Error('Expected the portal sign-in tab, got ' + url);
       }
-      if (sessionStorage.getItem('examSession') === '0') portal.url = probe.url;
+      if (sessionStorage.getItem('examSession') === '0') portal.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
       loginTabOpen = true;
       window.tabEventLog.push('create:' + portal.id + ':' + url);
       return portal;
@@ -416,6 +423,7 @@ function installChromeExtensionMock() {
         await new Promise(resolve => setTimeout(resolve, 180));
       }
       if (args[0] === 'signIn') return [{ result: portal.url.includes('/Login/') }];
+      if (args[0] === 'signInLink') return [{ result: false }];
       if (args[0] === 'portal') portalOpened = true;
       if (args[0] === 'weekly') weekly = true;
       if (args[0] === 'jump') return [{ result: false }];
@@ -441,7 +449,7 @@ function installChromeExtensionMock() {
   const sendMessage = chrome.runtime.sendMessage;
   let pendingSyncTimer = null;
   chrome.runtime.sendMessage = async message => {
-    if (message.type === 'schedule:cache-save' || message.type === 'collection:open-tab') return sendMessage(message);
+    if (['schedule:cache-save', 'collection:open-tab', 'diagnostics:record'].includes(message.type)) return sendMessage(message);
     window.batch = message;
     if (message.type === 'sync:preview') {
       const allEvs = (message.weeks || []).flatMap(w => w.events || []);

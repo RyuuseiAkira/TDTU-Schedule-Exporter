@@ -144,11 +144,12 @@
   <section id="portal">
     <h2><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.portalSectionTitle">Collection &amp; Student Portal</span></h2>
     <p class="hint"><span data-i18n="settings.portalSectionHint">Configure automatic multi-week collection, optional encrypted portal sign-in, and cache alerts.</span></p>
-    <label class="filter-toggle" for="automaticTimetable"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Read consecutive weeks starting with the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+    <label class="filter-toggle" for="automaticTimetable"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Start from the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+    <label class="filter-toggle" for="showPastSemesters"><span><strong data-i18n="settings.showPastSemesters">Show past semesters</strong><small data-i18n="settings.showPastSemestersHint">Include past semesters in the Classes and Exams pickers.</small></span><input type="checkbox" id="showPastSemesters" role="switch"></label>
     <div class="filter-setting" id="weeksSetting">
       <div class="filter-setting-copy">
         <label for="weeksToCollect" data-i18n="settings.weeksLabel">Weeks to collect</label>
-        <small id="weeksHint" data-i18n="settings.weeksHint">Choose between 1 and 20 consecutive weeks (whole semester supported).</small>
+        <small id="weeksHint" data-i18n="settings.weeksHint">Choose 1 to 20 weeks. Collection continues into the next semester when available.</small>
       </div>
       <div class="stepper">
         <button type="button" id="weeksDec" class="stepper-btn" aria-label="Decrease weeks" data-i18n-aria-label="settings.weeksDec" title="Decrease weeks" data-i18n-title="settings.weeksDec"><span data-icon="minus" aria-hidden="true"></span></button>
@@ -379,6 +380,7 @@
     <div class="backup-actions">
       <button type="button" class="btn" id="exportSettingsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.exportBtn">Export settings (.json)</span></button>
       <button type="button" class="btn" id="importSettingsBtn"><span data-icon="upload" aria-hidden="true"></span><span data-i18n="settings.importBtn">Import settings (.json)</span></button>
+      <button type="button" class="btn" id="downloadDiagnosticsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.diagnosticsDownload">Download diagnostic log</span></button>
       <input type="file" id="importSettingsFile" accept="application/json,.json" hidden>
     </div>
     <div id="reset-section" class="reset-footer">

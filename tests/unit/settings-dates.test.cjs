@@ -14,6 +14,47 @@ const modPromise = (async () => {
   return { config, settings, shared, exp, scheduleUi };
 })();
 
+test('diagnostics bounds concurrent writes and records only approved fields', async t => {
+  const { readDiagnostics, recordDiagnostic } = await import('../../lib/diagnostics.mjs');
+  const storage = globalThis.chrome.storage.local;
+  const session = globalThis.chrome.storage.session;
+  const data = {};
+  const volatile = {};
+  let full = false;
+  t.mock.method(storage, 'get', async key => ({ [key]: data[key] }));
+  t.mock.method(storage, 'set', async values => {
+    if (full) throw new Error('QUOTA_BYTES');
+    Object.assign(data, values);
+  });
+  t.mock.method(session, 'get', async key => ({ [key]: volatile[key] }));
+  const releaseSessionWrite = Promise.withResolvers();
+  t.mock.method(session, 'set', async values => {
+    await releaseSessionWrite.promise;
+    Object.assign(volatile, values);
+  });
+  await Promise.all(Array.from({ length: 105 }, (_, i) => recordDiagnostic('collection.classes-read', i)));
+  assert.equal(await recordDiagnostic('https://portal.invalid/?Token=private'), false);
+  await recordDiagnostic('settings.load-failed', 'private value');
+  const entries = await readDiagnostics();
+  assert.equal(entries.length, 100);
+  assert.equal(entries[0].count, 6);
+  assert.equal(entries.at(-2).count, 104);
+  assert.deepEqual(Object.keys(entries.at(-1)), ['ts', 'event']);
+
+  full = true;
+  const saved = recordDiagnostic('collection.cache-unavailable');
+  let exported = false;
+  const download = readDiagnostics().then(logs => { exported = true; return logs; });
+  await new Promise(setImmediate);
+  assert.equal(exported, false, 'The download must wait for a previously queued write');
+  releaseSessionWrite.resolve();
+  assert.equal(await saved, true);
+  assert.equal(volatile.diagnosticLog[0].event, 'collection.cache-unavailable');
+  const fallbackEntries = await download;
+  assert.equal(fallbackEntries.length, 100);
+  assert.equal(fallbackEntries.at(-1).event, 'collection.cache-unavailable');
+});
+
 test('Schema v6 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
   const { config, settings } = await modPromise;
   for (const key of ['constructor', '__proto__', 'toString']) {

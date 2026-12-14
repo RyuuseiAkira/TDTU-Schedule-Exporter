@@ -760,6 +760,17 @@ test('Task 2: computeClassSyncPlan does NOT delete existing events outside [rang
   });
   assert.deepEqual(plan.remove, [inRangeStaleId]);
   assert.equal(plan.counts.deleted, 1);
+  const sharedWeek = existingMap.get(inRangeStaleId);
+  sharedWeek.extendedProperties = { private: {
+    tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuSubject: prep.items[0].subjectKey
+  } };
+  const partial = await sync.planClassSync({
+    prepared: { ...prep, complete: false },
+    apiCall: async () => ({ items: [sharedWeek] })
+  });
+  assert.deepEqual(partial.remove, []);
+  assert.deepEqual(partial.patch, []);
+  assert.equal(partial.counts.created, 1);
 });
 
 test('Task 2: readCachedAuth clears stale memoryAuth and returns null when storage.session.get returns {}', async () => {

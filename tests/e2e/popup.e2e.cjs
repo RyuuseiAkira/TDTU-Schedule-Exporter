@@ -68,7 +68,21 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), true);
       await noOverflow();
       await page.screenshot({ path: path.join(outDir, `popup-auto-${language}.png`), fullPage: true });
+      await page.evaluate(() => {
+        const save = chrome.storage.local.set;
+        const gate = new Promise(resolve => { window.finishModeSave = resolve; });
+        chrome.storage.local.set = async data => {
+          if ('settings' in data) {
+            await gate;
+            chrome.storage.local.set = save;
+          }
+          return save(data);
+        };
+      });
       await page.locator('#modeManualBtn').click();
+      assert(await page.locator('#fetchBtn').isDisabled());
+      await page.evaluate(() => window.finishModeSave());
+      await page.locator('#modeManualBtn[aria-pressed="true"]').waitFor();
       assert.equal(await page.locator('#modeManualBtn').getAttribute('aria-pressed'), 'true');
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), false);
       checks++;

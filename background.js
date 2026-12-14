@@ -4,6 +4,7 @@ import { PORTAL_URL, SCHEDULE_URL } from './lib/config.mjs';
 import { tr } from './lib/i18n.mjs';
 import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
 import { saveCachedSchedule } from './lib/schedule-cache.mjs';
+import { readDiagnostics, recordDiagnostic } from './lib/diagnostics.mjs';
 import {
   clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
   readCachedAuth, testCalendarConnection, writeCachedAuth
@@ -215,12 +216,24 @@ function isAllowedSender(sender, pages) {
 }
 
 ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'diagnostics:record') {
+    if (!isAllowedSender(sender, ['options.html', 'popup.html', 'collection.html'])) return false;
+    recordDiagnostic(message.event, message.count).then(saved => sendResponse({ saved }));
+    return true;
+  }
+
+  if (message?.type === 'diagnostics:read') {
+    if (!isAllowedSender(sender, ['options.html'])) return false;
+    readDiagnostics().then(entries => sendResponse({ entries }), () => sendResponse({ entries: null }));
+    return true;
+  }
+
   if (message?.type === 'collection:open-tab') {
     if (!isAllowedSender(sender, ['collection.html']) || !Number.isInteger(sender.tab?.id)) return false;
-    const { url, active } = message;
+    const { url } = message;
     if (![PORTAL_URL, SCHEDULE_URL + '/tkb2.aspx', SCHEDULE_URL + '/xemlichthi.aspx'].includes(url)) return false;
     (async () => {
-      const tab = await ext.tabs.create({ url, active: Boolean(active), windowId: sender.tab.windowId });
+      const tab = await ext.tabs.create({ url, active: false, windowId: sender.tab.windowId });
       try {
         await trackCollectionTab(tab.id, sender.tab.id);
         return { tab };

@@ -16,6 +16,7 @@ import {
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule } from './lib/analytics.mjs';
 import { coversToday, requestCachedScheduleSave } from './lib/schedule-cache.mjs';
+import { reportDiagnostic } from './lib/diagnostics.mjs';
 import {
   renderPopupExamView, renderPopupScheduleView, renderStaleNotice, renderUpNextCard
 } from './lib/popup-cards.mjs';
@@ -33,6 +34,7 @@ let examSchedule = null;
 let activePage = 'outside';
 let lastOverlapCount = 0;
 let isReadingSchedule = false;
+let isSavingMode = false;
 let selectedDayKey = null;
 let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
@@ -210,20 +212,31 @@ function renderSchedule(all) {
 
 function syncModeToggleUI() {
   const auto = Boolean(SETTINGS.automaticTimetable);
-  const busy = isReadingSchedule || syncCtrl.isRunning();
+  const busy = isReadingSchedule || isSavingMode || syncCtrl.isRunning();
   els.modeAutoBtn.setAttribute('aria-pressed', String(auto));
   els.modeManualBtn.setAttribute('aria-pressed', String(!auto));
   els.modeAutoBtn.disabled = busy;
   els.modeManualBtn.disabled = busy;
+  els.fetchBtn.disabled = busy;
+  els.staleCacheRefreshBtn.disabled = busy;
   els.autoWeeksBadge.hidden = !auto || activePage === 'exam';
   els.autoWeeksBadge.textContent = tr('popup.autoWeeksBadge', { count: SETTINGS.weeksToCollect });
 }
 
 async function setPopupAutoMode(enabled) {
-  if (isReadingSchedule || syncCtrl.isRunning() || Boolean(SETTINGS.automaticTimetable) === enabled) return;
-  SETTINGS.automaticTimetable = enabled;
+  if (isReadingSchedule || isSavingMode || syncCtrl.isRunning() || Boolean(SETTINGS.automaticTimetable) === enabled) return;
+  isSavingMode = true;
   syncModeToggleUI();
-  await saveSettings(SETTINGS).catch(() => {});
+  try {
+    await saveSettings({ ...SETTINGS, automaticTimetable: enabled });
+  } catch {
+    reportDiagnostic('settings.save-failed');
+    setStatus('error', tr('settings.saveFailed'));
+    return;
+  } finally {
+    isSavingMode = false;
+    syncModeToggleUI();
+  }
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   if (tab?.url) activePage = schedulePage(tab.url);
   hideGuideMessage();
@@ -365,7 +378,7 @@ function selectScheduleDay(key) {
 }
 
 async function handleFetchClick() {
-  if (els.fetchBtn.disabled) return;
+  if (isSavingMode || els.fetchBtn.disabled) return;
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   activePage = schedulePage(tab ? tab.url : '');
   if (SETTINGS.automaticTimetable) {
@@ -447,7 +460,7 @@ async function handleFetchClick() {
     const verified = isValidIsoDate(from) && last === offsetCalendarDate(from, 6) && data.length === scraped.length &&
       data.every(cls => cls.exactDate && cls.exactDate >= from && cls.exactDate <= last);
     scheduleRange = verified ? { from, to: offsetCalendarDate(from, 7) } : null;
-    if (scheduleRange) await cacheReadSchedule({ classes: data, replaceRanges: [scheduleRange] });
+    if (scheduleRange) await cacheReadSchedule({ classes: data });
     renderSchedule(data);
     setStatus(lastOverlapCount ? 'error' : 'success',
       lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
@@ -476,7 +489,7 @@ els.modeManualBtn.addEventListener('click', () => setPopupAutoMode(false));
 wireSegmentedKeys([els.modeAutoBtn, els.modeManualBtn]);
 
 els.staleCacheRefreshBtn.addEventListener('click', async () => {
-  if (els.staleCacheRefreshBtn.disabled) return;
+  if (isSavingMode || els.staleCacheRefreshBtn.disabled) return;
   if (scheduleAlert?.kind === 'changes') {
     scheduleAlert = null;
     await ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
@@ -516,6 +529,9 @@ ext.storage.onChanged.addListener((ch, area) => {
     if (examSchedule) renderExamSchedule();
     else if (scheduleData.length) renderSchedule(scheduleData);
     updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+  }).catch(() => {
+    reportDiagnostic('settings.load-failed');
+    setStatus('error', tr('settings.loadFailed'));
   });
 });
 
@@ -540,10 +556,16 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
 
 (async function init() {
   const [stored, tabs, cache] = await Promise.all([
-    ext.storage.local.get(['settings', 'syncStatus', 'syncJob', 'scheduleData', 'scheduleAlert']),
-    ext.tabs.query({ active: true, currentWindow: true }),
+    ext.storage.local.get(['settings', 'syncStatus', 'syncJob', 'scheduleData', 'scheduleAlert']).catch(() => null),
+    ext.tabs.query({ active: true, currentWindow: true }).catch(() => []),
     loadCachedSchedule()
   ]);
+  if (!stored) {
+    reportDiagnostic('settings.load-failed');
+    setStatus('error', tr('settings.loadFailed'));
+    els.fetchBtn.disabled = els.modeAutoBtn.disabled = els.modeManualBtn.disabled = true;
+    return;
+  }
   await clearTransientActionBadge(stored?.scheduleAlert);
   cachedSchedule = cache;
   scheduleAlert = stored?.scheduleAlert || null;

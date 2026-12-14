@@ -1,6 +1,6 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.1.0 / Schema v6)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.5 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.0`)**.
+This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.5`)**.
 
 > **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'`), cross-browser compatibility for Chrome/Edge 105+ and Firefox 140+.
 
@@ -10,7 +10,7 @@ This document describes the internal architecture, module dependency layers, Sch
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.1.0 (Chrome base; transformed by build.js for Firefox)
+├── manifest.json                 # MV3 manifest v2.1.5 (Chrome base; transformed by build.js for Firefox)
 ├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
 ├── background.js                 # MV3 ES-module service worker / event page (Jobs, Alarms, Commands)
@@ -270,8 +270,8 @@ Input Payload
 1. **Session-first background probe:** `openTargetTab()` probes `/tkb2.aspx` or `/xemlichthi.aspx` in a background tab before touching login.
 2. **PIN prompt when locked:** If `autoPortalLogin` is enabled and `readPortalCredentials()` returns `{ ok: false, reason: 'locked' }`, `collection.js` opens `createVaultUnlockDialog()` (modal `<dialog>` with Tab focus trap, focus restoration, immediate PIN clearing, and `Sign in manually` fallback).
 3. **Strict origin & form-action pinning:** Auto-fill runs only if `isExactPortalLoginUrl(tab.url)` matches `https://stdportal.tdtu.edu.vn/login*`. `fillAndSubmitPortalLogin()` executes with `allFrames: false`, re-verifies `location.protocol === 'https:' && location.hostname === 'stdportal.tdtu.edu.vn'`, and resolves `<form>` `action` against `location.href` to enforce `resolved.origin === 'https://stdportal.tdtu.edu.vn'`.
-4. **CAPTCHA / OTP bail-out:** Detects visible reCAPTCHA/hCaptcha/Turnstile/image CAPTCHA or OTP (`autocomplete="one-time-code"`, `otp`, `captcha`) inputs and returns `{ status: 'captcha_or_mfa' }` without touching credential fields, focusing the portal tab for manual user verification.
-5. **Single-attempt anti-lockout fuse:** Only submits once (`autoLoginState === 'idle' -> 'submitted'`). If `detectPortalLoginError()` detects a visible login error or `AUTO_LOGIN_SILENT_TIMEOUT_MS = 10000` expires without leaving login, `markPortalLoginFailed(true)` sets `portalVault.failed = true`, brings the portal tab forward, and blocks future auto-login attempts until the user clicks **Resume auto sign-in** in Settings or completes sign-in manually.
+4. **CAPTCHA / OTP bail-out:** Detects visible reCAPTCHA/hCaptcha/Turnstile/image CAPTCHA or OTP inputs and returns `{ status: 'captcha_or_mfa' }`. The workspace offers **Open Student Portal** so the user can complete verification.
+5. **Single-attempt anti-lockout fuse:** Only submits once (`autoLoginState === 'idle' -> 'submitted'`). If a visible error appears or sign-in times out (`AUTO_LOGIN_SILENT_TIMEOUT_MS = 10000`), `markPortalLoginFailed(true)` sets `portalVault.failed = true`. The workspace offers **Open Student Portal** for manual sign-in. Auto sign-in stays paused until the user resumes it in Settings or reaches the timetable after signing in manually.
 6. **Threat model boundary:** Protects stored credentials from casual disk/JSON inspection and (with PIN mode) from disk-only extraction while locked. Once unlocked (or in device auto-unlock mode), code with full access to the active OS user session or browser profile could access session RAM or browser context.
 
 ---

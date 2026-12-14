@@ -367,7 +367,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(happyCalls[0].hasPassword, true);
     checks++;
 
-    // 16. CAPTCHA response -> focuses portal tab, verification status, does NOT retry or trip failed fuse
+    // 16. CAPTCHA leaves portal inactive until clicked and keeps the fuse clear.
     await page.evaluate(() => {
       sessionStorage.removeItem('ext_session_lastCollection');
       sessionStorage.setItem('collectionAutoLogin', '1');
@@ -375,15 +375,17 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     await page.reload();
     await page.getByRole('status').filter({ hasText: /Verification required/ }).waitFor();
+    assert.equal(await page.evaluate(() => window.activatedTab), undefined);
+    await page.getByRole('button', { name: 'Open Student Portal' }).click();
     assert.equal(await page.evaluate(() => window.activatedTab), 1);
     assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('portalVault')).failed), false);
+    assert.equal(await page.evaluate(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed), false);
     await page.evaluate(() => window.finishPortalLogin());
     await page.locator('.review-week-body:visible').waitFor();
     assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
     checks++;
 
-    // 17. Failed login -> trips anti-lockout fuse, focuses portal tab, single fillAndSubmitPortalLogin attempt
+    // 17. Failed login trips the fuse and offers manual sign-in.
     await page.evaluate(() => {
       sessionStorage.removeItem('ext_session_lastCollection');
       sessionStorage.setItem('collectionAutoLogin', '1');
@@ -392,9 +394,10 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.reload();
     await page.getByRole('status').filter({ hasText: /Auto sign-in failed/ }).waitFor();
     await page.waitForTimeout(700);
-    assert.equal(await page.evaluate(() => window.activatedTab), 1);
+    assert.equal(await page.evaluate(() => window.activatedTab), undefined);
+    assert(await page.getByRole('button', { name: 'Open Student Portal' }).isVisible());
     assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('portalVault')).failed), true);
+    assert.equal(await page.evaluate(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed), true);
     checks++;
 
     // 18. Mid-Collection Mode Switch & Retry Race Regression (#35/#36)
@@ -439,7 +442,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#retryBtn').isVisible(), false);
     checks++;
 
-    // 19. Collection Rail Semester & Start-Week Scope Controls
+    // 19. Hiding past semesters also resets the effective semester and week in restored workspaces.
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       sessionStorage.clear();
@@ -451,9 +454,13 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
           portalOptions: {
             classes: {
               terms: [
+                { value: '20231', label: 'HK1/23-24', selected: false },
                 { value: '20261', label: 'HK1/2026-2027', selected: true },
-                { value: '20262', label: 'HK2/2026-2027', selected: false }
+                { value: '20262', label: 'HK2/2026-2027', selected: false },
+                { value: '20263', label: 'HK hè/2026-2027', selected: false },
+                { value: '20271', label: 'HK1/2027-2028', selected: false }
               ],
+              currentTermId: '20262',
               weeks: [
                 { value: '1', label: 'Week 1 (09/11/2026)', fromIso: '2026-11-09', selected: true },
                 { value: '2', label: 'Week 2 (16/11/2026)', fromIso: '2026-11-16', selected: false }
@@ -471,7 +478,12 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     await page.reload();
     await page.locator('#scopeControls').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#termSelect option').count(), 2);
+    const termOptions = page.locator('#termSelect option');
+    assert.deepEqual(await termOptions.evaluateAll(opts => opts.map(opt => opt.value)), ['20262', '20263', '20271']);
+    assert.equal(await page.locator('#termSelect').inputValue(), '20262');
+    assert.equal(await page.locator('#startWeekSelect').isVisible(), false);
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, showPastSemesters: true }));
+    await termOptions.nth(4).waitFor({ state: 'attached' });
     assert.equal(await page.locator('#termSelect').inputValue(), '20261');
     assert.equal(await page.locator('#startWeekSelect').inputValue(), '2026-11-16');
     assert.equal(await page.locator('#scopeWeeksInput').inputValue(), '4');
@@ -552,6 +564,15 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       assert.equal(await page.locator('#retryBtn').isVisible(), false);
       checks++;
     }
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      sessionStorage.setItem('missingCollectionWorker', '1');
+    });
+    await page.goto('http://localhost/popup.html?testCollection=1');
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Reload TDTU Schedule Exporter' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.tabEventLog), []);
+    checks++;
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

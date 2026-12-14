@@ -4,10 +4,11 @@ import {
   applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
-import { clearPortalCredentials, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
+import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
 import { applyLanguage, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
 import { downloadFile } from './lib/export.mjs';
+import { reportDiagnostic } from './lib/diagnostics.mjs';
 import { createSubjectsSectionController } from './lib/options-subjects.mjs';
 import { createFiltersSectionController } from './lib/options-filters.mjs';
 import { bindSecretReveal, createPortalSectionController } from './lib/options-portal.mjs';
@@ -21,6 +22,8 @@ hydrateMascot();
 
 let timer = null;
 let lastSavedSnapshot = '';
+let settingsLoaded = false;
+let resetting = false;
 let saveChain = Promise.resolve();
 let noticeTimer;
 
@@ -144,30 +147,41 @@ function collectCurrentSettings() {
   };
 }
 
-function flushSave({ silent = false } = {}) {
-  cancelPendingSave();
-  const run = async () => {
-    const current = collectCurrentSettings();
-    const prevSnapshot = lastSavedSnapshot;
-    // Update snapshot before saveSettings() so synchronous/early storage.onChanged never drops active input focus.
-    lastSavedSnapshot = snapshotSettings(current);
-    try {
-      const saved = await saveSettings(current);
-      lastSavedSnapshot = snapshotSettings(saved);
-    } catch {
-      lastSavedSnapshot = prevSnapshot;
-      showSettingsNotice(tr('settings.saveFailed'), true);
-      return false;
-    }
-    if (!silent) showSettingsNotice(tr('settings.saved'));
-    return true;
-  };
+function queueSettingsWrite(run) {
   const promise = saveChain.then(run, run);
   saveChain = promise.catch(() => {});
   return promise;
 }
 
+function flushSave({ silent = false, imported } = {}) {
+  if (resetting) return Promise.resolve(false);
+  cancelPendingSave();
+  return queueSettingsWrite(async () => {
+    if (!settingsLoaded) {
+      showSettingsNotice(tr('settings.loadFailed'), true);
+      return false;
+    }
+    const prevSnapshot = lastSavedSnapshot;
+    try {
+      const current = imported ?? collectCurrentSettings();
+      // Update before storage.onChanged can refresh the active form.
+      lastSavedSnapshot = snapshotSettings(current);
+      const saved = await saveSettings(current);
+      lastSavedSnapshot = snapshotSettings(saved);
+    } catch {
+      lastSavedSnapshot = prevSnapshot;
+      reportDiagnostic('settings.save-failed');
+      showSettingsNotice(tr('settings.saveFailed'), true);
+      return false;
+    }
+    if (imported) loadIntoUI(SETTINGS);
+    if (!silent) showSettingsNotice(tr('settings.saved'));
+    return true;
+  });
+}
+
 function save() {
+  if (resetting) return;
   cancelPendingSave();
   timer = setTimeout(() => {
     timer = null;
@@ -219,6 +233,16 @@ $('exportSettingsBtn').addEventListener('click', () => {
   showSettingsNotice(tr('settings.exported'));
 });
 
+$('downloadDiagnosticsBtn').addEventListener('click', async () => {
+  try {
+    const { entries } = await ext.runtime.sendMessage({ type: 'diagnostics:read' }) || {};
+    if (!Array.isArray(entries)) throw new Error('Diagnostic log unavailable');
+    downloadFile('tdtu-diagnostics.json', JSON.stringify(entries, null, 2) + '\n', 'application/json;charset=utf-8');
+  } catch {
+    showSettingsNotice(tr('settings.diagnosticsFailed'), true);
+  }
+});
+
 $('importSettingsBtn').addEventListener('click', () => {
   $('importSettingsFile').value = '';
   $('importSettingsFile').click();
@@ -230,34 +254,53 @@ $('importSettingsFile').addEventListener('change', async event => {
   try {
     const text = await file.text();
     const imported = parseImportedSettings(text, calendarCtrl.getClientId());
-    cancelPendingSave();
-    loadIntoUI(imported);
-    const ok = await flushSave({ silent: true });
+    const ok = await flushSave({ silent: true, imported });
     if (ok) {
       const subjects = Object.keys(imported.subjects || {}).length;
       const rules = Array.isArray(imported.blacklist) ? imported.blacklist.length : 0;
       showSettingsNotice(tr('settings.importedSummary', { subjects, rules }));
     }
   } catch {
+    reportDiagnostic('settings.import-failed');
     showSettingsNotice(tr('settings.importInvalid'), true);
   }
 });
 
 $('reset').addEventListener('click', async () => {
-  if (!confirm(tr('settings.resetConfirm'))) return;
+  if (resetting || !confirm(tr('settings.resetConfirm'))) return;
+  resetting = true;
+  const form = document.querySelector('.wrap');
+  form.inert = true;
   cancelPendingSave();
-  await saveChain;
-  cancelPendingSave();
-  const defaults = JSON.parse(JSON.stringify(DEFAULTS));
-  applyRawSettings(defaults);
-  lastSavedSnapshot = snapshotSettings(defaults);
-  portalCtrl.resetFields();
-  clientIdReveal.mask();
-  portalPassReveal.mask();
-  loadIntoUI(defaults, { skipVaultStatus: true, resetVerification: true });
-  await ext.storage.local.remove('settings');
-  await clearPortalCredentials().catch(() => {});
-  await portalCtrl.renderStatus();
+  try {
+    await queueSettingsWrite(async () => {
+      try {
+        await ext.storage.local.remove('settings');
+      } catch {
+        reportDiagnostic('settings.reset-failed');
+        showSettingsNotice(tr('settings.resetFailed'), true);
+        return;
+      }
+      const defaults = applyRawSettings(DEFAULTS);
+      settingsLoaded = true;
+      lastSavedSnapshot = snapshotSettings(defaults);
+      portalCtrl.resetFields();
+      clientIdReveal.mask();
+      portalPassReveal.mask();
+      loadIntoUI(defaults, { skipVaultStatus: true, resetVerification: true });
+      try {
+        await clearPortalCredentials();
+      } catch {
+        reportDiagnostic('settings.reset-login-failed');
+        showSettingsNotice(tr('settings.resetLoginFailed'), true);
+      }
+      await portalCtrl.renderStatus();
+    });
+  } finally {
+    resetting = false;
+    form.inert = false;
+    $('reset').focus();
+  }
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -311,13 +354,21 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
 
 (async function init() {
   calendarCtrl.initRedirectUrl();
-  const initial = await loadSettings();
-  lastSavedSnapshot = snapshotSettings(initial);
-  loadIntoUI(initial);
+  const initial = await loadSettings().catch(() => null);
+  settingsLoaded = Boolean(initial);
+  if (initial) {
+    lastSavedSnapshot = snapshotSettings(initial);
+    loadIntoUI(initial);
+  } else {
+    loadIntoUI(SETTINGS);
+    reportDiagnostic('settings.load-failed');
+    showSettingsNotice(tr('settings.loadFailed'), true);
+  }
   await calendarCtrl.loadSyncHistory();
   ext.storage.onChanged.addListener(async (ch, area) => {
     if (area === 'local' && ch.settings) {
-      const incoming = await loadSettings();
+      const incoming = applyRawSettings(ch.settings.newValue);
+      settingsLoaded = true;
       const incomingSnapshot = snapshotSettings(incoming);
       if (incomingSnapshot !== lastSavedSnapshot) {
         lastSavedSnapshot = incomingSnapshot;
@@ -327,7 +378,7 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     if (area === 'local' && ch.syncHistory) {
       calendarCtrl.setSyncHistory(Array.isArray(ch.syncHistory.newValue) ? ch.syncHistory.newValue : []);
     }
-    if ((area === 'local' && ch[VAULT_STORAGE_KEY]) || area === 'session') {
+    if ((area === 'local' && (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX)))) || area === 'session') {
       portalCtrl.renderStatus();
     }
     if (area === 'local' && ch.lastAutoRecheck) {

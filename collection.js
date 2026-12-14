@@ -21,6 +21,7 @@ import { createCollectionScopeController } from './lib/collection-scope.mjs';
 import { createCollectionRunner } from './lib/collection-runner.mjs';
 import { createCollectionSync } from './lib/collection-sync.mjs';
 import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
+import { reportDiagnostic } from './lib/diagnostics.mjs';
 
 const $ = id => document.getElementById(id);
 hydrateIcons();
@@ -68,7 +69,14 @@ function collectDomRefs() {
 }
 
 async function startWorkspace() {
-  const stored = await ext.storage.local.get(['settings', 'syncJob', 'syncHistory']);
+  const stored = await ext.storage.local.get(['settings', 'syncJob', 'syncHistory']).catch(() => null);
+  if (!stored) {
+    reportDiagnostic('settings.load-failed');
+    $('workspace').dataset.phase = 'error';
+    $('statusBanner').className = 'status-banner error';
+    $('statusText').textContent = tr('settings.loadFailed');
+    return;
+  }
   applyRawSettings(stored?.settings);
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
@@ -526,7 +534,7 @@ async function startWorkspace() {
   els.prevBtn.addEventListener('click', () => changeIndex(-1));
   els.nextBtn.addEventListener('click', () => changeIndex(1));
   els.returnToSurveyBtn.addEventListener('click', () => {
-    const tabId = runner.getSurveyTabId();
+    const tabId = runner.getInteractionTabId();
     if (tabId !== null) ext.tabs.update(tabId, { active: true }).catch(() => {});
   });
   els.cancelCollectBtn.addEventListener('click', () => runner.cancel());
@@ -610,6 +618,9 @@ async function startWorkspace() {
           renderLastSynced();
           if (!weeks.length && !examTabs.length) { render(); return; }
           refreshCurrentPreviews(wasSynced);
+        }).catch(() => {
+          reportDiagnostic('settings.load-failed');
+          setStatus('error', tr('settings.loadFailed'));
         });
       }
     });
@@ -618,7 +629,8 @@ async function startWorkspace() {
   const snap = await syncCtrl.readSessionSnapshot();
   if (snap) {
     const hasSnapWeeks = Array.isArray(snap.weeks) && snap.weeks.length > 0;
-    const hasSnapExams = Array.isArray(snap.examTabs) && snap.examTabs.length > 0;
+    const hasSnapExams = snap.scope?.requestedExamTermId !== undefined &&
+      Array.isArray(snap.examTabs) && snap.examTabs.length > 0;
     if (hasSnapWeeks || hasSnapExams) {
       weeks = hasSnapWeeks ? snap.weeks : [];
       examTabs = hasSnapExams ? snap.examTabs : [];

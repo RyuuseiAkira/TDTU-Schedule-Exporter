@@ -53,6 +53,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#subjects select.subject-reminder').first().selectOption('30');
     await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
     await page.locator('#automaticTimetable').check();
+    assert.equal(await page.locator('#showPastSemesters').isChecked(), false);
+    await page.locator('#showPastSemesters').check();
     await page.locator('#weeksToCollect').fill('16');
     await page.locator('#weeksToCollect').dispatchEvent('input');
     await page.locator('#showRoomHelper').uncheck();
@@ -66,6 +68,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(savedV5.defaultViewMode, 'grid');
     assert.equal(savedV5.pngTheme, 'light');
     assert.equal(savedV5.weeksToCollect, 16);
+    assert.equal(savedV5.showPastSemesters, true);
     assert.equal(savedV5.showRoomHelper, false);
     assert.equal(savedV5.freshnessDays, 3);
     const firstCodeKey = Object.keys(savedV5.subjects)[0];
@@ -308,7 +311,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => document.querySelector('#resumePortalLoginBtn').hidden === true);
     await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     const resumedVault = JSON.parse(await page.evaluate(() => localStorage.getItem('portalVault')));
-    assert.equal(resumedVault.failed, false);
+    assert.equal(await page.evaluate(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed), false);
     assert.ok(resumedVault.ct);
     assert.match(await page.locator('#saved').innerText(), /Auto sign-in resumed/);
     await page.locator('#toggleClientId').click();
@@ -415,6 +418,74 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => document.querySelector('#calendarId')?.value === 'created-tdtu@group.calendar.google.com');
     assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), false, '#createCalendarBtn must reset #wizardStep4.is-done');
     assert.equal(await page.locator('#calendarConnStatus').isVisible(), false);
+    checks++;
+
+    const savedWeeks = await page.locator('#weeksToCollect').inputValue();
+    await page.evaluate(() => {
+      const set = chrome.storage.local.set;
+      window.restoreSettingsWrite = () => { chrome.storage.local.set = set; };
+      chrome.storage.local.set = async payload => {
+        if (payload.settings) throw Error('Settings write failed with a private message');
+        return set(payload);
+      };
+    });
+    await page.locator('#showPastSemesters').click();
+    await page.locator('#saved').filter({ hasText: 'Could not save settings' }).waitFor();
+    assert.equal(await page.locator('#weeksToCollect').inputValue(), savedWeeks);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('diagnosticLog') || '[]').some(entry => entry.event === 'settings.save-failed'));
+    const logDownload = page.waitForEvent('download');
+    await page.locator('#downloadDiagnosticsBtn').click();
+    const logText = fs.readFileSync(await (await logDownload).path(), 'utf8');
+    assert(JSON.parse(logText).some(entry => entry.event === 'settings.save-failed'));
+    assert(!logText.includes('private message'));
+    checks++;
+
+    await page.locator('#importSettingsFile').setInputFiles({
+      name: 'rejected-settings.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ settings: { language: 'en', weeksToCollect: 17 } }))
+    });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('diagnosticLog') || '[]')
+      .filter(entry => entry.event === 'settings.save-failed').length >= 2);
+    assert.equal(await page.locator('#weeksToCollect').inputValue(), savedWeeks);
+    await page.evaluate(() => window.restoreSettingsWrite());
+    await page.locator('#freshnessDays').selectOption('3');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings')).freshnessDays === 3);
+    assert.equal(await page.evaluate(() => String(JSON.parse(localStorage.getItem('settings')).weeksToCollect)), savedWeeks);
+    checks++;
+
+    await page.evaluate(() => {
+      const remove = chrome.storage.local.remove;
+      chrome.storage.local.remove = async key => {
+        if (key === 'settings') await new Promise(resolve => { window.finishSettingsReset = resolve; });
+        return remove(key);
+      };
+    });
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#reset').click();
+    await page.waitForFunction(() => Boolean(window.finishSettingsReset));
+    assert.equal(await page.locator('.wrap').evaluate(form => form.inert), true);
+    await page.evaluate(() => {
+      const freshness = document.getElementById('freshnessDays');
+      freshness.value = '7';
+      freshness.dispatchEvent(new Event('change', { bubbles: true }));
+      window.finishSettingsReset();
+    });
+    await page.waitForFunction(() => !document.querySelector('.wrap').inert);
+    assert.equal(await page.evaluate(() => localStorage.getItem('settings')), null);
+    const weeks = await page.locator('#weeksToCollect').inputValue();
+    assert.equal(weeks, '2');
+    await page.locator('#freshnessDays').selectOption('3');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings'))?.freshnessDays === 3);
+    checks++;
+
+    const storedBeforeReload = await page.evaluate(() => {
+      sessionStorage.setItem('failSettingsRead', '1');
+      return localStorage.getItem('settings');
+    });
+    await page.reload();
+    await page.locator('#saved').filter({ hasText: 'Could not load settings' }).waitFor();
+    await page.locator('#showPastSemesters').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('settings')), storedBeforeReload);
     checks++;
 
     assert.deepEqual(errors, []);

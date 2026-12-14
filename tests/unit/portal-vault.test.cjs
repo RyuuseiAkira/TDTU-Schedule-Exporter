@@ -68,7 +68,19 @@ test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance,
     assert.equal(rawStoredPin.includes(secretPw), false);
 
     // Decrypts while unlocked
-    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+    assert.deepEqual(await vault.readPortalCredentials(), {
+      ok: true, studentId: secretId, password: secretPw, revision: localData[vault.VAULT_STORAGE_KEY].iv
+    });
+
+    const saveSession = mockChrome.storage.session.set;
+    try {
+      mockChrome.storage.session.set = async () => { throw new Error('Session write failed'); };
+      await assert.rejects(vault.savePortalCredentials({ studentId: secretId, password: 'replacement', pin: '7391' }),
+        /Session write failed/);
+    } finally {
+      mockChrome.storage.session.set = saveSession;
+    }
+    assert.equal((await vault.readPortalCredentials()).password, secretPw);
 
     // Lock clears session key -> read returns locked
     await vault.lockPortalVault();
@@ -91,14 +103,16 @@ test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance,
 
     // Correct PIN unlocks and decrypts cleanly
     assert.deepEqual(await vault.unlockPortalVault('7391'), { unlocked: true });
-    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+    assert.deepEqual(await vault.readPortalCredentials(), {
+      ok: true, studentId: secretId, password: secretPw, revision: localData[vault.VAULT_STORAGE_KEY].iv
+    });
 
     // Anti-lockout fuse: markPortalLoginFailed(true) keeps ciphertext/IV untouched and blocks reads
     const fuseStatus = await vault.markPortalLoginFailed(true);
     assert.equal(fuseStatus.failed, true);
     assert.equal(localData[vault.VAULT_STORAGE_KEY].ct, savedCt);
     assert.equal(localData[vault.VAULT_STORAGE_KEY].iv, savedIv);
-    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'failed' });
+    assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'failed', revision: savedIv });
 
     // 2) Device mode: non-extractable CryptoKey, zero plaintext in storage.local, key_missing handled
     const devStatus = await vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '' });
@@ -106,26 +120,72 @@ test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance,
     assert.equal(devStatus.mode, 'device');
     assert.equal(devStatus.unlocked, true);
     assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
-    const storedKey = keyMap.get(vault.IDB_KEY_ID);
+    const deviceRecord = localData[vault.VAULT_STORAGE_KEY];
+    const storedKey = keyMap.get(deviceRecord.keyId);
     assert(storedKey, 'device key stored');
     assert.equal(storedKey.extractable, false);
     await assert.rejects(() => globalThis.crypto.subtle.exportKey('raw', storedKey));
     const rawStoredDev = JSON.stringify(localData[vault.VAULT_STORAGE_KEY]);
     assert.equal(rawStoredDev.includes(secretId), false);
     assert.equal(rawStoredDev.includes(secretPw), false);
-    assert.deepEqual(await vault.readPortalCredentials(), { ok: true, studentId: secretId, password: secretPw });
+    assert.deepEqual(await vault.readPortalCredentials(), {
+      ok: true, studentId: secretId, password: secretPw, revision: localData[vault.VAULT_STORAGE_KEY].iv
+    });
+
+    // A failed replacement preserves the old record and legacy device key.
+    keyMap.set(vault.IDB_KEY_ID, storedKey);
+    keyMap.delete(deviceRecord.keyId);
+    delete deviceRecord.keyId;
+    const saveLocal = mockChrome.storage.local.set;
+    mockChrome.storage.local.set = async () => { throw new Error('Write failed'); };
+    try {
+      await assert.rejects(vault.savePortalCredentials({ studentId: secretId, password: 'replacement' }), /Write failed/);
+    } finally {
+      mockChrome.storage.local.set = saveLocal;
+    }
+    assert.deepEqual([...keyMap.keys()], [vault.IDB_KEY_ID]);
+    assert.deepEqual(await vault.readPortalCredentials(), {
+      ok: true, studentId: secretId, password: secretPw, revision: localData[vault.VAULT_STORAGE_KEY].iv
+    });
+
+    // Delayed failure for the previous password must neither clobber nor pause the new one.
+    const oldRevision = deviceRecord.iv;
+    const failureStarted = Promise.withResolvers();
+    const finishFailure = Promise.withResolvers();
+    mockChrome.storage.local.set = async obj => {
+      if (obj[vault.VAULT_FAILURE_PREFIX + oldRevision]) {
+        failureStarted.resolve();
+        await finishFailure.promise;
+      }
+      return saveLocal(obj);
+    };
+    const failure = vault.markPortalLoginFailed(true, oldRevision);
+    try {
+      await failureStarted.promise;
+      await vault.savePortalCredentials({ studentId: secretId, password: 'replacement' });
+    } finally {
+      finishFailure.resolve();
+      await failure;
+      mockChrome.storage.local.set = saveLocal;
+    }
+    await vault.markPortalLoginFailed(true, oldRevision);
+    assert.equal((await vault.getPortalVaultStatus()).failed, false);
+    assert.equal((await vault.readPortalCredentials()).password, 'replacement');
+    assert.equal(vault.VAULT_FAILURE_PREFIX + oldRevision in localData, false);
 
     // Missing device key -> key_missing gracefully
-    keyMap.delete(vault.IDB_KEY_ID);
+    keyMap.delete(localData[vault.VAULT_STORAGE_KEY].keyId);
     assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'key_missing' });
 
     // 3) clearPortalCredentials wipes local, session, and key store
-    await vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '7391' });
-    const cleared = await vault.clearPortalCredentials();
+    const saving = vault.savePortalCredentials({ studentId: secretId, password: secretPw, pin: '7391' });
+    const clearing = vault.clearPortalCredentials();
+    await saving;
+    const cleared = await clearing;
     assert.equal(cleared.configured, false);
     assert.equal(cleared.mode, 'none');
     assert.equal(vault.VAULT_STORAGE_KEY in localData, false);
-    assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
+    assert.deepEqual(sessionData, {});
     assert.equal(keyMap.has(vault.IDB_KEY_ID), false);
     assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'unconfigured' });
   } finally {

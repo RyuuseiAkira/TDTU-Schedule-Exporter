@@ -1,4 +1,5 @@
 // tests/helpers/chrome-mock.cjs — isolated Chrome MV3 API mock for parallel unit test files.
+const { version } = require('../../manifest.json');
 
 function installChromeMock() {
   const listeners = {
@@ -35,7 +36,7 @@ function installChromeMock() {
     runtime: {
       id: 'ext1',
       getURL: p => 'chrome-extension://ext1/' + p,
-      getManifest: () => ({ version: '2.1.0' }),
+      getManifest: () => ({ version }),
       onInstalled,
       onStartup,
       onMessage
@@ -96,7 +97,7 @@ function installChromeMock() {
 
     mockChrome.runtime.id = 'ext1';
     mockChrome.runtime.getURL = p => 'chrome-extension://ext1/' + p;
-    mockChrome.runtime.getManifest = () => ({ version: '2.1.0' });
+    mockChrome.runtime.getManifest = () => ({ version });
 
     mockChrome.action = {
       setBadgeText(details) { currentBadgeText = details?.text ?? ''; },

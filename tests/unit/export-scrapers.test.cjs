@@ -1,4 +1,4 @@
-// tests/unit/export-scrapers.test.cjs — ICS/CSV/Google payloads, parseClassCell, blockText, room helper, auto-login scrapers, renderTimetablePngBlob.
+// tests/unit/export-scrapers.test.cjs — ICS/CSV/Google payloads, room helper, auto-login scrapers, renderTimetablePngBlob.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
@@ -66,23 +66,6 @@ test('unified CalendarItem exports Exam schedules to RFC 5545 ICS (+VTIMEZONE/+V
   assert.match(lines[1], /"Finals","Giải thuật","Algorithms","D02031"/);
 });
 
-test('parseClassCell handles 3-16 char codes, rooms, groups, absent/makeup notes', async () => {
-  const { scrapers } = await modPromise;
-  const cell = scrapers.parseClassCell(
-    'Pháp luật đại cương | General Law (LAW1002345 - Nhóm|Groups: 3 - Tổ|Sub-group: 2)\nRoom: C305\nGV báo vắng',
-    2, 7, 3
-  );
-  assert.equal(cell.name, 'Pháp luật đại cương');
-  assert.equal(cell.engName, 'General Law');
-  assert.equal(cell.code, 'LAW1002345');
-  assert.equal(cell.group, 'Nhóm 3 - Tổ 2');
-  assert.equal(cell.room, 'C305');
-  assert.equal(cell.periodStart, 7);
-  assert.equal(cell.periodEnd, 9);
-  assert.equal(cell.absent, true);
-  assert.equal(cell.note, 'GV báo vắng');
-});
-
 test('ICS uses VTIMEZONE Asia/Ho_Chi_Minh and folds multi-byte UTF-8 + 4-byte emoji within 75 bytes', async () => {
   const { exp } = await modPromise;
   const output = exp.generateICS([{
@@ -99,17 +82,6 @@ test('ICS uses VTIMEZONE Asia/Ho_Chi_Minh and folds multi-byte UTF-8 + 4-byte em
   for (const line of folded.split('\r\n')) assert(Buffer.byteLength(line, 'utf8') <= 75);
   assert.equal(folded.includes('\uFFFD'), false);
   assert.equal(folded.replace(/\r\n /g, ''), input);
-});
-
-test('blockText extracts lines across <br> and nested elements without cloning', async () => {
-  const { scrapers } = await modPromise;
-  const t = v => ({ nodeType: 3, nodeValue: v, nextSibling: null });
-  const el = (name, children) => {
-    for (let i = 0; i < children.length - 1; i++) children[i].nextSibling = children[i + 1];
-    return { nodeType: 1, nodeName: name, firstChild: children[0] || null, nextSibling: null };
-  };
-  const node = el('TD', [el('SPAN', [t('Lập trình')]), el('BR', []), t('Room: F307'), el('BR', []), el('B', [t('GV báo vắng')])]);
-  assert.equal(scrapers.blockText(node), 'Lập trình\nRoom: F307\nGV báo vắng');
 });
 
 test('v4: per-subject reminder overrides global class/exam reminders and preserves reminder on color edit', async () => {
@@ -210,9 +182,13 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     const eventsLog = { submitted: 0 };
     const userInput = makeEl({ id: 'txtUser', type: 'text' });
     const pwInput = makeEl({ id: 'txtPass', type: 'password', attrs: { type: 'password' } });
-    const submitBtn = makeEl({ id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, click() { eventsLog.submitted++; } });
+    const submitBtn = makeEl({
+      id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, formTarget: '_blank',
+      click() { eventsLog.submitted++; }
+    });
     const form = {
       action: formAction,
+      target: '_blank',
       getAttribute(k) { return k === 'action' ? formAction : null; },
       querySelectorAll(sel) {
         if (sel === '#txtUser') return [userInput];
@@ -236,7 +212,7 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
         return [];
       }
     };
-    return { doc, userInput, pwInput, eventsLog };
+    return { doc, userInput, pwInput, form, submitBtn, eventsLog };
   };
 
   try {
@@ -284,6 +260,8 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     assert.deepEqual(valid.userInput.events, ['input', 'change']);
     assert.deepEqual(valid.pwInput.events, ['input', 'change']);
     assert.equal(valid.eventsLog.submitted, 1);
+    assert.equal(valid.form.target, '_self');
+    assert.equal(valid.submitBtn.formTarget, '_self');
 
     // 5) detectPortalLoginError
     globalThis.document = makeDom({ errorText: '' }).doc;

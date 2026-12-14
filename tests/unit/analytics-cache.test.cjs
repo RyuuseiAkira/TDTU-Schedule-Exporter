@@ -361,6 +361,9 @@ test('cache coverage distinguishes empty days from weeks that were never collect
   assert.equal(analytics.diffCachedSchedules([], [lesson], empty.classRanges, replaceRanges).added.length, 1);
   assert.equal(analytics.diffCachedSchedules([lesson], [], [], replaceRanges).removed.length, 1);
   assert.equal(analytics.diffCachedSchedules([], [lesson], [], replaceRanges).totalChanges, 0);
+  const classes = [{ ...lesson, group: 'Group 1' }, { ...lesson, group: 'Group 2' }];
+  const cache = await analytics.saveCachedSchedule({ classes, replaceRanges, now });
+  assert.deepEqual(cache.classes.filter(cls => cls.exactDate === lesson.exactDate).map(cls => cls.group), ['Group 1', 'Group 2']);
 });
 
 test('Task 3: diffCachedSchedules detects period/added/removed on overlapping dates', async () => {

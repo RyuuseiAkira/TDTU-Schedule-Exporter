@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.0**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
+A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.5**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
@@ -58,10 +58,10 @@ Use the **Auto / Manual** mode toggle right inside the popup (or press **`Alt+Sh
 
 ### Automatic mode (1–20 weeks & exams)
 
-With **Auto** selected, choose **Start** (or press `Alt+Shift+S`) to open the full-tab **Automatic Collection** workspace. If you already have an active TDTU session, the extension reads your schedule in the background right away; otherwise it opens the Student Portal for sign-in (or uses optional encrypted auto sign-in if configured) and continues automatically afterward, including waiting cleanly if a TDTU teaching-quality survey appears.
+With **Auto** selected, choose **Start** (or press `Alt+Shift+S`) to open the full-tab **Automatic Collection** workspace. The extension reads your schedule in background tabs. If sign-in or a teaching-quality survey needs your input, open it from the workspace to continue.
 
 From the workspace you can:
-- Switch between **Classes** (**1–20 consecutive weeks**, covering a full semester) and **Exam schedule** (Midterms, Finals, Second finals), with a **Semester & Start-Week Picker** right in the rail.
+- Switch between **Classes** (**1–20 weeks**, continuing into the next published semester to reach your selected count) and **Exam schedule** (Midterms, Finals, Second finals), with a **Semester & Start-Week Picker** right in the rail.
 - Enable optional **Silent background auto-recheck** (every 6 / 12 / 24 hours) under **Settings → Collection & Portal** to detect room moves, cancellations, and makeup classes quietly without interrupting your active tab.
 - Customize **Dark / Light / Follow system** themes, **Minimal mode** (hide mascot & decorative accents), and **Custom event title/description templates** with live preview under **Settings → Appearance**.
 - Use the interactive 4-step **Google OAuth setup wizard** and **Test connection** button under **Settings → Google Calendar** to verify write access before your first sync.
@@ -82,6 +82,8 @@ Whenever cached schedule data exists on the browser, the popup shows:
 - **D-1 Exam Alarm Alert** (`!` toolbar badge and popup banner when an exam is today or tomorrow) and **Schedule Freshness Alert** (`•` toolbar badge and refresh prompt when cached data gets older than 3 or 7 days).
 
 ### Manual mode (single week / exam tab)
+
+Manual class collection adds and updates sessions. Automatic Collection checks neighboring semesters before replacing a week's classes.
 
 Switch the popup toggle to **Manual** (or turn automatic collection off under **Settings → Collection & Portal**) to read one page at a time:
 
@@ -230,7 +232,7 @@ Student Portal auto sign-in is **opt-in and off by default**. When enabled in **
 - **Two key modes:**
   - **Vault PIN (recommended on shared computers):** Derives the 256-bit key with **PBKDF2-SHA256 (310,000 iterations)** and a random 16-byte salt. Once unlocked, the raw session key lives solely in RAM (`chrome.storage.session`) until the browser closes or you click **Lock now**. Re-running collection while locked prompts for your PIN in an accessible dialog with a **Sign in manually** fallback.
   - **Auto-unlock (no PIN):** Generates a **non-extractable** (`extractable: false`) AES-GCM-256 `CryptoKey` stored in extension IndexedDB (`tdtu-portal-vault`).
-- **Origin pinning, CAPTCHA bail-out & anti-lockout fuse:** Auto-fill injects only into top-level `https://stdportal.tdtu.edu.vn/login*` pages whose `<form>` action resolves strictly to `https://stdportal.tdtu.edu.vn`. If any visible CAPTCHA (reCAPTCHA, hCaptcha, Turnstile, image CAPTCHA) or OTP/MFA input appears, auto-fill aborts immediately and brings the tab forward for manual completion. If a single submission fails or times out (`10s`), an anti-lockout fuse pauses auto sign-in automatically until you click **Resume auto sign-in** in Settings or sign in manually.
+- **Origin pinning, CAPTCHA bail-out & anti-lockout fuse:** Auto-fill injects only into top-level `https://stdportal.tdtu.edu.vn/login*` pages whose `<form>` action resolves strictly to `https://stdportal.tdtu.edu.vn`. If a visible CAPTCHA or OTP/MFA input appears, auto-fill stops and the workspace offers **Open Student Portal** for manual completion. If a submission fails or times out (`10s`), auto sign-in pauses until you click **Resume auto sign-in** in Settings or sign in manually.
 - **Local-profile threat model:** Local encryption protects stored credentials against casual inspection of `storage.local` or exported settings files, and PIN mode protects credentials at rest while locked. However, once unlocked (or in device auto-unlock mode), any software with full access to your unlocked OS user session or browser profile could access session memory or the browser context. Always set a Vault PIN on shared machines and delete saved credentials when no longer needed.
 
 ## Troubleshooting
