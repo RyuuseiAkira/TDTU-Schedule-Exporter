@@ -757,6 +757,111 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
   }
 });
 
+test('sync: finds December 21–27 in HK2 before advancing beyond the transition', async t => {
+  const december = ['2026-12-14', '2026-12-21', '2026-12-28'];
+  const [current, transition, later] = december;
+  const RealDate = Date;
+  const shift = Date.parse('2026-12-14T11:00:00+07:00') - Date.now();
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [RealDate.now() + shift])); }
+    static now() { return RealDate.now() + shift; }
+  };
+  t.after(() => { globalThis.Date = RealDate; });
+  const makeClass = (code, date) => ({
+    name: code, code, exactDate: date, dayOfWeek: 1, periodStart: code === 'HK2' ? 4 : 1,
+    periodEnd: code === 'HK2' ? 6 : 3
+  });
+
+  for (const scenario of ['blank', 'gap', 'forward only', 'later HK2', 'HK1 continues', 'stalled']) {
+    await t.test(scenario, async t => {
+      const dataDir = makeTmpDir();
+      t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+      const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 3, collectExams: false } });
+      if (scenario === 'stalled') {
+        config.scrape.timeoutMs = 25;
+        saveIngestedSchedule(dataDir, { classes: [makeClass('Saved HK2', transition)] });
+      }
+      const dates = {
+        '1': scenario === 'gap' ? [current, later] : scenario === 'forward only' ? [current, transition] : december,
+        '2': scenario === 'later HK2' ? [later] : scenario === 'gap' || scenario === 'HK1 continues' ?
+          [transition, offsetCalendarDate(later, 7)] : [transition, later]
+      };
+      let term = '1';
+      let from = current;
+      let stalled = false;
+      const page = {
+        url() { return this.currentUrl; },
+        async goto(url) { this.currentUrl = url; },
+        async waitForLoadState() {},
+        setDefaultTimeout() {},
+        async evaluate(fn, arg) {
+          if (fn.name === 'scrapeWeeklyCalendar') {
+            if (stalled) return null;
+            const classes = term === '1' && from === transition ? [] : [makeClass('HK' + term, from)];
+            return { from, last: offsetCalendarDate(from, 6), classes };
+          }
+          if (fn.name === 'scrapePortalOptions') {
+            return {
+              terms: ['1', '2'].map(id => ({ value: id, label: 'HK' + id + '/2026-2027', selected: term === id })),
+              weeks: term === '2' && scenario === 'forward only' ? [] :
+                dates[term].map(date => ({ fromIso: date, value: date })),
+              pendingTerm: stalled ? term : ''
+            };
+          }
+          if (Array.isArray(arg) && arg[0] === 'selectTerm') {
+            term = arg[1];
+            stalled = term === '2' && scenario === 'stalled';
+            from = dates[term][0];
+            return 'changed';
+          }
+          if (Array.isArray(arg) && arg[0] === 'selectWeekValue' && dates[term].includes(arg[1])) {
+            from = arg[1];
+            return 'changed';
+          }
+          if (arg === 'next' && dates[term][dates[term].indexOf(from) + 1]) {
+            from = dates[term][dates[term].indexOf(from) + 1];
+            return true;
+          }
+          return false;
+        }
+      };
+      const openBrowser = (_options, run) => run({
+        async newContext() {
+          return { async newPage() { return page; }, async storageState() {}, async close() {} };
+        }
+      });
+      const result = await runPortalSync({ config, secrets: {}, openBrowser });
+      const codes = date => result.store.classes.filter(cls => cls.exactDate === date).map(cls => cls.code).sort();
+      if (scenario === 'stalled') {
+        assert.equal(result.code, 'WEEK_INCOMPLETE');
+        assert.deepEqual(codes(transition), ['Saved HK2']);
+        return;
+      }
+      assert.deepEqual(result.store.weeks.map(week => week.from), december);
+      assert.deepEqual(codes(transition), scenario === 'later HK2' ? [] : ['HK2']);
+      assert.deepEqual(codes(later), scenario === 'forward only' ? ['HK2'] :
+        dates['2'].includes(later) ? ['HK1', 'HK2'] : ['HK1']);
+      if (scenario !== 'forward only') assert.equal(result.ok, true, result.error);
+
+      if (scenario === 'gap') {
+        const srv = createEinkServer({
+          configPath: path.join(dataDir, 'config.json'),
+          cliOverrides: { host: '127.0.0.1', port: 0, dataDir, tz: 'Asia/Ho_Chi_Minh' }
+        });
+        t.after(() => srv.stop());
+        const { port } = await srv.start({ runInitialSync: false });
+        const response = await fetch(`http://127.0.0.1:${port}/api/schedule.json?view=weekly&week=1`, {
+          headers: { 'X-Device-Token': process.env.DEVICE_TOKEN || '' }
+        });
+        assert.equal(response.status, 200);
+        const payload = await response.json();
+        assert.equal(payload.title, 'Dec 21-27');
+        assert.ok(payload.columns[0].some(slot => slot?.title === 'HK2'));
+      }
+    });
+  }
+});
+
 test('ingest and native payload accept room numbers as text', t => {
   const tmp = makeTmpDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

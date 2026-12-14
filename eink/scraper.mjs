@@ -340,9 +340,14 @@ async function scrapeWeeks(page, count, timeoutMs) {
   }
   const terms = regularTerms(options);
   const termWeeks = new Map();
+  // A term can open on a week the portal won't let us revisit.
+  const observed = new Map();
+  const observedKey = (id, date) => JSON.stringify([id, date]);
   function rememberWeeks() {
     const listed = listedWeeks(options);
     const id = selectedTerm(options);
+    const verified = id && sanitizeWeeklyCalendar(week);
+    if (verified) observed.set(observedKey(id, week.from), verified.classes);
     if (id && listed.length && listed.length === options.weeks.length) {
       termWeeks.set(id, new Set(listed.map(item => item.fromIso)));
     }
@@ -381,6 +386,7 @@ async function scrapeWeeks(page, count, timeoutMs) {
     }, timeout);
     if (!landed) throw new Error('Timed out reading week ' + date);
     options = await readOptions() || options;
+    week = landed;
     rememberWeeks();
     return landed;
   }
@@ -404,60 +410,105 @@ async function scrapeWeeks(page, count, timeoutMs) {
     return week;
   }
 
-  let termOrder = terms.find(term => term.selected)?.order;
+  let activeTerm = selectedTerm(options);
   let from = mondayOfIso(vietnamDate());
   const collected = [];
+  const deferred = new Map();
+  const incompleteWeeks = new Set();
+  const failedTerms = new Set();
+  const earliest = () => [...deferred].sort((a, b) =>
+    a[1].from.localeCompare(b[1].from) || Number(!a[1].classes.length) - Number(!b[1].classes.length))[0];
   let weekError = '';
   try {
     while (collected.length < count) {
-      let next = await firstWeek(from);
-      if (!next) {
-        const term = termOrder === undefined ? null : terms.find(item => item.order > termOrder);
-        if (!term) break;
-        termOrder = term.order;
-        await selectTerm(term.value);
-        next = await firstWeek(from);
-        if (!next) continue;
+      for (const [id, candidate] of deferred) {
+        if (candidate.from < from) deferred.delete(id);
       }
+      if (!deferred.has(activeTerm)) {
+        if (activeTerm) await selectTerm(activeTerm);
+        const candidate = await firstWeek(from);
+        if (candidate) deferred.set(selectedTerm(options), candidate);
+      }
+      const primary = earliest();
+      const order = terms.find(term => term.value === (primary?.[0] ?? activeTerm))?.order;
+      if (!primary || primary[1].from > from || !primary[1].classes.length) {
+        for (const term of terms) {
+          if (order === undefined || term.order === order) continue;
+          if (term.order < order && ![...(termWeeks.get(term.value) || [])]
+            .some(date => date >= from && (!primary || date < primary[1].from))) continue;
+          if (deferred.has(term.value)) break;
+          try {
+            await selectTerm(term.value);
+            const candidate = await firstWeek(from);
+            if (!candidate) continue;
+            deferred.set(term.value, candidate);
+            break;
+          } catch (err) {
+            weekError ||= err.message;
+            failedTerms.add(term.value);
+            incompleteWeeks.add(from);
+            if (primary && !primary[1].classes.length) incompleteWeeks.add(primary[1].from);
+            break;
+          }
+        }
+      }
+      const chosen = earliest();
+      if (!chosen) break;
+      const [term, next] = chosen;
       const verified = sanitizeWeeklyCalendar(next);
       if (!verified) throw new Error('Incomplete timetable for week ' + next.from);
-      week = next;
-      const term = selectedTerm(options);
-      termOrder = terms.find(item => item.value === term)?.order ?? termOrder;
+      activeTerm = term;
       collected.push({ from: next.from, last: next.last, classes: verified.classes, term });
+      if (incompleteWeeks.has(from)) break;
       from = offsetCalendarDate(next.from, 7);
     }
   } catch (err) {
     weekError = err.message;
   }
-  if (!collected.length) throw new Error(weekError || 'Current timetable week unavailable');
+  if (!collected.length) {
+    const error = new Error(weekError || 'Current timetable week unavailable');
+    if (incompleteWeeks.size) error.code = 'WEEK_INCOMPLETE';
+    throw error;
+  }
 
   const checks = new Map();
   for (const item of collected) {
     const order = terms.find(term => term.value === item.term)?.order;
     for (const neighbor of neighboringTerms(terms, order)) {
-      if (termWeeks.get(neighbor.value)?.has(item.from) === false) continue;
+      if (!observed.has(observedKey(neighbor.value, item.from)) &&
+          termWeeks.get(neighbor.value)?.has(item.from) === false) continue;
       if (!checks.has(neighbor.value)) checks.set(neighbor.value, []);
       checks.get(neighbor.value).push(item);
     }
   }
-  const incompleteWeeks = new Set();
+  function merge(item, classes) {
+    item.classes = [...new Map([...classes, ...item.classes].map(cls => [classIdentity(cls), cls])).values()];
+  }
   for (const [id, items] of checks) {
+    const missing = [];
+    for (const item of items) {
+      const classes = observed.get(observedKey(id, item.from));
+      if (classes) merge(item, classes);
+      else missing.push(item);
+    }
+    if (!missing.length) continue;
+    if (failedTerms.has(id)) {
+      for (const item of missing) incompleteWeeks.add(item.from);
+      continue;
+    }
     try {
       await selectTerm(id);
     } catch (err) {
       weekError ||= err.message;
-      for (const item of items) incompleteWeeks.add(item.from);
+      for (const item of missing) incompleteWeeks.add(item.from);
       continue;
     }
-    for (const item of items) {
+    for (const item of missing) {
       if (week?.from !== item.from && termWeeks.get(id)?.has(item.from) === false) continue;
       try {
-        const other = await readDate(item.from);
-        const verified = sanitizeWeeklyCalendar(other);
+        const verified = sanitizeWeeklyCalendar(await readDate(item.from));
         if (!verified) throw new Error('Could not verify semester overlap for week ' + item.from);
-        week = other;
-        item.classes = [...new Map([...verified.classes, ...item.classes].map(cls => [classIdentity(cls), cls])).values()];
+        merge(item, verified.classes);
       } catch (err) {
         weekError ||= err.message;
         incompleteWeeks.add(item.from);
@@ -634,7 +685,9 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
       const from = mondayOfIso(cls.exactDate);
       counts.set(from, (counts.get(from) || 0) + 1);
     }
-    const weeks = [...result.weeks, ...latest.weeks.filter(week => uncovered(week.from))]
+    const retainedWeeks = latest.weeks.filter(week => !covered.has(week.from) &&
+      (uncovered(week.from) || result.incompleteWeeks.has(week.from)));
+    const weeks = [...result.weeks, ...retainedWeeks]
       .map(week => ({ ...week, count: counts.get(week.from) || 0 }))
       .sort((a, b) => a.from.localeCompare(b.from));
     const savedAt = new Date().toISOString();
