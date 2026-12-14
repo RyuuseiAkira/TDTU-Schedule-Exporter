@@ -84,10 +84,16 @@ struct ViewCache {
     bool valid = false;
   };
 
-  Slot slots[2]{};
+  static constexpr uint8_t Count = 3;
+  static constexpr uint8_t NextWeek = 2;
+  static uint8_t key(uint8_t view, uint8_t week) {
+    if (week == 0 && view < 2) return view;
+    return view == 1 && week == 1 ? NextWeek : Count;
+  }
+  Slot slots[Count]{};
 
   void store(uint8_t view, const char* json, size_t len, const char* etag, uint32_t validUntil) {
-    if (view >= 2 || !json || len == 0 || len > ScheduleView::MaxPayload) return;
+    if (view >= Count || !json || len == 0 || len > ScheduleView::MaxPayload) return;
     Slot& slot = slots[view];
     memcpy(slot.json, json, len);
     slot.json[len] = '\0';
@@ -107,24 +113,23 @@ struct ViewCache {
   }
 
   bool isFresh(uint8_t view, uint32_t nowMs) const {
-    return view < 2 && slots[view].valid && static_cast<int32_t>(nowMs - slots[view].validUntil) < 0;
+    return view < Count && slots[view].valid && static_cast<int32_t>(nowMs - slots[view].validUntil) < 0;
   }
 
   void touch(uint8_t view, uint32_t validUntil) {
-    if (view < 2 && slots[view].valid) slots[view].validUntil = validUntil;
+    if (view < Count && slots[view].valid) slots[view].validUntil = validUntil;
   }
 
   void invalidate(uint8_t view) {
-    if (view < 2) slots[view].valid = false;
+    if (view < Count) slots[view].valid = false;
   }
 
   const Slot* get(uint8_t view) const {
-    return (view < 2 && slots[view].valid) ? &slots[view] : nullptr;
+    return (view < Count && slots[view].valid) ? &slots[view] : nullptr;
   }
 
   void clear() {
-    slots[0].valid = false;
-    slots[1].valid = false;
+    for (auto& slot : slots) slot.valid = false;
   }
 };
 } // namespace FrameCache

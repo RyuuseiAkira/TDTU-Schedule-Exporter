@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { mondayOfIso, offsetCalendarDate, vietnamDate } from '../lib/dates.mjs';
 import { computeEtag } from './bitmap.mjs';
 import { applyMutableConfigPatch, loadConfig, loadPersistedConfig, persistConfig, sanitizeConfig } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
@@ -286,6 +287,20 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (!checkReadAuth(req)) return sendError(res, 401, 'AUTH_FAILED', 'Unauthorized');
         reloadFromDisk();
         const store = loadScheduleStore(state.config.dataDir);
+        const monday = mondayOfIso(vietnamDate());
+        const counts = new Map();
+        for (const cls of store.classes) {
+          const from = mondayOfIso(cls.exactDate);
+          counts.set(from, (counts.get(from) || 0) + 1);
+        }
+        const weeks = Array.from({ length: Math.max(3, state.config.scrape.weeksToCollect) }, (_, index) => {
+          const from = offsetCalendarDate(monday, index * 7);
+          const count = counts.get(from) || 0;
+          const saved = store.weeks.find(week => week.from === from);
+          const state = saved?.state === 'verified' ? (count ? 'verified' : 'empty') :
+            (saved || count ? 'cached' : 'missing');
+          return { from, last: offsetCalendarDate(from, 6), count, state };
+        });
         return sendJson(res, 200, {
           ok: true,
           syncStatus: store.syncStatus,
@@ -296,6 +311,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           lastErrorCode: store.lastErrorCode || '',
           classesCount: store.classes.length,
           examsCount: store.exams.length,
+          weeks,
           examTerm: store.examTerm,
           override: state.config.override,
           firmwareVersion: state.config.firmware.version,
@@ -332,7 +348,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           const daysParam = url.searchParams.get('days');
           const agendaMode = daysParam === 'dynamic' ? 'dynamic' : daysParam === '4' ? '4' : 'legacy';
           const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, agendaMode, clockFormat }));
-          frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
+          const rolloverAfterSec = view === 'weekly' && vm.now.dow === 0
+            ? 86400 - vm.now.minutesOfDay * 60 - vm.now.second : 0;
+          frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec, rolloverAfterSec };
         } else {
           frame = await getFreshFrame({ view, weekOffset, clockFormat, store });
         }
@@ -342,6 +360,7 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         const headers = {
           'ETag': frame.etag,
           'X-Refresh-After': String(secondsUntilRefresh(frame)),
+          ...(frame.rolloverAfterSec ? { 'X-Week-Rollover-After': String(frame.rolloverAfterSec) } : {}),
           'X-Display-Mode': frame.mode,
           'X-Firmware-Version': state.config.firmware.version,
           'X-Sync-Status': store.syncStatus || 'idle',

@@ -243,7 +243,13 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   }
   page += F(R"HTML(</b></p><p role="status">)HTML");
   page += htmlEscape(String(refreshStatus));
-  page += F(R"HTML(</p><form method="post" action="/settings">
+  page += F("</p>");
+  if (serverSyncWarning[0]) {
+    page += F("<p role=\"status\">");
+    page += htmlEscape(String(serverSyncWarning));
+    page += F("</p>");
+  }
+  page += F(R"HTML(<form method="post" action="/settings">
 <input name="token" type="hidden" value=")HTML");
   page += formToken;
   page += F(R"HTML("><label>Wi-Fi SSID (2.4 GHz) <input name="ssid" type="text" maxlength="32" required value=")HTML");
@@ -431,8 +437,15 @@ static void handleSettingsPost() {
   cfgWeekOffset = newWeek;
   cfgFullOnSwitch = newFullOnSwitch;
   cfgClockFormat = newClockFormat;
-  if (serverChanged || clockChanged) viewCache.clear();
-  if (invalidateEtag) invalidatePanelSchedule();
+  if (serverChanged || clockChanged) {
+    viewCache.clear();
+    pendingPrefetch = 0;
+  }
+  if (serverChanged) {
+    serverSyncWarning[0] = '\0';
+    lastFetchError = {};
+  }
+  if (invalidateEtag || serverChanged) invalidatePanelSchedule();
   if (themeOrRotChanged || (newFullOnSwitch && viewOrWeekChanged)) panelFrame.invalidate();
 
   if (setupApMode || wifiChanged) {
@@ -446,7 +459,8 @@ static void handleSettingsPost() {
     return;
   }
 
-  forceNextRefresh = true;
+  preferCachedView = viewOrWeekChanged && !serverChanged && !clockChanged;
+  forceNextRefresh = !preferCachedView;
   nextRefreshAt = millis() + 300;
   settingsUntil = millis() + 60000;
   refreshStatus = "Settings saved. Refreshing schedule...";

@@ -126,9 +126,29 @@ export function saveIngestedSchedule(dataDir, payload) {
     }
   }
   const prev = loadScheduleStore(dataDir);
-  const classes = payload.classes?.map(sanitizeClass) ?? prev.classes;
+  let classes = payload.classes?.map(sanitizeClass) ?? prev.classes;
   if (payload.classes && classes.some(entry => !entry?.exactDate)) {
     throw badImport('Each class needs a name, valid periods and an exact date');
+  }
+  let weeks = payload.classes ? [] : prev.weeks;
+  if (Object.hasOwn(payload, 'weekStarts')) {
+    const dates = payload.weekStarts;
+    if (!Array.isArray(payload.classes) || !Array.isArray(dates) || !dates.length || dates.length > 20 ||
+        dates.some(from => !isValidIsoDate(from) || mondayOfIso(from) !== from) ||
+        new Set(dates).size !== dates.length) {
+      throw badImport('Supply unique Monday dates for the imported classes');
+    }
+    const counts = new Map(dates.map(from => [from, 0]));
+    for (const cls of classes) {
+      const from = mondayOfIso(cls.exactDate);
+      if (!counts.has(from)) throw badImport('An imported class is outside the supplied weeks');
+      counts.set(from, counts.get(from) + 1);
+    }
+    classes = [...prev.classes.filter(cls => !counts.has(mondayOfIso(cls.exactDate))), ...classes];
+    weeks = [
+      ...prev.weeks.filter(week => !counts.has(week.from)),
+      ...dates.map(from => ({ from, last: offsetCalendarDate(from, 6), count: counts.get(from), state: 'verified' }))
+    ].sort((a, b) => a.from.localeCompare(b.from));
   }
   if (payload.exams) validateExams(payload.exams);
   const nowIso = new Date().toISOString();
@@ -136,7 +156,7 @@ export function saveIngestedSchedule(dataDir, payload) {
     ...prev,
     classes,
     exams: payload.exams?.map(normalizeExamRoom) ?? prev.exams,
-    weeks: payload.classes ? [] : prev.weeks,
+    weeks,
     examTerm: typeof payload.examTerm === 'string' ? payload.examTerm.slice(0, 80) : prev.examTerm,
     lastSavedAt: nowIso,
     lastSuccessAt: nowIso,
@@ -688,7 +708,10 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
     const retainedWeeks = latest.weeks.filter(week => !covered.has(week.from) &&
       (uncovered(week.from) || result.incompleteWeeks.has(week.from)));
     const weeks = [...result.weeks, ...retainedWeeks]
-      .map(week => ({ ...week, count: counts.get(week.from) || 0 }))
+      .map(week => ({
+        ...week, count: counts.get(week.from) || 0,
+        state: covered.has(week.from) && !result.incompleteWeeks.has(week.from) ? 'verified' : 'cached'
+      }))
       .sort((a, b) => a.from.localeCompare(b.from));
     const savedAt = new Date().toISOString();
     const next = {
@@ -726,6 +749,7 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
     }
     const next = {
       ...latest,
+      weeks: latest.weeks.map(week => ({ ...week, state: 'cached' })),
       lastAttemptAt: attemptIso,
       syncStatus: status,
       lastError: error,

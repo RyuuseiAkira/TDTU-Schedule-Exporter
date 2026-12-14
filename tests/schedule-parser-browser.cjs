@@ -4,6 +4,8 @@
 const { launchBrowser } = require('./helpers/browser-harness.cjs');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
 
 const general = process.argv[2]
   ? fs.readFileSync(process.argv[2], 'utf8')
@@ -255,6 +257,91 @@ const general = process.argv[2]
     assert.equal(examTermCheck.switched, 'changed');
     assert.equal(examTermCheck.changed, true);
     console.log('PASS: scrapePortalOptions, selectTerm, selectWeekValue, and useExamTermControl');
+
+    const { collectWeeks } = await import('../lib/collector.mjs');
+    const { offsetCalendarDate } = await import('../lib/dates.mjs');
+    const { runPortalSync } = await import('../eink/scraper.mjs');
+    const { sanitizeConfig } = await import('../eink/config.mjs');
+    const url = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
+    const rolloverDates = ['2026-12-14', '2026-12-21', '2026-12-28'];
+    const dateLabel = iso => iso.split('-').reverse().join('/');
+    const headers = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const grids = rolloverDates.map(from => ({
+      range: dateLabel(from) + ' - ' + dateLabel(offsetCalendarDate(from, 6)),
+      heading: '<th>Period</th>' + headers.map((day, index) =>
+        `<th>${day} (${dateLabel(offsetCalendarDate(from, index)).slice(0, 5)})</th>`).join('')
+    }));
+    for (const hk1 of [[0, 1, 2], [0, 2]]) {
+      const body = `<input id="ThoiKhoaBieu1_btnTuanHienTai">
+        <select id="ThoiKhoaBieu1_cboHocKy"><option value="1">HK1/2026-2027</option><option value="2">HK2/2026-2027</option></select>
+        <select id="ThoiKhoaBieu1_cboTuan"></select>
+        <table><tr></tr>${Array.from({ length: 16 }, (_, index) =>
+          `<tr><td>${index + 1}</td>${'<td></td>'.repeat(7)}</tr>`).join('')}</table>
+        <script>
+          const term = document.querySelector('#ThoiKhoaBieu1_cboHocKy');
+          const weeks = document.querySelector('#ThoiKhoaBieu1_cboTuan');
+          const table = document.querySelector('table');
+          const grids = ${JSON.stringify(grids)};
+          const labels = ${JSON.stringify(rolloverDates.map(dateLabel))};
+          function render() {
+            const week = Number(weeks.value);
+            document.querySelector('#ThoiKhoaBieu1_btnTuanHienTai').value = grids[week].range;
+            table.rows[0].innerHTML = grids[week].heading;
+            table.rows[1].cells[1].textContent = term.value === '2' ? 'HK2 Class (502044 - Nhóm|Groups: 1)' :
+              week === 1 ? '' : 'HK1 Class (501042 - Nhóm|Groups: 1)';
+          }
+          function options() {
+            const ids = term.value === '1' ? ${JSON.stringify(hk1)} : [1, 2];
+            weeks.replaceChildren(...ids.map(id => new Option(labels[id], id)));
+          }
+          term.onchange = () => { options(); setTimeout(render, 100); };
+          weeks.onchange = render;
+          options();
+          render();
+        </script>`;
+      const context = await browser.newContext();
+      await context.route('**/*', route => route.request().url() === url
+        ? route.fulfill({ contentType: 'text/html', body }) : route.abort());
+      const fixturePage = await context.newPage();
+      const tab = { id: 1, url, status: 'complete' };
+      globalThis.chrome = {
+        tabs: { query: async () => [], create: async () => tab, get: async () => tab },
+        scripting: {
+          executeScript: async ({ func, args }) => [{
+            result: await fixturePage.evaluate(({ code, args }) => (0, eval)('(' + code + ')')(...args),
+              { code: func.toString(), args })
+          }]
+        }
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-rollover-'));
+      const RealDate = Date;
+      try {
+        await fixturePage.goto(url);
+        const weeks = await collectWeeks({
+          count: 1, termId: '2', startIso: rolloverDates[1], createdTabIds: new Set(),
+          onProgress() {}, onStatus() {}, showSurvey() {}
+        });
+        assert.equal(weeks[0].classes[0].code, '502044');
+        const shift = Date.parse('2026-12-14T10:00:00+07:00') - Date.now();
+        globalThis.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [RealDate.now() + shift])); }
+          static now() { return RealDate.now() + shift; }
+        };
+        const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 2, collectExams: false, timeoutMs: 5000 } });
+        const result = await runPortalSync({
+          config, secrets: {}, openBrowser: (_options, run) => run({ newContext: async () => context })
+        });
+        assert.equal(result.ok, true, result.error);
+        assert.deepEqual(result.store.weeks.map(week => week.from), rolloverDates.slice(0, 2));
+        assert.equal(result.store.classes.find(cls => cls.exactDate === rolloverDates[1])?.code, '502044');
+      } finally {
+        globalThis.Date = RealDate;
+        delete globalThis.chrome;
+        await context.close();
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+    console.log('PASS: shared delayed HK2 fixture in the extension and server');
   } finally {
     await browser.close();
   }

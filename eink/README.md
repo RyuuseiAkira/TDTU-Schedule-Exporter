@@ -48,3 +48,14 @@ docker compose up -d
 Use the running server’s sync endpoint for manual refreshes during deployment. The standalone `sync` command is intended for use with the service stopped.
 
 Custom `scrape.loginSelectors` use browser CSS selectors. Use a button ID or attribute selector for custom submit controls.
+
+The authenticated `/api/status` response lists upcoming weeks with class counts and coverage. `verified` and `empty` are confirmed weeks, `cached` is saved data and `missing` has no saved week or classes.
+
+If scheduled portal sync is blocked, collect the timetable or exams in the extension and choose **Download for e-ink**. Upload the JSON from a trusted admin machine with the configured API token:
+
+```sh
+curl --fail-with-body -H "X-Api-Token: $API_TOKEN" -H "Content-Type: application/json" \
+  --data-binary @tdtu-eink-schedule.json https://eink.example.com/api/ingest
+```
+
+A timetable upload replaces the listed weeks and keeps classes outside them. An exam upload replaces the saved exam snapshot. With deep sleep off, the ESP32 prefetches Next Week and can display it from the in-memory cache while the entry is fresh.

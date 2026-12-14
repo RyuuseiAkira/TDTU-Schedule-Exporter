@@ -282,11 +282,15 @@ int main() {
   assert(slot1 && slot1->etag[0] == '\0' && cache.isFresh(1, 4999));
   cache.invalidate(1);
   assert(cache.get(1) == nullptr && !cache.isFresh(1, 0));
-  cache.store(2, agenda.c_str(), agenda.size(), "\"bad\"", 1000);
-  assert(cache.get(2) == nullptr);
+  assert(ViewCache::key(0, 0) == 0 && ViewCache::key(1, 0) == 1);
+  assert(ViewCache::key(1, 1) == ViewCache::NextWeek);
+  assert(ViewCache::key(0, 1) == ViewCache::Count && ViewCache::key(1, 2) == ViewCache::Count);
+  cache.store(ViewCache::NextWeek, weekly.c_str(), weekly.size(), "\"next\"", 1000);
+  assert(cache.isFresh(ViewCache::NextWeek, 999) && cache.get(1) == nullptr);
   cache.store(1, agenda.c_str(), ScheduleView::MaxPayload + 1, "\"big\"", 1000);
   assert(cache.get(1) == nullptr);
   cache.clear();
+  assert(cache.get(ViewCache::NextWeek) == nullptr);
   assert(cache.get(0) == nullptr);
 
   using namespace ErrorInfo;

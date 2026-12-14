@@ -48,10 +48,13 @@ static uint8_t baseScheduleFrame[EPD_BUF_SIZE];
 static bool hasBaseSchedule = false;
 static bool errorOverlayVisible = false;
 static char refreshStatusBuf[104] = "Waiting for a schedule frame";
+static char serverSyncWarning[104]{};
+static ErrorInfo::Message lastFetchError;
 static Preferences prefs;
 static FrameCache::PanelFrameState<EPD_BUF_SIZE> panelFrame;
 static FrameCache::ViewCache viewCache;
-static int8_t pendingPrefetchView = -1;
+static uint8_t pendingPrefetch = 0;
+static bool preferCachedView = false;
 static uint32_t prefetchDueAt = 0;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static RTC_DATA_ATTR uint8_t panelWeek = 255;
@@ -62,6 +65,11 @@ static uint32_t clampSleepSec(long raw) {
   if (raw < MIN_SLEEP_SEC) return MIN_SLEEP_SEC;
   if (raw > MAX_SLEEP_SEC) return MAX_SLEEP_SEC;
   return static_cast<uint32_t>(raw);
+}
+
+static uint32_t cacheDeadline(uint32_t ttlSec, long rolloverSec) {
+  if (rolloverSec > 0 && static_cast<unsigned long>(rolloverSec) < ttlSec) ttlSec = rolloverSec;
+  return millis() + ttlSec * 1000;
 }
 
 static bool startsWithIgnoreCase(const String& str, const char* prefix) {
@@ -503,6 +511,7 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
 }
 
 static uint32_t failedFetch(const ErrorInfo::Message& err) {
+  lastFetchError = err;
   if (err.detail[0]) {
     snprintf(refreshStatusBuf, sizeof(refreshStatusBuf), "%s: %s", err.title, err.detail);
   } else {
@@ -519,6 +528,7 @@ static uint32_t failedFetch(const ErrorInfo::Message& err) {
 }
 
 static uint32_t refreshFrame(bool force = false, bool partial = true) {
+  const uint8_t cacheKey = FrameCache::ViewCache::key(settings.view, cfgWeekOffset);
   ScopedButtonCapture capture;
   ScopedRgbLed greenLed(force, 0, 24, 0);
   if (WiFi.status() != WL_CONNECTED) return failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
@@ -561,9 +571,9 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
 
   const char* headerKeys[] = {
     "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode",
-    "X-Error-Code", "X-Error-Message", "Retry-After", "X-Sync-Status", "X-Sync-Error"
+    "X-Error-Code", "X-Error-Message", "Retry-After", "X-Sync-Status", "X-Sync-Error", "X-Week-Rollover-After"
   };
-  transport.http.collectHeaders(headerKeys, 9);
+  transport.http.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
   transport.http.setTimeout(HTTP_TIMEOUT_MS);
   transport.http.useHTTP10(true);
   transport.http.addHeader("Accept-Encoding", "identity");
@@ -579,7 +589,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
     String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
     const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
-    const uint32_t validUntil = millis() + ttlSec * 1000;
+    const uint32_t validUntil = cacheDeadline(ttlSec, transport.http.header("X-Week-Rollover-After").toInt());
 
     String serverFw = transport.http.header("X-Firmware-Version");
     String newEtag = transport.http.header("ETag");
@@ -614,10 +624,12 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
             GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
             frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), payloadLen, settings.view == 1);
             if (frameOk) {
-              if (settings.view <= 1 && cfgWeekOffset == 0) {
-                viewCache.store(settings.view, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
-                if (newEtag != lastEtag) viewCache.invalidate(settings.view == 0 ? 1 : 0);
+              const auto* cached = viewCache.get(cacheKey);
+              if (cfgWeekOffset == 0 && (!cached || newEtag != cached->etag)) {
+                viewCache.invalidate(settings.view == 0 ? 1 : 0);
+                viewCache.invalidate(FrameCache::ViewCache::NextWeek);
               }
+              viewCache.store(cacheKey, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
               drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
               memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
               hasBaseSchedule = true;
@@ -649,9 +661,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
     } else {
       frameOk = !force && lastEtag.length() > 0 && newEtag == lastEtag;
       if (frameOk) {
-        if (native && settings.view <= 1 && cfgWeekOffset == 0) {
-          viewCache.touch(settings.view, validUntil);
-        }
+        if (native) viewCache.touch(cacheKey, validUntil);
         if ((errorOverlayVisible || !panelFrame.valid) && hasBaseSchedule) {
           const uint8_t savedView = panelView;
           const uint8_t savedWeek = panelWeek;
@@ -680,30 +690,29 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
     }
 
     if (!frameOk) return failedFetch(makeError(failKind, code));
+    lastFetchError = {};
     if (native && settings.view <= 1 && cfgWeekOffset == 0 && !settings.deepSleep) {
-      pendingPrefetchView = settings.view == 0 ? 1 : 0;
+      pendingPrefetch = (1 << (settings.view == 0 ? 1 : 0)) | (1 << FrameCache::ViewCache::NextWeek);
       prefetchDueAt = millis() + 2000;
     }
     if (fetchErrorBlink) {
       fetchErrorBlink = false;
       setRgbLed(0, 0, 0);
     }
+    serverSyncWarning[0] = '\0';
     syncStatusHdr.trim();
     if (syncStatusHdr == "blocked" || syncStatusHdr == "error") {
       char cleanSyncErr[68]{};
       ErrorInfo::sanitizeAscii(cleanSyncErr, sizeof(cleanSyncErr), syncErrorHdr.c_str());
       if (cleanSyncErr[0]) {
-        snprintf(refreshStatusBuf, sizeof(refreshStatusBuf),
-                 "Schedule shown (server sync %s: %s)", syncStatusHdr.c_str(), cleanSyncErr);
+        snprintf(serverSyncWarning, sizeof(serverSyncWarning),
+                 "Server sync %s: %.64s", syncStatusHdr.c_str(), cleanSyncErr);
       } else {
-        snprintf(refreshStatusBuf, sizeof(refreshStatusBuf),
-                 "Schedule shown (server sync %s)", syncStatusHdr.c_str());
+        snprintf(serverSyncWarning, sizeof(serverSyncWarning), "Server sync %s", syncStatusHdr.c_str());
       }
-      refreshStatus = refreshStatusBuf;
       Serial.printf("[sync] warning status=%s err=%s\n", syncStatusHdr.c_str(), cleanSyncErr);
-    } else {
-      refreshStatus = "Display is up to date.";
     }
+    refreshStatus = "Schedule shown.";
     return ttlSec;
   }
 
@@ -721,31 +730,35 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
 }
 
 static bool drawCachedView(uint8_t view, bool partial = true) {
-  if (view > 1 || cfgWeekOffset != 0) return false;
-  if (!viewCache.isFresh(view, millis())) return false;
-  const auto* slot = viewCache.get(view);
+  const uint8_t key = FrameCache::ViewCache::key(view, cfgWeekOffset);
+  if (!viewCache.isFresh(key, millis())) return false;
+  const auto* slot = viewCache.get(key);
   if (!slot) return false;
 
   GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
   if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
 
-  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
   memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
   hasBaseSchedule = true;
-  errorOverlayVisible = false;
-  lastErrorSig = 0;
+  if (WiFi.status() != WL_CONNECTED) lastFetchError = makeError(ErrorInfo::Kind::WifiOffline);
+  errorOverlayVisible = lastFetchError.title[0] != '\0';
+  if (errorOverlayVisible) ScheduleView::drawErrorOverlay(canvas, lastFetchError.title, lastFetchError.detail);
+  lastErrorSig = errorOverlayVisible ? ErrorInfo::signature(lastFetchError) : 0;
+  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
   if (slot->etag[0] && (prefs.getString("jsonEtag", "") == slot->etag || prefs.putString("jsonEtag", slot->etag))) {
     panelView = view;
-    panelWeek = 0;
+    panelWeek = cfgWeekOffset;
   }
-  if (pendingPrefetchView == static_cast<int8_t>(view)) pendingPrefetchView = -1;
-  refreshStatus = "Display is up to date.";
+  pendingPrefetch &= ~(1 << key);
+  refreshStatus = errorOverlayVisible ? lastFetchError.title : "Cached schedule shown.";
   Serial.printf("[epd] drew cached view=%s\n", views[view]);
   return true;
 }
 
-static void prefetchCachedView(uint8_t view) {
-  if (view > 1 || WiFi.status() != WL_CONNECTED) return;
+static void prefetchCachedView(uint8_t key) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  const bool nextWeek = key == FrameCache::ViewCache::NextWeek;
+  const uint8_t view = nextWeek ? 1 : key;
   if (cfgDeviceToken.length() && !hasVerifiedServerTls(cfgServerUrl)) return;
   if (hasVerifiedServerTls(cfgServerUrl)) {
     struct tm clockTime;
@@ -754,15 +767,15 @@ static void prefetchCachedView(uint8_t view) {
 
   ScopedButtonCapture capture;
   HttpTransport transport;
-  if (!transport.begin(buildNativeScheduleUrl(view, 0))) return;
+  if (!transport.begin(buildNativeScheduleUrl(view, nextWeek ? 1 : 0))) return;
 
-  const char* headerKeys[] = { "ETag", "X-Refresh-After" };
-  transport.http.collectHeaders(headerKeys, 2);
+  const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Week-Rollover-After" };
+  transport.http.collectHeaders(headerKeys, 3);
   transport.http.setTimeout(4000);
   transport.http.useHTTP10(true);
   transport.http.addHeader("Accept-Encoding", "identity");
   if (cfgDeviceToken.length() > 0) transport.http.addHeader("X-Device-Token", cfgDeviceToken);
-  const auto* existing = viewCache.get(view);
+  const auto* existing = viewCache.get(key);
   if (existing && existing->etag[0]) transport.http.addHeader("If-None-Match", existing->etag);
 
   const int code = transport.http.GET();
@@ -771,7 +784,7 @@ static void prefetchCachedView(uint8_t view) {
     const String refreshHdr = transport.http.header("X-Refresh-After");
     if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
     const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
-    const uint32_t validUntil = millis() + ttlSec * 1000;
+    const uint32_t validUntil = cacheDeadline(ttlSec, transport.http.header("X-Week-Rollover-After").toInt());
 
     if (code == HTTP_CODE_OK) {
       const int contentLen = transport.http.getSize();
@@ -787,13 +800,13 @@ static void prefetchCachedView(uint8_t view) {
           const char* json = reinterpret_cast<const char*>(frameBuffer);
           if (ScheduleView::parsePayload(json, payloadLen, view == 1)) {
             const String newEtag = transport.http.header("ETag");
-            viewCache.store(view, json, payloadLen, newEtag.c_str(), validUntil);
+            viewCache.store(key, json, payloadLen, newEtag.c_str(), validUntil);
             Serial.printf("[cache] prefetched view=%s\n", views[view]);
           }
         }
       }
     } else if (existing && existing->etag[0] && transport.http.header("ETag") == existing->etag) {
-      viewCache.touch(view, validUntil);
+      viewCache.touch(key, validUntil);
       Serial.printf("[cache] revalidated view=%s\n", views[view]);
     }
   }
@@ -888,7 +901,7 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   if (runClean) cleanScreen();
   if (forceRefresh) viewCache.clear();
   if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
-      settings.view <= 1 && cfgWeekOffset == 0 && drawCachedView(settings.view, false)) {
+      drawCachedView(settings.view, false)) {
     if (intervalChanged) nextRefreshAt = millis() + clampSleepSec(settings.intervalSec) * 1000;
     return;
   }
@@ -942,7 +955,6 @@ static void handleBootButton() {
         Serial.println("[nvs] could not save display view");
         return;
       }
-      if (pendingPrefetchView == static_cast<int8_t>(settings.view)) pendingPrefetchView = -1;
       const bool partial = !cfgFullOnSwitch;
       if (!drawCachedView(settings.view, partial)) {
         const uint32_t delaySec = ensureWifi()
@@ -1064,10 +1076,13 @@ void loop() {
   }
   if (!menuState.active && bootLowSince == 0 && static_cast<int32_t>(millis() - nextRefreshAt) >= 0) {
     const bool forced = forceNextRefresh;
+    const bool cached = preferCachedView;
     forceNextRefresh = false;
-    const uint32_t delaySec = ensureWifi()
-      ? refreshFrame(forced, true)
-      : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
+    preferCachedView = false;
+    uint32_t delaySec = 2;
+    if (!cached || forced || !drawCachedView(settings.view, !cfgFullOnSwitch)) {
+      delaySec = ensureWifi() ? refreshFrame(forced, true) : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
+    }
     nextRefreshAt = millis() + delaySec * 1000;
   }
   if (fetchErrorBlink && !menuState.active && bootLowSince == 0 && tapAckUntil == 0) {
@@ -1075,14 +1090,15 @@ void loop() {
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
   }
-  if (bootLowSince != 0 && pendingPrefetchView >= 0) {
+  if (bootLowSince != 0 && pendingPrefetch) {
     prefetchDueAt = millis() + 2000;
   }
-  if (pendingPrefetchView >= 0 && !menuState.active && !setupApMode && bootLowSince == 0 && menuPresses.empty() &&
+  if (pendingPrefetch && !menuState.active && !setupApMode && bootLowSince == 0 && menuPresses.empty() &&
       !settings.deepSleep && WiFi.status() == WL_CONNECTED &&
       static_cast<int32_t>(millis() - prefetchDueAt) >= 0) {
-    const uint8_t target = static_cast<uint8_t>(pendingPrefetchView);
-    pendingPrefetchView = -1;
+    const uint8_t target = static_cast<uint8_t>(__builtin_ctz(pendingPrefetch));
+    pendingPrefetch &= ~(1 << target);
+    prefetchDueAt = millis() + 2000;
     prefetchCachedView(target);
   }
   if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 &&

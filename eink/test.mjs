@@ -9,6 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mondayOfIso, offsetCalendarDate, vietnamDate } from '../lib/dates.mjs';
+import { buildEinkSnapshot } from '../lib/export.mjs';
 import { computeEtag, decodePng, encodeMonoPng, packMonochrome1Bit, pngToEinkFrame } from './bitmap.mjs';
 import { withBrowser } from './browser.mjs';
 import { DEFAULT_CONFIG, atomicWriteJson, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
@@ -862,6 +863,54 @@ test('sync: finds December 21–27 in HK2 before advancing beyond the transition
   }
 });
 
+test('extension snapshots import only selected weeks and expose coverage in server status', async t => {
+  const dataDir = makeTmpDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const apiToken = process.env.API_TOKEN;
+  process.env.API_TOKEN = 'coverage-test';
+  t.after(() => {
+    if (apiToken === undefined) delete process.env.API_TOKEN;
+    else process.env.API_TOKEN = apiToken;
+  });
+  const current = mondayOfIso(vietnamDate());
+  const next = offsetCalendarDate(current, 7);
+  const later = offsetCalendarDate(current, 14);
+  const makeClass = (name, exactDate) => ({ name, exactDate, dayOfWeek: 1, periodStart: 1, periodEnd: 3 });
+  saveIngestedSchedule(dataDir, { classes: [makeClass('Kept', current), makeClass('Old', later)] });
+  const rawWeeks = [
+    { range: { from: next }, classes: [makeClass('Imported', next)] },
+    { range: { from: later }, classes: [] },
+    { range: { from: current }, classes: [], complete: false }
+  ];
+  const snapshot = buildEinkSnapshot('classes', rawWeeks, []);
+  assert.deepEqual(snapshot.weekStarts, [next, later]);
+  assert.equal(buildEinkSnapshot('exams', [], [{ complete: false }]), null);
+  assert.deepEqual(buildEinkSnapshot('exams', [], [{ complete: true, termName: 'HK2', exams: [] }]),
+    { exams: [], examTerm: 'HK2' });
+
+  const srv = createEinkServer({
+    configPath: path.join(dataDir, 'config.json'),
+    cliOverrides: { host: '127.0.0.1', port: 0, dataDir }
+  });
+  t.after(() => srv.stop());
+  const { port } = await srv.start({ runInitialSync: false });
+  const headers = { 'X-Api-Token': 'coverage-test', 'Content-Type': 'application/json' };
+  const request = route => `http://127.0.0.1:${port}/api/${route}`;
+  const coverage = async () => (await (await fetch(request('status'), { headers })).json()).weeks;
+  assert.deepEqual((await coverage()).slice(0, 3).map(week => week.state), ['cached', 'missing', 'cached']);
+  const ingest = body => fetch(request('ingest'), { method: 'POST', headers, body: JSON.stringify(body) });
+  assert.equal((await ingest({ ...snapshot, weekStarts: [later] })).status, 400);
+  assert.equal((await ingest(snapshot)).status, 200);
+  assert.deepEqual((await coverage()).slice(0, 3).map(week => [week.state, week.count]),
+    [['cached', 1], ['verified', 1], ['empty', 0]]);
+  assert.deepEqual(loadScheduleStore(dataDir).classes.map(cls => cls.name), ['Kept', 'Imported']);
+  await runPortalSync({
+    config: sanitizeConfig({ dataDir }), secrets: {},
+    async openBrowser() { throw new Error('Portal unavailable'); }
+  });
+  assert.deepEqual((await coverage()).slice(0, 3).map(week => week.state), ['cached', 'cached', 'cached']);
+});
+
 test('ingest and native payload accept room numbers as text', t => {
   const tmp = makeTmpDir();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -1446,7 +1495,7 @@ test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, an
   const prevDev = process.env.DEVICE_TOKEN;
   process.env.DEVICE_TOKEN = 'week-test-token';
   const RealDate = Date;
-  const fixedNow = Date.parse('2026-12-12T08:00:00+07:00');
+  let fixedNow = Date.parse('2026-12-12T08:00:00+07:00');
   globalThis.Date = class extends RealDate {
     constructor(...args) { super(...(args.length ? args : [fixedNow])); }
     static now() { return fixedNow; }
@@ -1501,6 +1550,10 @@ test('server: ?week=<offset> shifts weekly schedule grid, clears selectedDay, an
     assert.equal(bin1.status, 200);
     assert.equal((await bin1.arrayBuffer()).byteLength, 15000);
     assert.notEqual(bin1.headers.get('etag'), bin0.headers.get('etag'));
+    fixedNow = Date.parse('2026-12-13T23:59:55+07:00');
+    const beforeRollover = await fetch(`${base}/api/schedule.json?view=weekly&week=1`, { headers });
+    assert.equal(beforeRollover.headers.get('x-week-rollover-after'), '5');
+    await beforeRollover.json();
   } finally {
     globalThis.Date = RealDate;
     await srv.stop();

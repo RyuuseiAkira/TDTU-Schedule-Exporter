@@ -6,6 +6,7 @@ import {
 } from './lib/shared.mjs';
 import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
+import { buildEinkSnapshot, downloadFile } from './lib/export.mjs';
 import {
   applyAppearancePrefs, bindExportActions, bindSystemThemeListener, formatAge,
   hydrateVersionBadges, recoverExpiredSyncJob, wireExportDialog, wireSegmentedKeys
@@ -427,6 +428,7 @@ async function startWorkspace() {
     els.downloadAllLabel.textContent = tr(mode === 'exams' ? 'collection.downloadExamsBtn' : 'collection.downloadAllBtn');
     els.exportDialogHint.textContent = tr(mode === 'exams' ? 'dialog.hintExams' : 'dialog.hintAllWeeks');
     els.downloadAllBtn.disabled = activeEligible.length === 0;
+    $('downloadEinkBtn').hidden = !buildEinkSnapshot(mode, weeks, examTabs);
 
     const hidePng = mode === 'exams' || !weeks[activeIndex];
     const disablePng = hidePng || !previews[activeIndex]?.eligibleCount();
@@ -542,6 +544,10 @@ async function startWorkspace() {
   els.downloadAllBtn.addEventListener('click', () => {
     const items = mode === 'exams' ? allEligibleExams() : allEligibleClasses();
     if (!els.downloadAllBtn.disabled && items.length) exportModal.open();
+  });
+  $('downloadEinkBtn').addEventListener('click', () => {
+    const snapshot = buildEinkSnapshot(mode, weeks, examTabs);
+    if (snapshot) downloadFile('tdtu-eink-schedule.json', JSON.stringify(snapshot), 'application/json');
   });
   els.previewDiffBtn.addEventListener('click', () => syncCtrl.previewDiff());
   els.syncBtn.addEventListener('click', () => syncCtrl.startSync());
