@@ -91,6 +91,18 @@ const AGENDA_BODY_HEIGHT = 192;
 const AGENDA_MAX_DAYS = 5;
 const AGENDA_MAX_ROWS = 7;
 
+export function roomyAgendaLayout(days, rows) {
+  if (days < 1 || days > AGENDA_MAX_DAYS || rows < days || rows > AGENDA_MAX_ROWS) return null;
+  const headerH = 15;
+  const rowGap = 5;
+  // Keep the taller next-day pill and the preview footer clear.
+  const free = 188 - days * headerH - 5 - (rows - days) * rowGap;
+  const rowH = Math.min(44, Math.floor((free - (days - 1) * 8) / rows));
+  if (rowH < 33) return null;
+  const groupGap = days > 1 ? Math.min(16, Math.floor((free - rows * rowH) / (days - 1))) : 0;
+  return { headerH, rowH, rowGap, groupGap };
+}
+
 export function agendaLayout(days, rows, emptyGroups = 0) {
   if (days < 1 || days > AGENDA_MAX_DAYS || rows < 0 || rows > AGENDA_MAX_ROWS ||
       emptyGroups < 0 || emptyGroups > days || (rows > 0 && days - emptyGroups <= 0)) {
@@ -248,9 +260,9 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dy
       let totalRows = 0;
       for (const [iso, dayEvents] of byDate) {
         const nextDays = model.groups.length + 1;
-        if (!agendaLayout(nextDays, totalRows + 1).fits) break;
+        if (!roomyAgendaLayout(nextDays, totalRows + 1)) break;
         let limit = 1;
-        while (limit < dayEvents.length && agendaLayout(nextDays, totalRows + limit + 1).fits) {
+        while (limit < dayEvents.length && roomyAgendaLayout(nextDays, totalRows + limit + 1)) {
           limit++;
         }
         model.groups.push(group(dayEvents, heading(iso), limit, undefined, iso === next?.exactDate));
@@ -297,7 +309,11 @@ export function renderStudio(vm, view, tz, opts = {}) {
   const totalRows = weekly ? 0 : groups.reduce((n, g) => n + g.rows.length, 0);
   const emptyGroups = weekly ? 0 : groups.filter(g => g.rows.length === 0).length;
   const layout = weekly ? null : agendaLayout(groups.length, totalRows, emptyGroups);
-  const compact = Boolean(layout?.compact);
+  const roomy = weekly || emptyGroups ? null : roomyAgendaLayout(groups.length, totalRows);
+  const spaced = roomy
+    ? ` data-spaced style="--row-h:${roomy.rowH}px;--row-gap:${roomy.rowGap}px;--group-gap:${roomy.groupGap}px"`
+    : '';
+  const compact = !roomy && Boolean(layout?.compact);
   const content = weekly ? `<section class="week-grid">
     <div class="days"><span class="axis">SHFT</span>${strip}</div>
     <div class="grid">
@@ -305,7 +321,7 @@ export function renderStudio(vm, view, tz, opts = {}) {
       ${columns.map(day => `<div class="day-column">${day.map(weeklySlot).join('')}</div>`).join('')}
     </div>
   </section>` : `<div class="days">${strip}</div>
-    <div class="agenda" data-days="${groups.length}" data-rows="${totalRows}" data-density="${compact ? 'compact' : 'roomy'}">${groups.map(group =>
+    <div class="agenda" data-days="${groups.length}" data-rows="${totalRows}" data-density="${compact ? 'compact' : 'roomy'}"${spaced}>${groups.map(group =>
       `<section class="agenda-group"><div class="group-label"><h2${group.next ? ' class="badge next-group"' : ''}>${group.title}</h2>
         ${group.overflow ? `<b>+${group.overflow} more</b>` : ''}</div>
         ${group.rows.length ? group.rows.map(row => agendaRow(row, compact)).join('') : `<div class="empty">${group.empty}</div>`}

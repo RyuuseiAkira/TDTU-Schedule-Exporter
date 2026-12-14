@@ -18,7 +18,7 @@ import { buildViewModel, computeRefreshAfterSec, formatClockTime, isHourInWindow
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
-import { agendaLayout, buildStudioPayload, renderStudio } from './studio.mjs';
+import { agendaLayout, buildStudioPayload, renderStudio, roomyAgendaLayout } from './studio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -198,19 +198,17 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
   const overlap = { ...today[0], periodStart: 2, periodEnd: 3 };
   const dates = ['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16'];
   const agendaCases = [
-    [1, 5, 'roomy', makeDay(dates[0], 5)],
-    [1, 7, 'compact', makeDay(dates[0], 7)],
-    [2, 6, 'compact', [...makeDay(dates[0], 3), ...makeDay(dates[1], 3)]],
-    [2, 7, 'compact', [...makeDay(dates[0], 4), ...makeDay(dates[1], 3)]],
-    [3, 6, 'compact', [...makeDay(dates[0], 2), ...makeDay(dates[1], 2), ...makeDay(dates[2], 2)]],
-    [4, 6, 'compact', [...makeDay(dates[0], 2), ...makeDay(dates[1], 2), ...makeDay(dates[2], 1), ...makeDay(dates[3], 1)]],
-    [5, 5, 'compact', dates.flatMap(d => makeDay(d, 1))],
-    [4, 4, 'roomy', dates.slice(0, 4).flatMap(d => makeDay(d, 1))],
-    [2, 2, 'roomy', dates.slice(0, 2).flatMap(d => makeDay(d, 1))]
+    [1, 1, makeDay(dates[0], 1)],
+    [1, 4, makeDay(dates[0], 7)],
+    [2, 4, [...makeDay(dates[0], 3), ...makeDay(dates[1], 3)]],
+    [1, 4, [...makeDay(dates[0], 4), ...makeDay(dates[1], 3)]],
+    [2, 4, [...makeDay(dates[0], 2), ...makeDay(dates[1], 2), ...makeDay(dates[2], 2)]],
+    [3, 3, dates.flatMap(d => makeDay(d, 1))],
+    [2, 2, dates.slice(0, 2).flatMap(d => makeDay(d, 1))]
   ];
   await withBrowser({}, async browser => {
     const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
-    for (const [expectedDays, expectedRows, expectedDensity, classes] of agendaCases) {
+    for (const [expectedDays, expectedRows, classes] of agendaCases) {
       const vm = buildViewModel({ classes }, DEFAULT_CONFIG, at);
       await page.setContent(renderStudio(vm, 'agenda', tz));
       await page.evaluate(() => document.fonts.ready);
@@ -220,6 +218,8 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
         const footerTop = el.querySelector('footer').getBoundingClientRect().top;
         const title = el.querySelector('.event .event-name');
         const groups = [...el.querySelectorAll('.agenda-group')].map(g => g.getBoundingClientRect());
+        const cards = [...agenda.querySelectorAll('.event')].map(row => row.getBoundingClientRect());
+        const firstPair = agenda.querySelector('.event + .event');
         return {
           days: Number(agenda.dataset.days),
           rows: el.querySelectorAll('.agenda .event').length,
@@ -228,39 +228,45 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
           horizontalFit: [...el.querySelectorAll('.agenda .event')].every(row => row.getBoundingClientRect().right <= mainRight),
           roomsFit: [...el.querySelectorAll('.event-room')].every(r => r.scrollWidth <= r.clientWidth),
           timesFit: [...el.querySelectorAll('.event-time')].every(t => t.scrollWidth <= t.clientWidth),
-          compactNamesFit: agenda.dataset.density !== 'compact' ||
-            [...el.querySelectorAll('.agenda-name')].every(n => n.scrollWidth <= n.clientWidth) &&
-            [...el.querySelectorAll('.event-name')].every(n => n.scrollHeight <= n.clientHeight),
+          rowHeight: Math.min(...cards.map(card => card.height)),
+          rowGap: firstPair ? firstPair.getBoundingClientRect().top - firstPair.previousElementSibling.getBoundingClientRect().bottom : null,
           titleSize: getComputedStyle(title).fontSize,
           roomSize: getComputedStyle(el.querySelector('.event .event-room')).fontSize,
           groupGap: groups.length >= 2 ? groups[1].top - groups[0].bottom : null
         };
       });
+      const expected = roomyAgendaLayout(expectedDays, expectedRows);
       assert.deepEqual(layout, {
         days: expectedDays,
         rows: expectedRows,
-        density: expectedDensity,
+        density: 'roomy',
         fits: true,
         horizontalFit: true,
         roomsFit: true,
         timesFit: true,
-        compactNamesFit: true,
-        titleSize: expectedDensity === 'compact' ? '13px' : '15px',
-        roomSize: expectedDensity === 'compact' ? '12px' : '14px',
-        groupGap: layout.groupGap
+        rowHeight: expected.rowH,
+        rowGap: expectedRows > expectedDays ? expected.rowGap : null,
+        titleSize: '15px',
+        roomSize: '14px',
+        groupGap: expectedDays > 1 ? expected.groupGap : null
       }, `agenda (${expectedDays},${expectedRows})`);
       if (expectedDays === 2 && expectedRows === 2) {
         assert.ok(layout.groupGap !== null && layout.groupGap <= 18, `expected groupGap <= 18, got ${layout.groupGap}`);
       }
     }
 
-    const activeVm = buildViewModel({ classes: [{ ...today[0], periodEnd: 6 }] }, DEFAULT_CONFIG,
+    const activeVm = buildViewModel({
+      classes: [{ ...today[0], engName: 'Algorithms, Discrete Mathematics and Software Engineering', periodEnd: 6 }],
+      exams: [{ name: 'Final exam', start: '2026-12-13T08:00:00', end: '2026-12-13T09:00:00', room }]
+    }, DEFAULT_CONFIG,
       new Date('2026-12-12T08:00:00+07:00'));
     await page.setContent(renderStudio(activeVm, 'agenda', tz));
     await page.evaluate(() => document.fonts.ready);
     const activeTime = page.locator('.event.active .event-time');
     assert.match(await activeTime.innerText(), /SHFT 1-2 · NOW/);
     assert.ok(await activeTime.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.equal(await page.locator('.event.active .event-name').evaluate(el => el.clientHeight), 32);
+    assert.equal(await page.locator('.event [aria-label="Exam"]').count(), 1);
 
     const weeklyVm = buildViewModel({ classes: [...today, overlap, tomorrow] }, DEFAULT_CONFIG, at);
     await page.setContent(renderStudio(weeklyVm, 'weekly', tz));
@@ -289,7 +295,9 @@ test('studio: full agenda and overlapping weekly slots fit at 400x300', async ()
   });
 });
 
-test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day modes, and drops finished events', () => {
+test('dynamic agenda prefers readable cards while legacy layouts remain supported', () => {
+  assert.deepEqual(roomyAgendaLayout(2, 4), { headerH: 15, rowH: 33, rowGap: 5, groupGap: 11 });
+  assert.equal(roomyAgendaLayout(1, 5), null);
   assert.equal(agendaLayout(0, 1).fits, false);
   assert.equal(agendaLayout(6, 1).fits, false);
   assert.equal(agendaLayout(1, 8).fits, false);
@@ -311,11 +319,11 @@ test('agenda fills dynamically up to 5 days / 7 rows, supports legacy/4-day mode
     return JSON.parse(buildStudioPayload(vm, 'agenda', DEFAULT_CONFIG.tz, opts)).groups;
   };
   const dynamic = groupsAt('2026-12-12T10:00:00');
-  assert.deepEqual(dynamic.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17', 'Sat . Dec 19', 'Sun . Dec 20']);
-  assert.deepEqual(dynamic.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final', 'Course 3', 'Course 4']);
+  assert.deepEqual(dynamic.map(g => g.title), ['Today . Sat 12', 'Tue . Dec 15', 'Thu . Dec 17']);
+  assert.deepEqual(dynamic.flatMap(g => g.rows.map(r => r.title)), ['Course 1', 'Course 2', 'Final']);
   assert.equal(dynamic[0].rows[0].active, true);
-  assert.deepEqual(dynamic.map(g => Boolean(g.next)), [false, true, false, false, false]);
-  assert.deepEqual(groupsAt('2026-12-12T06:45:00').map(g => Boolean(g.next)), [true, false, false, false]);
+  assert.deepEqual(dynamic.map(g => Boolean(g.next)), [false, true, false]);
+  assert.deepEqual(groupsAt('2026-12-12T06:45:00').map(g => Boolean(g.next)), [true, false]);
   assert.equal(dynamic[2].rows[0].badge, 'E');
 
   const fourDay = groupsAt('2026-12-12T10:00:00', { agendaMode: '4' });
@@ -516,8 +524,8 @@ test('server: native schedule data is authenticated and changes at a class start
     });
     assert.equal(dynamicRes.status, 200);
     const dynamicJson = await dynamicRes.json();
-    assert.equal(dynamicJson.groups.length, 5);
-    assert.equal(dynamicJson.groups.reduce((sum, g) => sum + g.rows.length, 0), 5);
+    assert.equal(dynamicJson.groups.length, 3);
+    assert.equal(dynamicJson.groups.reduce((sum, g) => sum + g.rows.length, 0), 3);
   } finally {
     globalThis.Date = realDate;
     await srv.stop();

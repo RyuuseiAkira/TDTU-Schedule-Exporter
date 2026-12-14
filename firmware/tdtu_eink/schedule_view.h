@@ -197,7 +197,8 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
     count += size;
     if (!size) ++emptyGroups;
   }
-  const AgendaLayout layout = computeAgendaLayout(days, count, emptyGroups);
+  const AgendaLayout roomy = emptyGroups == 0 ? computeRoomyAgendaLayout(days, count) : AgendaLayout{};
+  const AgendaLayout layout = roomy.fits ? roomy : computeAgendaLayout(days, count, emptyGroups);
   if (!layout.fits) return;
 
   int y = AgendaBodyTop;
@@ -271,6 +272,10 @@ inline void agenda(GFXcanvas1& canvas, U8G2_FOR_ADAFRUIT_GFX& u8g2, Json groups)
           const int nameWidth = roomX - nameX - 6;
           if (width(u8g2, BoldLarge, name) <= nameWidth) {
             line(u8g2, BoldLarge, name, nameX, top + 24, nameWidth, color);
+          } else if (roomy.fits) {
+            const int firstBaseline = y + rowHeight / 2 - 3;
+            const char* second = line(u8g2, BoldLarge, name, nameX, firstBaseline, nameWidth, color, true);
+            line(u8g2, BoldLarge, second, nameX, firstBaseline + 15, nameWidth, color);
           } else if (width(u8g2, BoldRegular, name) <= nameWidth) {
             line(u8g2, BoldRegular, name, nameX, top + 23, nameWidth, color);
           } else {

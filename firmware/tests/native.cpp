@@ -190,6 +190,11 @@ int main() {
   assert(!l56.fits);
   const auto l202 = computeAgendaLayout(2, 0, 2);
   assert(l202.fits && !l202.compact && !l202.inlineEmpty && l202.rowH == 36 && l202.groupGap == 14);
+  const auto spacious = computeRoomyAgendaLayout(2, 4);
+  assert(spacious.fits && !spacious.compact && spacious.rowH == 33);
+  assert(spacious.rowGap == 5 && spacious.groupGap == 11);
+  assert(computeRoomyAgendaLayout(1, 1).rowH == 44);
+  assert(!computeRoomyAgendaLayout(1, 7).fits && l17.fits);
   const std::string nextWeekBase = R"({"version":1,"selectedDay":-1,"title":"Dec 14-20","count":"Next Week","sync":"Sync 12:00","days":["M 14","T 15","W 16","T 17","F 18","S 19","S 20"],"next":{"title":"Final","time":"Dec 14 . 08:00","room":"A101","badge":"E"},)";
   const std::string labRow = R"({"title":"OOP","room":"B201","badge":"L","active":false,"code":false,"overflow":0})";
   const auto nextWeek = nextWeekBase + R"("view":"weekly","columns":[[)" + labRow + ",null,null,null,null]" +

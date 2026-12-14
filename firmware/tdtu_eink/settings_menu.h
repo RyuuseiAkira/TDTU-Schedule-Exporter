@@ -57,7 +57,7 @@ inline void formatValue(const State& state, uint8_t index, char* out, size_t out
   }
 }
 
-inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight) {
+inline void draw(GFXcanvas1& canvas, const State& state) {
   static constexpr const char* labels[] = {
     "Display view",
     "Calendar week",
@@ -81,38 +81,30 @@ inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight
 
   setFont(u8g2, u8g2_font_helvB14_tr);
   u8g2.setForegroundColor(Ink);
-  u8g2.drawUTF8(10, 23, "SETTINGS");
+  u8g2.drawUTF8(16, 20, "SETTINGS");
 
-  if (statusRight && *statusRight) {
-    setFont(u8g2, u8g2_font_helvR08_tr);
-    const int sw = u8g2.getUTF8Width(statusRight);
-    u8g2.drawUTF8(max(130, 390 - sw), 22, statusRight);
-  }
-  canvas.fillRect(8, 30, 384, 2, Ink);
+  setFont(u8g2, u8g2_font_helvR08_tr);
+  static const char hint[] = "BOOT tap: Next   |   hold 1s (blue): Select   |   30s: Exit";
+  const int hw = u8g2.getUTF8Width(hint);
+  u8g2.drawUTF8(384 - hw, 20, hint);
+  canvas.fillRect(8, 28, 384, 2, Ink);
 
   for (uint8_t i = 0; i < static_cast<uint8_t>(Item::Count); ++i) {
-    const int rowY = 35 + i * 19;
+    const int rowY = 39 + i * 21;
+    const int baseline = rowY + 14;
     const bool sel = i == state.selected;
     const uint16_t color = sel ? Paper : Ink;
-    if (sel) canvas.fillRoundRect(8, rowY, 384, 17, 2, Ink);
-    else canvas.fillRect(8, rowY + 2, 2, 13, Ink);
+    if (sel) canvas.fillRoundRect(8, rowY, 384, 19, 2, Ink);
 
     u8g2.setForegroundColor(color);
-    setFont(u8g2, u8g2_font_helvR10_tr);
-    u8g2.drawUTF8(16, rowY + 13, labels[i]);
+    setFont(u8g2, u8g2_font_helvR12_tr);
+    u8g2.drawUTF8(16, baseline, labels[i]);
 
     char val[16];
     formatValue(state, i, val, sizeof(val));
-    setFont(u8g2, u8g2_font_helvB10_tr);
+    setFont(u8g2, u8g2_font_helvB12_tr);
     const int vw = u8g2.getUTF8Width(val);
-    u8g2.drawUTF8(384 - vw, rowY + 13, val);
+    u8g2.drawUTF8(384 - vw, baseline, val);
   }
-
-  canvas.fillRect(8, 268, 384, 2, Ink);
-  static const char hint[] = "BOOT tap: Next   |   hold 1s (blue): Select   |   30s: Exit";
-  setFont(u8g2, u8g2_font_helvR08_tr);
-  u8g2.setForegroundColor(Ink);
-  const int hw = u8g2.getUTF8Width(hint);
-  u8g2.drawUTF8(max(8, (400 - hw) / 2), 286, hint);
 }
 } // namespace SettingsMenu

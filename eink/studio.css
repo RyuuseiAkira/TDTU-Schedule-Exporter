@@ -67,6 +67,13 @@ header .badge { padding: 3px 5px; margin-left: 8px }
 .agenda[data-density="compact"] .event-time { font-size: 12px }
 .agenda[data-density="compact"] .event-name { font-size: 13px; line-height: 16px; white-space: nowrap; display: block; text-overflow: ellipsis; -webkit-line-clamp: unset }
 .agenda[data-density="compact"] .event-room { font-size: 12px; padding: 1px 4px; max-width: 74px }
+.agenda[data-spaced][data-density="roomy"] { gap: var(--group-gap) }
+.agenda[data-spaced][data-density="roomy"] .agenda-group { gap: 0; flex: none }
+.agenda[data-spaced] .group-label { height: 15px; align-items: center }
+.agenda[data-spaced] .group-label:has(.next-group) { height: 20px }
+.agenda[data-spaced][data-density="roomy"] .event { height: var(--row-h); padding-block: 0 }
+.agenda[data-spaced] .event + .event { margin-top: var(--row-gap) }
+.agenda[data-spaced][data-density="roomy"] .agenda-group .event-name { line-height: 16px }
 .empty { border-left: 2.5px solid; padding: 6px; font-size: 12px }
 .day-column { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0 }
 .grid .event { display: flex; flex-direction: column; justify-content: center; padding: 2px; gap: 2px; font-size: 12px; line-height: 1.15 }

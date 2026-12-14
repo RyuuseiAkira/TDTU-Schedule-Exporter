@@ -21,6 +21,18 @@ struct AgendaLayout {
   int groupGap = 0;
 };
 
+inline AgendaLayout computeRoomyAgendaLayout(int days, int rows) {
+  if (days < 1 || days > MaxAgendaDays || rows < days || rows > MaxAgendaRows) return {};
+  constexpr int HeaderH = 15;
+  constexpr int RowGap = 5;
+  // Match the preview budget and reserve 5px for the next-day pill.
+  const int free = 188 - days * HeaderH - 5 - (rows - days) * RowGap;
+  const int rowH = std::min(44, (free - (days - 1) * 8) / rows);
+  if (rowH < 33) return {};
+  const int groupGap = days > 1 ? std::min(16, (free - rows * rowH) / (days - 1)) : 0;
+  return {true, false, false, HeaderH, rowH, RowGap, groupGap};
+}
+
 inline AgendaLayout computeAgendaLayout(int days, int rows, int emptyGroups = 0) {
   if (days < 1 || days > MaxAgendaDays || rows < 0 || rows > MaxAgendaRows ||
       emptyGroups < 0 || emptyGroups > days) {

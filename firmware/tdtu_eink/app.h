@@ -858,13 +858,7 @@ static void drawSettingsMenu(bool partial) {
     Serial.println("[menu] could not allocate render buffer");
     return;
   }
-  char statusRight[32];
-  if (WiFi.status() == WL_CONNECTED) {
-    snprintf(statusRight, sizeof(statusRight), "%s", WiFi.localIP().toString().c_str());
-  } else {
-    snprintf(statusRight, sizeof(statusRight), "Offline");
-  }
-  SettingsMenu::draw(canvas, menuState, statusRight);
+  SettingsMenu::draw(canvas, menuState);
 
   ScopedButtonCapture capture;
   drawFrameAndHibernate(canvas.getBuffer(), partial, menuState.draft.invert != 0, menuState.draft.rotation != 0);
