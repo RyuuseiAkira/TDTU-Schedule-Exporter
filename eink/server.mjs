@@ -69,6 +69,11 @@ function parseWeekParam(url) {
   return week >= 0 && week <= 11 ? week : null;
 }
 
+function parseClockFormat(url) {
+  const raw = url.searchParams.get('clock');
+  return raw === null || raw === '24' ? 24 : raw === '12' ? 12 : null;
+}
+
 function asciiHeader(value, maxLen = 64) {
   return withoutAccents(String(value ?? ''))
     .replace(/[^\x20-\x7E]/g, ' ')
@@ -154,13 +159,13 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
     return false;
   }
 
-  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0, store } = {}) {
+  async function getFreshFrame({ force = false, modeOverride = '', atIso = '', view = '', weekOffset = 0, clockFormat = 24, store } = {}) {
     const customQuery = Boolean(modeOverride || atIso);
     if (!store) reloadFromDisk();
     store ??= loadScheduleStore(state.config.dataDir);
     // CLI imports and configuration changes can happen between requests in the same minute.
     const revision = computeEtag(JSON.stringify([frameMinute(Date.now()), store, state.config]));
-    const frameKey = `${view}:${weekOffset}`;
+    const frameKey = `${view}:${weekOffset}:${clockFormat}`;
     const saved = frames.get(frameKey);
     if (!force && !customQuery && saved?.revision === revision) {
       return saved.frame;
@@ -190,7 +195,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         secrets: state.secrets,
         now: Number.isFinite(now.getTime()) ? now : new Date(),
         view,
-        weekOffset
+        weekOffset,
+        clockFormat
       });
     })().finally(() => { renderInFlight = false; });
 
@@ -307,6 +313,8 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if ((native || view) && view !== 'agenda' && view !== 'weekly') return sendError(res, 400, 'BAD_REQUEST', 'Unknown view');
         const weekOffset = parseWeekParam(url);
         if (weekOffset === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid week offset');
+        const clockFormat = parseClockFormat(url);
+        if (clockFormat === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid clock format');
         const store = loadScheduleStore(state.config.dataDir);
         if (!Number.isFinite(Date.parse(store.lastSavedAt))) {
           if (store.syncStatus === 'blocked') {
@@ -323,10 +331,10 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
           const vm = buildViewModel(store, state.config, now);
           const daysParam = url.searchParams.get('days');
           const agendaMode = daysParam === 'dynamic' ? 'dynamic' : daysParam === '4' ? '4' : 'legacy';
-          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, agendaMode }));
+          const bin = Buffer.from(buildStudioPayload(vm, view, state.config.tz, { weekOffset, agendaMode, clockFormat }));
           frame = { bin, etag: computeEtag(bin), mode: view, renderedAt: now.toISOString(), refreshAfterSec: vm.refreshAfterSec };
         } else {
-          frame = await getFreshFrame({ view, weekOffset, store });
+          frame = await getFreshFrame({ view, weekOffset, clockFormat, store });
         }
         const syncErrorHeader = (store.syncStatus === 'blocked' || store.syncStatus === 'error')
           ? asciiHeader(store.lastError, 64)
@@ -368,7 +376,9 @@ export function createEinkServer({ configPath = null, envPath = null, cliOverrid
         if (view && view !== 'agenda' && view !== 'weekly') return sendError(res, 400, 'BAD_REQUEST', 'Unknown view');
         const weekOffset = parseWeekParam(url);
         if (weekOffset === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid week offset');
-        const frame = await getFreshFrame({ modeOverride, atIso, view, weekOffset });
+        const clockFormat = parseClockFormat(url);
+        if (clockFormat === null) return sendError(res, 400, 'BAD_REQUEST', 'Invalid clock format');
+        const frame = await getFreshFrame({ modeOverride, atIso, view, weekOffset, clockFormat });
         res.writeHead(200, {
           'Content-Type': 'image/png',
           'Content-Length': String(frame.png.length),

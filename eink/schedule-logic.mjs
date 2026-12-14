@@ -3,6 +3,11 @@ import { PERIOD_TIMES } from '../lib/config.mjs';
 import { parseHM } from '../lib/dates.mjs';
 import { matchesFilter, offsetCalendarDate, parseRoomInfo } from '../lib/shared.mjs';
 
+export function formatClockTime(time, clockFormat) {
+  if (clockFormat !== 12 || !time) return time;
+  return `${Number(time.slice(0, 2)) % 12 || 12}${time.slice(2)}`;
+}
+
 export function nowParts(now = new Date(), tz = 'Asia/Ho_Chi_Minh') {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: tz,

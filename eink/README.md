@@ -26,6 +26,7 @@ The Setup AP starts automatically when Wi-Fi isn’t configured (or on demand by
 - Three red blinks and a centered black-and-white pill overlay show when Wi-Fi, TLS, auth, or server sync fails. The panel keeps the underlying frame when available and clears the error as soon as the schedule fetch succeeds. If Wi-Fi is offline, press **RST** to retry or hold **BOOT** for **5 seconds** to open Wi-Fi setup.
 - After RST or a power cycle, the board fetches the latest schedule. It skips the display refresh if the saved frame matches, including the sync time.
 - The ESP32 stays on Wi-Fi by default. If you turn on **Deep sleep**, the web settings page is unavailable while the device sleeps. Reset the board for a 60-second web settings window, or hold `BOOT` (~1s, blue) while awake to use the on-device menu. Saved preferences survive a reset.
+- **Clock format** in the BOOT menu and web settings defaults to **24h**. Choose **12h** to display times like `3:25` without AM or PM. To match it in a server preview, add `clock=12` to the preview URL.
 
 Rebuild Docker with `docker compose up -d --build` before flashing the updated ESP32 firmware. The server still handles portal sign-in and sync. Older firmware can continue using `/api/schedule.bin`.
 

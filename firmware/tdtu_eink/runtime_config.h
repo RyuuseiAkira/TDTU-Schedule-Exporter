@@ -28,12 +28,14 @@ struct StoredConfig {
   char deviceToken[129];
   uint8_t weekOffset;
   uint8_t fullOnSwitch;
+  uint8_t clockFormat;
 };
 
 // Earlier runtime-v1 blobs ended after deviceToken and used a separate weekOff key.
 constexpr size_t LegacyConfigSize = offsetof(StoredConfig, weekOffset);
 static_assert(LegacyConfigSize == 436, "Preserve existing NVS layout");
 static_assert(sizeof(StoredConfig) == 440, "Preserve existing NVS blob size");
+static_assert(offsetof(StoredConfig, clockFormat) == 438, "Use an existing zeroed padding byte");
 
 template<typename Storage>
 bool readRuntimeBlob(Storage& storage, StoredConfig& config) {
@@ -46,6 +48,7 @@ bool readRuntimeBlob(Storage& storage, StoredConfig& config) {
   }
   if (config.weekOffset > 2 || config.display.view != 1) config.weekOffset = 0;
   if (config.fullOnSwitch > 1) config.fullOnSwitch = 0;
+  if (length == LegacyConfigSize || config.clockFormat != 12) config.clockFormat = 24;
   return config.ssid[32] == '\0' && config.wifiPass[64] == '\0' && config.serverUrl[200] == '\0' &&
     config.deviceToken[128] == '\0' && config.display.view < 3 &&
     config.display.deepSleep <= 1 && config.display.invert <= 1 && config.display.rotation <= 1;

@@ -5,10 +5,10 @@ import { PORTAL_URL, SCHEDULE_URL, SURVEY_HOST } from '../lib/config.mjs';
 import {
   detectPortalLoginError, fillAndSubmitPortalLogin,
   sanitizeExamSchedule, sanitizeWeeklyCalendar, scrapeExamSchedule, scrapeWeeklyCalendar,
-  scrapePortalOptions, useExamTabControl, useTimetableControl
+  scrapePortalOptions, useExamTabControl, useExamTermControl, useTimetableControl
 } from '../lib/scrapers.mjs';
 import { cleanStr, hostOf, offsetCalendarDate, sanitizeClass, schedulePage, vietnamDate } from '../lib/shared.mjs';
-import { isValidIsoDate, mondayOfIso, semesterPeriod } from '../lib/dates.mjs';
+import { isValidIsoDate, mondayOfIso, regularSemesterOrder } from '../lib/dates.mjs';
 import { withBrowser } from './browser.mjs';
 import { atomicWriteJson } from './config.mjs';
 
@@ -170,16 +170,13 @@ export async function ensureAuthenticated(context, page, { user, pass, selectors
   }
   if (schedulePage(probedUrl) === 'schedule') {
     const probed = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
-    if (probed && (probed.view === 'general' || probed.from)) {
+    const options = probed ? null : await page.evaluate(scrapePortalOptions).catch(() => null);
+    if (probed?.view === 'general' || probed?.from || options?.terms?.some(term => term.selected && term.value)) {
       return { reusedSession: true };
     }
   }
 
   // 2. Fresh login via Student Portal.
-  if (!user || !pass) {
-    throw Object.assign(new Error('Missing TDTU_USER or TDTU_PASS credentials'), { code: 'NO_CREDENTIALS' });
-  }
-
   await page.goto(PORTAL_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
 
@@ -187,7 +184,17 @@ export async function ensureAuthenticated(context, page, { user, pass, selectors
     throw Object.assign(new Error('Portal redirected to teaching-quality survey gate'), { code: 'SURVEY_BLOCKED' });
   }
 
+  let followedSignIn = false;
   const signInState = await waitUntil(async () => {
+    const url = new URL(page.url());
+    if (url.hostname === SURVEY_HOST && url.protocol === 'https:') {
+      throw Object.assign(new Error('Portal redirected to teaching-quality survey gate'), { code: 'SURVEY_BLOCKED' });
+    }
+    if (!followedSignIn && url.origin === PORTAL_URL && url.pathname === '/') {
+      followedSignIn = await page.evaluate(useTimetableControl, 'signInLink').catch(() => false);
+      if (followedSignIn) return null;
+    }
+    if (followedSignIn && url.origin === PORTAL_URL && url.pathname === '/') return null;
     const needsSignIn = await page.evaluate(useTimetableControl, 'signIn').catch(() => null);
     if (needsSignIn === true) return 'login';
     if (needsSignIn === false) return 'ready';
@@ -197,8 +204,12 @@ export async function ensureAuthenticated(context, page, { user, pass, selectors
     throw Object.assign(new Error('TDTU Student Portal did not finish loading'), { code: 'NAV_FAILED' });
   }
   if (signInState === 'login') {
-    if (new URL(page.url()).origin !== PORTAL_URL) {
+    const url = new URL(page.url());
+    if (url.origin !== PORTAL_URL || !/^\/login(?:\/|$)/i.test(url.pathname)) {
       throw Object.assign(new Error('TDTU login page origin mismatch'), { code: 'ORIGIN_MISMATCH' });
+    }
+    if (!user || !pass) {
+      throw Object.assign(new Error('Missing TDTU_USER or TDTU_PASS credentials'), { code: 'NO_CREDENTIALS' });
     }
     const loginRes = await waitUntil(async () => {
       const result = await evaluateMultiArg(page, fillAndSubmitPortalLogin, user, pass, selectors);
@@ -291,118 +302,221 @@ export async function ensureAuthenticated(context, page, { user, pass, selectors
   return { reusedSession: false, schedulePageHandle: page };
 }
 
+function regularTerms(options) {
+  return (options?.terms || []).map(term => ({ ...term, order: regularSemesterOrder(term.label) }))
+    .filter(term => term.order !== null).sort((a, b) => a.order - b.order);
+}
+
+function neighboringTerms(terms, order) {
+  if (order === null || order === undefined) return [];
+  const nearby = terms.filter(term => Math.abs(term.order - order) <= 3);
+  return [nearby.findLast(term => term.order < order), nearby.find(term => term.order > order)].filter(Boolean);
+}
+
+function classIdentity(cls) {
+  return JSON.stringify([cls.exactDate, cls.code, cls.name, cls.group, cls.periodStart, cls.periodEnd]);
+}
+
 async function scrapeWeeks(page, count, timeoutMs) {
+  const timeout = Math.min(timeoutMs, 25000);
+  const readOptions = () => page.evaluate(scrapePortalOptions).catch(() => null);
+  const selectedTerm = options => options?.terms?.find(term => term.selected)?.value;
+  const listedWeeks = options => (options?.weeks || []).filter(week => week.fromIso && mondayOfIso(week.fromIso) === week.fromIso)
+    .sort((a, b) => a.fromIso.localeCompare(b.fromIso));
   let selectedWeekly = false;
-  let week = await waitUntil(async () => {
-    const res = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
-    if (res?.view === 'general' && !selectedWeekly) {
+  async function readWeek() {
+    const result = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
+    if (result?.view === 'general' && !selectedWeekly) {
       selectedWeekly = await page.evaluate(useTimetableControl, 'weekly').catch(() => false);
     }
-    return res?.from ? res : null;
-  }, Math.min(timeoutMs, 25000));
-
-  if (!week) throw new Error('Timed out reading initial timetable week');
-
-  async function nextTerm(expected, terms) {
-    const order = term => {
-      const period = semesterPeriod(term?.label);
-      return period?.part ? period.year * 3 + period.part : 0;
-    };
-    const current = order(terms.find(t => t.selected));
-    const next = current && terms.filter(t => !/dự thính/i.test(t.label) && order(t) > current)
-      .sort((a, b) => order(a) - order(b))[0];
-    if (!next) return null;
-    const changed = await evaluateMultiArg(page, useTimetableControl, 'selectTerm', next.value);
-    if (!changed) throw new Error('Could not select next semester');
-    const options = await waitUntil(async () => {
-      const opts = await page.evaluate(scrapePortalOptions).catch(() => null);
-      return opts?.terms.some(t => t.selected && t.value === next.value) &&
-        opts.weeks.some(w => w.fromIso >= expected) ? opts : null;
-    }, Math.min(timeoutMs, 25000));
-    if (!options) throw new Error('Could not read next semester weeks');
-    const first = options.weeks.map(w => w.fromIso).filter(from => from >= expected).sort()[0];
-    await evaluateMultiArg(page, useTimetableControl, 'jump', first);
-    return waitForWeek(first);
+    return result?.from ? result : null;
   }
 
-  async function waitForWeek(expected) {
+  let options = await readOptions();
+  let week = await readWeek();
+  if (!week && (selectedWeekly || !selectedTerm(options))) {
+    week = await waitUntil(readWeek, timeout);
+    options = await readOptions();
+  }
+  const terms = regularTerms(options);
+  const termWeeks = new Map();
+  function rememberWeeks() {
+    const listed = listedWeeks(options);
+    const id = selectedTerm(options);
+    if (id && listed.length && listed.length === options.weeks.length) {
+      termWeeks.set(id, new Set(listed.map(item => item.fromIso)));
+    }
+  }
+  rememberWeeks();
+
+  async function selectTerm(id) {
+    if (selectedTerm(options) === id && !options.pendingTerm) return;
+    const status = await evaluateMultiArg(page, useTimetableControl, 'selectTerm', id);
+    if (status !== 'changed' && status !== 'active') throw new Error('Could not select semester ' + id);
+    options = null;
+    week = null;
+    selectedWeekly = false;
     const landed = await waitUntil(async () => {
-      const next = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
-      return next?.from === expected ? next : null;
-    }, Math.min(timeoutMs, 25000));
-    if (!landed) throw new Error('Timed out waiting for week ' + expected);
+      const next = await readWeek();
+      const current = await readOptions();
+      return selectedTerm(current) === id && !current.pendingTerm && (next || !selectedWeekly)
+        ? { current, next } : null;
+    }, timeout);
+    if (!landed) throw new Error('Timed out reading semester ' + id);
+    ({ current: options, next: week } = landed);
+    rememberWeeks();
+  }
+
+  async function readDate(date, direction) {
+    if (week?.from === date) return week;
+    const option = listedWeeks(options).find(item => item.fromIso === date);
+    const status = option?.value && await evaluateMultiArg(page, useTimetableControl, 'selectWeekValue', option.value);
+    const moved = status === 'active' || status === 'changed' ||
+      await evaluateMultiArg(page, useTimetableControl, 'jump', date) ||
+      (week && direction && await page.evaluate(useTimetableControl, direction));
+    if (!moved) return null;
+    const landed = await waitUntil(async () => {
+      const next = await readWeek();
+      return next?.from === date ? next : null;
+    }, timeout);
+    if (!landed) throw new Error('Timed out reading week ' + date);
+    options = await readOptions() || options;
+    rememberWeeks();
     return landed;
   }
 
-  async function move(days) {
-    const expected = offsetCalendarDate(week.from, days);
-    const opts = days > 0 ? await page.evaluate(scrapePortalOptions).catch(() => null) : null;
-    const atEnd = opts?.weeks.some(w => w.fromIso === week.from) &&
-      opts.weeks.every(w => w.fromIso && w.fromIso <= week.from);
-    if (atEnd) return nextTerm(expected, opts.terms);
-    const ok = await page.evaluate(useTimetableControl, days > 0 ? 'next' : 'previous');
-    if (!ok && days > 0 && !opts?.weeks.some(w => w.fromIso > week.from)) {
-      return nextTerm(expected, opts?.terms || []);
+  async function firstWeek(from) {
+    const listed = listedWeeks(options).find(item => item.fromIso >= from);
+    if (week?.from >= from && (!listed || week.from <= listed.fromIso)) return week;
+    if (listed) {
+      const next = await readDate(listed.fromIso, week?.from < listed.fromIso ? 'next' : 'previous');
+      if (!next) throw new Error('Could not read week ' + listed.fromIso);
+      return next;
     }
-    if (!ok) throw new Error(`Failed clicking ${days > 0 ? 'next' : 'previous'} week button`);
-    return waitForWeek(expected);
+    if (listedWeeks(options).length || !week) return null;
+    for (let step = 0; step < 60 && week.from < from; step++) {
+      const date = offsetCalendarDate(week.from, 7);
+      const next = await readDate(date, 'next');
+      if (!next) return null;
+      week = next;
+    }
+    if (week.from < from) throw new Error('Exceeded 60-week navigation bound seeking current week');
+    return week;
   }
 
-  const today = vietnamDate();
-  const monday = mondayOfIso(today);
-
-  if (week.from !== monday) {
-    const jumped = await evaluateMultiArg(page, useTimetableControl, 'jump', monday).catch(() => false);
-    if (jumped) {
-      const landed = await waitUntil(async () => {
-        const next = await page.evaluate(scrapeWeeklyCalendar, true).catch(() => null);
-        return next?.from === monday ? next : null;
-      }, 8000);
-      if (landed) week = landed;
-    }
-  }
-
-  for (let step = 0; week.from !== monday; step++) {
-    if (step >= 60) throw new Error('Exceeded 60-week navigation bound seeking current week');
-    const forward = week.from < monday;
-    if (!forward) {
-      const opts = await page.evaluate(scrapePortalOptions).catch(() => null);
-      const atStart = opts?.weeks.some(w => w.fromIso === week.from) &&
-        opts.weeks.every(w => !w.fromIso || w.fromIso >= week.from);
-      if (atStart) break;
-    }
-    week = await move(forward ? 7 : -7);
-    if (!week) throw new Error('Current timetable week unavailable');
-    if (forward && week.from > monday) break;
-  }
-
-  const weeks = [];
-  const allClasses = [];
-  for (let i = 0; i < count; i++) {
-    const verified = sanitizeWeeklyCalendar(week);
-    if (!verified) throw new Error(`Incomplete timetable for week ${week.from}`);
-    weeks.push({ from: week.from, last: week.last, count: verified.classes.length });
-    allClasses.push(...verified.classes);
-    if (i + 1 < count) {
-      try {
-        week = await move(7);
-      } catch (err) {
-        return { weeks, classes: allClasses, weekError: err.message };
+  let termOrder = terms.find(term => term.selected)?.order;
+  let from = mondayOfIso(vietnamDate());
+  const collected = [];
+  let weekError = '';
+  try {
+    while (collected.length < count) {
+      let next = await firstWeek(from);
+      if (!next) {
+        const term = termOrder === undefined ? null : terms.find(item => item.order > termOrder);
+        if (!term) break;
+        termOrder = term.order;
+        await selectTerm(term.value);
+        next = await firstWeek(from);
+        if (!next) continue;
       }
-      if (!week) break;
+      const verified = sanitizeWeeklyCalendar(next);
+      if (!verified) throw new Error('Incomplete timetable for week ' + next.from);
+      week = next;
+      const term = selectedTerm(options);
+      termOrder = terms.find(item => item.value === term)?.order ?? termOrder;
+      collected.push({ from: next.from, last: next.last, classes: verified.classes, term });
+      from = offsetCalendarDate(next.from, 7);
+    }
+  } catch (err) {
+    weekError = err.message;
+  }
+  if (!collected.length) throw new Error(weekError || 'Current timetable week unavailable');
+
+  const checks = new Map();
+  for (const item of collected) {
+    const order = terms.find(term => term.value === item.term)?.order;
+    for (const neighbor of neighboringTerms(terms, order)) {
+      if (termWeeks.get(neighbor.value)?.has(item.from) === false) continue;
+      if (!checks.has(neighbor.value)) checks.set(neighbor.value, []);
+      checks.get(neighbor.value).push(item);
     }
   }
-  return { weeks, classes: allClasses };
+  const incompleteWeeks = new Set();
+  for (const [id, items] of checks) {
+    try {
+      await selectTerm(id);
+    } catch (err) {
+      weekError ||= err.message;
+      for (const item of items) incompleteWeeks.add(item.from);
+      continue;
+    }
+    for (const item of items) {
+      if (week?.from !== item.from && termWeeks.get(id)?.has(item.from) === false) continue;
+      try {
+        const other = await readDate(item.from);
+        const verified = sanitizeWeeklyCalendar(other);
+        if (!verified) throw new Error('Could not verify semester overlap for week ' + item.from);
+        week = other;
+        item.classes = [...new Map([...verified.classes, ...item.classes].map(cls => [classIdentity(cls), cls])).values()];
+      } catch (err) {
+        weekError ||= err.message;
+        incompleteWeeks.add(item.from);
+      }
+    }
+  }
+  return {
+    weeks: collected.map(item => ({ from: item.from, last: item.last, count: item.classes.length })),
+    classes: collected.flatMap(item => item.classes), incompleteWeeks, weekError
+  };
 }
 
-async function scrapeExams(page, timeoutMs, prevExams = []) {
+async function scrapeExams(page, timeoutMs, previous) {
   await page.goto(`${SCHEDULE_URL}/xemlichthi.aspx`, { waitUntil: 'load', timeout: timeoutMs });
-  const firstRaw = await waitUntil(async () => {
-    const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
-    return r?.termId && !r.pendingTerm && !r.tablePending && r.availableTabs?.length ? r : null;
+  const read = () => page.evaluate(scrapeExamSchedule).catch(() => null);
+  const ready = raw => raw?.termId && !raw.tablePending && raw.availableTabs?.length;
+  const initial = await waitUntil(async () => {
+    const raw = await read();
+    return ready(raw) && !raw.pendingTerm ? raw : null;
   }, Math.min(timeoutMs, 25000));
-  if (!firstRaw) throw new Error('Timed out reading the exam term and tabs');
+  if (!initial) throw new Error('Timed out reading the exam term and tabs');
 
+  const options = await page.evaluate(scrapePortalOptions, 'exam').catch(() => null);
+  const terms = regularTerms(options);
+  const order = terms.find(term => term.value === initial.termId)?.order ?? regularSemesterOrder(initial.termName);
+  const neighbors = neighboringTerms(terms, order);
+  const candidates = [
+    neighbors.find(term => term.order < order)?.value,
+    initial.termId,
+    neighbors.find(term => term.order > order)?.value
+  ].filter(Boolean);
+  const snapshot = raw => JSON.stringify([raw?.kind, raw?.availableTabs, raw?.exams, raw?.complete]);
+  const now = Date.now();
+  let fallback, firstError;
+  for (const id of candidates) {
+    try {
+      const before = await read();
+      const status = before?.termId === id && !before.pendingTerm
+        ? 'active' : await page.evaluate(useExamTermControl, id);
+      if (status !== 'active' && status !== 'changed') throw new Error('Could not select exam semester ' + id);
+      const first = await waitUntil(async () => {
+        const raw = await read();
+        if (!ready(raw) || raw.termId !== id) return null;
+        // ponytail: identical in-place exam data needs a fresh document or a portal completion signal.
+        return raw.pendingTerm === id && snapshot(before) === snapshot(raw) ? null : raw;
+      }, Math.min(timeoutMs, 25000));
+      if (!first) throw new Error('Timed out reading exam semester ' + id);
+      const result = await readExamTabs(page, read, first, previous);
+      if (result.exams.some(exam => Date.parse(exam.end + '+07:00') > now)) return result;
+      if (!fallback || id === initial.termId) fallback = result;
+    } catch (err) {
+      firstError ??= err;
+    }
+  }
+  if (fallback) return fallback;
+  throw firstError;
+}
+
+async function readExamTabs(page, read, firstRaw, previous) {
   const kinds = ['midterm', 'final', 'second-final'];
   const allExams = [];
   const readKinds = new Set();
@@ -416,20 +530,21 @@ async function scrapeExams(page, timeoutMs, prevExams = []) {
       const status = await page.evaluate(useExamTabControl, idx).catch(() => false);
       let raw = null;
       if (status === 'active') {
-        raw = await page.evaluate(scrapeExamSchedule).catch(() => null);
+        raw = await read();
       } else if (status === 'clicked') {
         raw = await waitUntil(async () => {
-          const r = await page.evaluate(scrapeExamSchedule).catch(() => null);
-          return r?.termId === firstRaw.termId && r.kind === targetKind && !r.pendingTerm && !r.tablePending ? r : null;
+          const r = await read();
+          return r?.termId === firstRaw.termId && r.kind === targetKind && !r.tablePending ? r : null;
         }, 12000);
       }
-      clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.pendingTerm
+      clean = raw?.termId === firstRaw.termId && raw.kind === targetKind && !raw.tablePending
         ? sanitizeExamSchedule(raw)
         : null;
     }
     if (!clean?.complete) {
       if (targetKind === 'second-final' && readKinds.size > 0) {
-        allExams.push(...prevExams.filter(ex => ex?.examKind === 'second-final'));
+        allExams.push(...previous.exams.filter(ex => ex.examKind === 'second-final' &&
+          (typeof ex.key === 'string' ? ex.key.startsWith(firstRaw.termId + '|') : previous.examTerm === firstRaw.termName)));
         examWarning = 'Could not read the second-final exam tab';
         continue;
       }
@@ -487,7 +602,7 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
         let examData, examError;
         if (config.scrape.collectExams) {
           try {
-            examData = await scrapeExams(schedPage, config.scrape.timeoutMs, prev.exams);
+            examData = await scrapeExams(schedPage, config.scrape.timeoutMs, prev);
           } catch (err) {
             examError = String(err?.message || err).slice(0, 300);
           }
@@ -504,18 +619,31 @@ export async function runPortalSync({ config, secrets, openBrowser = withBrowser
     const superseded = JSON.stringify(latest) !== startingSchedule;
     const error = result.weekError || result.examError || '';
     const errorCode = result.weekError ? 'WEEK_INCOMPLETE' : result.examError ? 'EXAM_FAILED' : '';
-    if (result.weeks.length < config.scrape.weeksToCollect) {
-      const last = result.weeks.at(-1).last;
-      result.classes.push(...latest.classes.filter(cls => cls.exactDate > last));
-      result.weeks.push(...(latest.weeks || []).filter(week => week.from > last));
+    const first = result.weeks[0].from;
+    const last = result.weeks.at(-1).last;
+    const covered = new Set(result.weeks.map(week => week.from));
+    const short = result.weeks.length < config.scrape.weeksToCollect;
+    const uncovered = from => !covered.has(from) && from >= first && (from <= last || short);
+    const retained = latest.classes.filter(cls => {
+      const from = mondayOfIso(cls.exactDate);
+      return uncovered(from) || result.incompleteWeeks.has(from);
+    });
+    const classes = [...new Map([...retained, ...result.classes].map(cls => [classIdentity(cls), cls])).values()];
+    const counts = new Map();
+    for (const cls of classes) {
+      const from = mondayOfIso(cls.exactDate);
+      counts.set(from, (counts.get(from) || 0) + 1);
     }
+    const weeks = [...result.weeks, ...latest.weeks.filter(week => uncovered(week.from))]
+      .map(week => ({ ...week, count: counts.get(week.from) || 0 }))
+      .sort((a, b) => a.from.localeCompare(b.from));
     const savedAt = new Date().toISOString();
     const next = {
       version: 1,
-      classes: result.classes,
+      classes,
       exams: result.examData?.exams ?? latest.exams,
       examTerm: result.examData?.examTerm ?? latest.examTerm,
-      weeks: result.weeks,
+      weeks,
       lastSavedAt: savedAt,
       lastSuccessAt: error ? latest.lastSuccessAt : savedAt,
       lastAttemptAt: attemptIso,

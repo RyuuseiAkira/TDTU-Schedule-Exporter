@@ -36,6 +36,9 @@ inline void formatValue(const State& state, uint8_t index, char* out, size_t out
     case Item::FullOnSwitch:
       snprintf(out, outSize, "%s", state.fullOnSwitch ? "Full" : "Partial");
       break;
+    case Item::ClockFormat:
+      snprintf(out, outSize, "%dh", state.clockFormat);
+      break;
     case Item::Theme:
       snprintf(out, outSize, "%s", state.draft.invert ? "Dark" : "Light");
       break;
@@ -60,6 +63,7 @@ inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight
     "Calendar week",
     "Refresh interval",
     "Switch refresh",
+    "Clock format",
     "Theme",
     "Orientation",
     "Deep sleep",
@@ -87,21 +91,21 @@ inline void draw(GFXcanvas1& canvas, const State& state, const char* statusRight
   canvas.fillRect(8, 30, 384, 2, Ink);
 
   for (uint8_t i = 0; i < static_cast<uint8_t>(Item::Count); ++i) {
-    const int rowY = 35 + i * 21;
+    const int rowY = 35 + i * 19;
     const bool sel = i == state.selected;
     const uint16_t color = sel ? Paper : Ink;
-    if (sel) canvas.fillRoundRect(8, rowY, 384, 19, 2, Ink);
-    else canvas.fillRect(8, rowY + 3, 2, 13, Ink);
+    if (sel) canvas.fillRoundRect(8, rowY, 384, 17, 2, Ink);
+    else canvas.fillRect(8, rowY + 2, 2, 13, Ink);
 
     u8g2.setForegroundColor(color);
     setFont(u8g2, u8g2_font_helvR10_tr);
-    u8g2.drawUTF8(16, rowY + 14, labels[i]);
+    u8g2.drawUTF8(16, rowY + 13, labels[i]);
 
     char val[16];
     formatValue(state, i, val, sizeof(val));
     setFont(u8g2, u8g2_font_helvB10_tr);
     const int vw = u8g2.getUTF8Width(val);
-    u8g2.drawUTF8(384 - vw, rowY + 14, val);
+    u8g2.drawUTF8(384 - vw, rowY + 13, val);
   }
 
   canvas.fillRect(8, 268, 384, 2, Ink);

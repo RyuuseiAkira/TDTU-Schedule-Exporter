@@ -17,6 +17,7 @@ enum class Item : uint8_t {
   Week,
   Refresh,
   FullOnSwitch,
+  ClockFormat,
   Theme,
   Rotate,
   DeepSleep,
@@ -45,10 +46,11 @@ struct State {
   DisplaySettings draft{};
   uint8_t weekOffset = 0;
   uint8_t fullOnSwitch = 0;
+  uint8_t clockFormat = 24;
 };
 
 inline void open(State& state, const DisplaySettings& current, uint8_t currentWeekOffset,
-                 uint8_t currentFullOnSwitch, uint32_t nowMs) {
+                 uint8_t currentFullOnSwitch, uint8_t currentClockFormat, uint32_t nowMs) {
   state.active = true;
   state.selected = 0;
   state.dirty = false;
@@ -56,6 +58,7 @@ inline void open(State& state, const DisplaySettings& current, uint8_t currentWe
   state.draft = current;
   state.weekOffset = currentWeekOffset > 2 ? 0 : currentWeekOffset;
   state.fullOnSwitch = currentFullOnSwitch ? 1 : 0;
+  state.clockFormat = currentClockFormat == 12 ? 12 : 24;
 }
 
 inline Action onTap(State& state, uint32_t nowMs) {
@@ -92,6 +95,10 @@ inline Action onHold(State& state, uint32_t nowMs) {
     }
     case Item::FullOnSwitch:
       state.fullOnSwitch ^= 1;
+      state.dirty = true;
+      return Action::RedrawPartial;
+    case Item::ClockFormat:
+      state.clockFormat = state.clockFormat == 12 ? 24 : 12;
       state.dirty = true;
       return Action::RedrawPartial;
     case Item::Theme:

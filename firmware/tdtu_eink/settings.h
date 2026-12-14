@@ -24,18 +24,20 @@ static String cfgDeviceToken;
 static DisplaySettings settings;
 static uint8_t cfgWeekOffset = 0;
 static uint8_t cfgFullOnSwitch = 0;
+static uint8_t cfgClockFormat = 24;
 static constexpr const char* views[] = { "agenda", "weekly", "server" };
 
 static String randomToken();
 
 static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const String& serverUrl,
                               const String& deviceToken, const DisplaySettings& displaySettings,
-                              uint8_t weekOffset, uint8_t fullOnSwitch) {
+                              uint8_t weekOffset, uint8_t fullOnSwitch, uint8_t clockFormat) {
   StoredConfig config{};
   memset(&config, 0, sizeof(config));
   config.display = displaySettings;
   config.weekOffset = weekOffset;
   config.fullOnSwitch = fullOnSwitch ? 1 : 0;
+  config.clockFormat = clockFormat;
   if (ssid.length() >= sizeof(config.ssid) || wifiPass.length() >= sizeof(config.wifiPass) ||
       serverUrl.length() >= sizeof(config.serverUrl) || deviceToken.length() >= sizeof(config.deviceToken)) return false;
   ssid.toCharArray(config.ssid, sizeof(config.ssid));
@@ -79,6 +81,7 @@ static void loadRuntimeConfig() {
   if (readRuntimeBlob(prefs, config)) {
     cfgWeekOffset = config.weekOffset;
     cfgFullOnSwitch = config.fullOnSwitch;
+    cfgClockFormat = config.clockFormat;
     cfgWifiSsid = config.ssid;
     cfgWifiPass = config.wifiPass;
     cfgServerUrl = config.serverUrl;
@@ -88,6 +91,7 @@ static void loadRuntimeConfig() {
   }
 
   cfgFullOnSwitch = 0;
+  cfgClockFormat = 24;
 
   String defSsid(WIFI_SSID);
   if (defSsid == "YOUR_WIFI_SSID") defSsid = "";
@@ -279,6 +283,11 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   page += F(R"HTML(>Normal (0 deg)</option><option value="1")HTML");
   if (settings.rotation) page += F(" selected");
   page += F(R"HTML(>Flip 180 deg</option></select></label>
+<label>Clock format <select name="clock"><option value="24")HTML");
+  if (cfgClockFormat == 24) page += F(" selected");
+  page += F(R"HTML(>24h</option><option value="12")HTML");
+  if (cfgClockFormat == 12) page += F(" selected");
+  page += F(R"HTML(>12h</option></select></label>
 <label>Refresh interval in minutes <input name="minutes" type="number" min="0" max="480" required value=")HTML");
   page += settings.intervalSec / 60;
   page += F(R"HTML("><br><small>0 = follow server X-Refresh-After.</small></label>
@@ -380,6 +389,13 @@ static void handleSettingsPost() {
   const String weekArg = settingsServer.arg("week");
   const String invertArg = settingsServer.arg("invert");
   const String rotArg = settingsServer.arg("rotation");
+  const String clockArg = settingsServer.arg("clock");
+  if (settingsServer.hasArg("clock") && clockArg != "12" && clockArg != "24") {
+    settingsServer.send(400, "text/plain", "Choose 12h or 24h clock format.");
+    return;
+  }
+  const uint8_t newClockFormat = clockArg.length() ? clockArg.toInt() : cfgClockFormat;
+  const bool clockChanged = newClockFormat != cfgClockFormat;
   if ((weekArg != "0" && weekArg != "1" && weekArg != "2") ||
       (invertArg != "0" && invertArg != "1") || (rotArg != "0" && rotArg != "1")) {
     settingsServer.send(400, "text/plain", "Choose a valid week, theme, and orientation.");
@@ -394,7 +410,7 @@ static void handleSettingsPost() {
   const uint8_t newFullOnSwitch = settingsServer.hasArg("fullSwitch") ? 1 : 0;
   const bool viewOrWeekChanged = (newView != settings.view) || (newWeek != cfgWeekOffset);
   const bool themeOrRotChanged = (newInvert != settings.invert) || (newRotation != settings.rotation);
-  const bool invalidateEtag = (newUrl != cfgServerUrl) || viewOrWeekChanged || themeOrRotChanged;
+  const bool invalidateEtag = (newUrl != cfgServerUrl) || viewOrWeekChanged || themeOrRotChanged || clockChanged;
 
   DisplaySettings updated;
   updated.intervalSec = static_cast<uint32_t>(seconds);
@@ -402,7 +418,7 @@ static void handleSettingsPost() {
   updated.deepSleep = settingsServer.hasArg("sleep");
   updated.invert = newInvert;
   updated.rotation = newRotation;
-  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek, newFullOnSwitch)) {
+  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek, newFullOnSwitch, newClockFormat)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
   }
@@ -414,7 +430,8 @@ static void handleSettingsPost() {
   settings = updated;
   cfgWeekOffset = newWeek;
   cfgFullOnSwitch = newFullOnSwitch;
-  if (serverChanged) viewCache.clear();
+  cfgClockFormat = newClockFormat;
+  if (serverChanged || clockChanged) viewCache.clear();
   if (invalidateEtag) invalidatePanelSchedule();
   if (themeOrRotChanged || (newFullOnSwitch && viewOrWeekChanged)) panelFrame.invalidate();
 

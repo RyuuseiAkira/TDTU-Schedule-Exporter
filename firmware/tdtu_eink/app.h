@@ -183,6 +183,7 @@ static String buildNativeScheduleUrl(uint8_t view, uint8_t weekOffset) {
     url += "&week=";
     url += weekOffset;
   }
+  if (cfgClockFormat == 12) url += "&clock=12";
   return url;
 }
 
@@ -550,6 +551,7 @@ static uint32_t refreshFrame(bool force = false, bool partial = true) {
 
   HttpTransport transport;
   String url = native ? buildNativeScheduleUrl(settings.view, cfgWeekOffset) : buildServerUrl(route);
+  if (!native && cfgClockFormat == 12) url += "?clock=12";
 
   if (!transport.begin(url)) {
     const bool missingTlsCa = startsWithIgnoreCase(url, "https://") &&
@@ -864,11 +866,15 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
   const uint32_t prevIntervalSec = settings.intervalSec;
   if (menuState.dirty) {
-    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset, menuState.fullOnSwitch)) {
+    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken,
+                          menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat)) {
+      const bool clockChanged = menuState.clockFormat != cfgClockFormat;
       settings = menuState.draft;
       cfgWeekOffset = menuState.weekOffset;
       cfgFullOnSwitch = menuState.fullOnSwitch;
-      if (viewChanged || weekChanged || themeOrRotChanged) invalidatePanelSchedule();
+      cfgClockFormat = menuState.clockFormat;
+      if (clockChanged) viewCache.clear();
+      if (viewChanged || weekChanged || themeOrRotChanged || clockChanged) invalidatePanelSchedule();
       if (themeOrRotChanged) panelFrame.invalidate();
       Serial.println("[menu] settings saved");
     } else {
@@ -922,12 +928,12 @@ static void handleBootButton() {
     if (held >= holdMs) {
       menuPendingRedraw = false;
       tapAckUntil = 0;
-      SettingsMenu::open(menuState, settings, cfgWeekOffset, cfgFullOnSwitch, millis());
+      SettingsMenu::open(menuState, settings, cfgWeekOffset, cfgFullOnSwitch, cfgClockFormat, millis());
       drawSettingsMenu(false);
     } else {
       DisplaySettings updated = settings;
       updated.view = settings.view == 0 ? 1 : 0;
-      if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0, cfgFullOnSwitch)) {
+      if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0, cfgFullOnSwitch, cfgClockFormat)) {
         settings = updated;
         cfgWeekOffset = 0;
         invalidatePanelSchedule();
@@ -977,10 +983,12 @@ static void handleBootButton() {
       closeSettingsMenu(true);
       break;
     case SettingsMenu::Action::StartAp:
-      if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, menuState.draft, menuState.weekOffset, menuState.fullOnSwitch)) {
+      if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken,
+                                              menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat)) {
         settings = menuState.draft;
         cfgWeekOffset = menuState.weekOffset;
         cfgFullOnSwitch = menuState.fullOnSwitch;
+        cfgClockFormat = menuState.clockFormat;
       }
       menuState.active = false;
       startSetupPortal();

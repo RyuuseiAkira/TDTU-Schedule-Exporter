@@ -69,14 +69,15 @@ const general = process.argv[2]
     // Synthetic New Year weekly fixture with week <select> dropdown for direct jump test
     const dates = [
       'Monday (28/12)', 'Tuesday (29/12)', 'Wednesday (30/12)',
-      'Thursday (31/12)', 'Friday (01/01)', 'Saturday (02/01)', 'Sunday (03/01)'
+      'Thursday (31/12)', 'Friday (1/1)', 'Saturday (2/1)', 'Sunday (3/1)'
     ];
     await page.setContent(`
       <input type="radio" id="ThoiKhoaBieu1_radXemTKBTheoTuan">
-      <input id="ThoiKhoaBieu1_btnTuanHienTai" value="28/12/2026 - 03/01/2027">
+      <input id="ThoiKhoaBieu1_btnTuanHienTai" value="28/12/2026 - 3/1/2027">
+      <select id="ThoiKhoaBieu1_cboHocKy"><option value="1">HK1</option><option value="2">HK2</option></select>
       <select id="ThoiKhoaBieu1_cboTuan">
         <option value="20">Tuần 20 (28/12/2026 - 03/01/2027)</option>
-        <option value="21">Tuần 21 (04/01/2027 - 10/01/2027)</option>
+        <option value="21">Tuần 21 (4/1/2027 - 10/1/2027)</option>
       </select>
       <button title="Next week">›</button>
       <table>
@@ -92,13 +93,14 @@ const general = process.argv[2]
         ${[10, 11, 12, 13, 14, 15, 16].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
       </table>`);
 
-    const review = await page.evaluate(({ ctrlSrc, scrapeSrc }) => {
+    const review = await page.evaluate(({ ctrlSrc, scrapeSrc, optsSrc }) => {
       const ctrl = (0, eval)('(' + ctrlSrc + ')');
       const scrape = (0, eval)('(' + scrapeSrc + ')');
       const weekly = ctrl('weekly');
       const next = ctrl('next');
       const jumped = ctrl('jump', '2027-01-04');
       const selectedVal = document.getElementById('ThoiKhoaBieu1_cboTuan').value;
+      const opts = (0, eval)('(' + optsSrc + ')');
       const week = scrape(true);
       const table = document.querySelector('table');
       const tuesday = table.rows[0].cells[2];
@@ -109,8 +111,15 @@ const general = process.argv[2]
       table.deleteRow(-1);
       if (scrape(true) !== null) throw Error('Missing final period accepted');
       table.insertRow().innerHTML = '<td>16</td>' + '<td></td>'.repeat(7);
+      ctrl('selectTerm', '2');
+      if (scrape(true) !== null || opts().pendingTerm !== '2') throw Error('Stale grid accepted after term switch');
+      table.rows[7].cells[1].textContent = 'New semester class (LAW1002345 - Nhóm|Groups: 3)';
+      if (scrape(true)?.classes[0]?.name !== 'New semester class' || opts().pendingTerm) {
+        throw Error('Updated grid did not complete term switch');
+      }
+      if (opts().weeks[1].fromIso !== '2027-01-04') throw Error('Unpadded week option was ignored');
       return { weekly, next, jumped, selectedVal, week };
-    }, { ctrlSrc: useTimetableControl.toString(), scrapeSrc: scrapeWeeklyCalendar.toString() });
+    }, { ctrlSrc: useTimetableControl.toString(), scrapeSrc: scrapeWeeklyCalendar.toString(), optsSrc: scrapePortalOptions.toString() });
 
     assert.equal(review.weekly, true);
     assert.equal(review.next, true);

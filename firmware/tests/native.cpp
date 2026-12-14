@@ -36,10 +36,14 @@ int main() {
   storage.saved.fullOnSwitch = 1;
   StoredConfig loaded{};
   assert(readRuntimeBlob(storage, loaded) && loaded.weekOffset == 2 && loaded.fullOnSwitch == 0);
+  assert(loaded.clockFormat == 24);
   storage.size = sizeof(StoredConfig);
   storage.saved.weekOffset = 1;
   storage.saved.fullOnSwitch = 1;
   assert(readRuntimeBlob(storage, loaded) && loaded.weekOffset == 1 && loaded.fullOnSwitch == 1);
+  assert(loaded.clockFormat == 24);
+  storage.saved.clockFormat = 12;
+  assert(readRuntimeBlob(storage, loaded) && loaded.clockFormat == 12);
   storage.saved.fullOnSwitch = 2;
   assert(readRuntimeBlob(storage, loaded) && loaded.fullOnSwitch == 0);
   storage.saved.fullOnSwitch = 0;
@@ -53,7 +57,8 @@ int main() {
 
   using namespace SettingsMenu;
   State menu;
-  open(menu, loaded.display, 0, 0, 1);
+  open(menu, loaded.display, 0, 0, loaded.clockFormat, 1);
+  assert(menu.clockFormat == 12);
   volatile PressQueue presses{};
   for (unsigned ms : { 15, 20, 700, 5000 }) presses.push(ms);
   assert(presses.pop() == 20);
@@ -67,6 +72,9 @@ int main() {
   assert(menu.selected == static_cast<uint8_t>(Item::FullOnSwitch));
   assert(onHold(menu, 724) == Action::RedrawPartial);
   assert(menu.fullOnSwitch == 1);
+  onTap(menu, 725);
+  assert(menu.selected == static_cast<uint8_t>(Item::ClockFormat));
+  assert(onHold(menu, 725) == Action::RedrawPartial && menu.clockFormat == 24 && menu.dirty);
   assert(presses.pop() == SetupMs);
   assert(presses.pop() == 0);
   presses.push(80);
@@ -87,8 +95,8 @@ int main() {
   tracker.onEdge(true, 2050, presses);
   tracker.onEdge(false, 2100, presses);
   assert(!presses.empty() && presses.pop() == 50 && presses.empty());
-  assert(!isTimedOut(menu, 724 + TimeoutMs - 1));
-  assert(isTimedOut(menu, 724 + TimeoutMs));
+  assert(!isTimedOut(menu, 725 + TimeoutMs - 1));
+  assert(isTimedOut(menu, 725 + TimeoutMs));
 
   using namespace ScheduleView;
   const std::string base = R"({"version":1,"selectedDay":0,"title":"Dec","count":"1 Class","sync":"Sync 12:00","days":["M","T","W","T","F","S","S"],"next":null,)";

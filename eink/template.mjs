@@ -1,5 +1,5 @@
 // eink/template.mjs — 400x300 pure-B&W HTML/CSS renderer for 4.2" E-Ink (crisp Vietnamese typography, zero gray halftones).
-import { nowParts } from './schedule-logic.mjs';
+import { formatClockTime, nowParts } from './schedule-logic.mjs';
 
 const DAYS_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -30,7 +30,7 @@ function examKindLabel(kind, lang) {
   return 'CK';
 }
 
-function renderClassRow(item, lang) {
+function renderClassRow(item, lang, clock) {
   const badge = item.state === 'now'
     ? (lang === 'en' ? 'NOW' : 'ĐANG HỌC')
     : item.state === 'done'
@@ -43,8 +43,8 @@ function renderClassRow(item, lang) {
 
   return `<div class="${rowCls}">
     <div class="col-time">
-      <div class="time-main">${esc(item.startTime)}</div>
-      <div class="time-sub">${esc(item.endTime)} · ${esc(periodTag)}</div>
+      <div class="time-main">${esc(clock(item.startTime))}</div>
+      <div class="time-sub">${esc(clock(item.endTime))} · ${esc(periodTag)}</div>
     </div>
     <div class="col-main">
       <div class="subj">${esc(item.title)}</div>
@@ -58,7 +58,7 @@ function renderClassRow(item, lang) {
   </div>`;
 }
 
-function renderExamRow(ex, lang) {
+function renderExamRow(ex, lang, clock) {
   const countdown = ex.daysLeft === 0
     ? (lang === 'en' ? 'TODAY' : 'HÔM NAY')
     : ex.daysLeft === 1
@@ -68,7 +68,7 @@ function renderExamRow(ex, lang) {
   return `<div class="${urgent}">
     <div class="col-time">
       <div class="time-main">${esc(countdown)}</div>
-      <div class="time-sub">${esc(ex.dateIso.slice(8, 10))}/${esc(ex.dateIso.slice(5, 7))} ${esc(ex.startTime)}</div>
+      <div class="time-sub">${esc(ex.dateIso.slice(8, 10))}/${esc(ex.dateIso.slice(5, 7))} ${esc(clock(ex.startTime))}</div>
     </div>
     <div class="col-main">
       <div class="subj">${esc(ex.title)}</div>
@@ -82,7 +82,7 @@ function renderExamRow(ex, lang) {
   </div>`;
 }
 
-function renderExamRibbon(nextExam, totalInWindow, lang) {
+function renderExamRibbon(nextExam, totalInWindow, lang, clock) {
   if (!nextExam) return '';
   const daysTxt = nextExam.daysLeft === 0
     ? (lang === 'en' ? 'TODAY' : 'HÔM NAY')
@@ -91,19 +91,20 @@ function renderExamRibbon(nextExam, totalInWindow, lang) {
   const extra = totalInWindow > 1 ? ` (+${totalInWindow - 1})` : '';
   return `<div class="exam-ribbon">
     <span class="ribbon-tag">${esc(prefix)} ${esc(daysTxt)}</span>
-    <span class="ribbon-text">${esc(nextExam.title)} · ${esc(nextExam.dateIso.slice(8, 10))}/${esc(nextExam.dateIso.slice(5, 7))} ${esc(nextExam.startTime)} · ${esc(nextExam.room || '—')}${esc(extra)}</span>
+    <span class="ribbon-text">${esc(nextExam.title)} · ${esc(nextExam.dateIso.slice(8, 10))}/${esc(nextExam.dateIso.slice(5, 7))} ${esc(clock(nextExam.startTime))} · ${esc(nextExam.room || '—')}${esc(extra)}</span>
   </div>`;
 }
 
-function renderRows(items, limit, renderRow, lang) {
+function renderRows(items, limit, renderRow, lang, clock) {
   const overflow = items.length - limit;
   const more = overflow > 0
     ? `<div class="more">+${overflow} ${lang === 'en' ? 'more' : 'mục nữa'}</div>`
     : '';
-  return items.slice(0, limit).map(item => renderRow(item, lang)).join('') + more;
+  return items.slice(0, limit).map(item => renderRow(item, lang, clock)).join('') + more;
 }
 
-export function renderHtml(vm, display) {
+export function renderHtml(vm, display, { clockFormat = 24 } = {}) {
+  const clock = time => formatClockTime(time, clockFormat);
   const lang = display.language === 'en' ? 'en' : 'vi';
   const width = display.width || 400;
   const height = display.height || 300;
@@ -121,7 +122,7 @@ export function renderHtml(vm, display) {
       ? `UPCOMING EXAMS (${vm.upcomingExams.length})`
       : `LỊCH THI SẮP TỚI (${vm.upcomingExams.length})`;
     bodyHtml = vm.upcomingExams.length
-      ? renderRows(vm.upcomingExams, maxRows, renderExamRow, lang)
+      ? renderRows(vm.upcomingExams, maxRows, renderExamRow, lang, clock)
       : `<div class="empty">${lang === 'en' ? 'No upcoming exams.' : 'Không có lịch thi sắp tới.'}</div>`;
   } else {
     let targetIso = vm.todayIso;
@@ -140,8 +141,8 @@ export function renderHtml(vm, display) {
     } else if (vm.tomorrowClasses.length > 0 && items.length <= 3) {
       const firstTmrw = vm.tomorrowClasses[0];
       secondary = lang === 'en'
-        ? `Tomorrow: ${vm.tomorrowClasses.length} class(es), first ${firstTmrw.startTime} (${firstTmrw.roomShort})`
-        : `Ngày mai: ${vm.tomorrowClasses.length} môn · đầu giờ ${firstTmrw.startTime} (${firstTmrw.roomShort})`;
+        ? `Tomorrow: ${vm.tomorrowClasses.length} class(es), first ${clock(firstTmrw.startTime)} (${firstTmrw.roomShort})`
+        : `Ngày mai: ${vm.tomorrowClasses.length} môn · đầu giờ ${clock(firstTmrw.startTime)} (${firstTmrw.roomShort})`;
     }
 
     sectionTitle = `${prefix} · ${formatShortDate(targetIso, lang)}`;
@@ -149,7 +150,7 @@ export function renderHtml(vm, display) {
     const cap = showRibbon ? Math.min(4, maxRows) : maxRows;
 
     if (items.length) {
-      bodyHtml = renderRows(items, cap, renderClassRow, lang);
+      bodyHtml = renderRows(items, cap, renderClassRow, lang, clock);
       if (secondary) {
         bodyHtml += `<div class="tmrw-hint">${esc(secondary)}</div>`;
       }
@@ -165,7 +166,7 @@ export function renderHtml(vm, display) {
     ? nowParts(syncDate, vm.tz || 'Asia/Ho_Chi_Minh')
     : null;
   const syncAge = syncParts
-    ? `${syncParts.dateIso.slice(5)} ${syncParts.hhmm}`
+    ? `${syncParts.dateIso.slice(5)} ${clock(syncParts.hhmm)}`
     : (lang === 'en' ? 'unsynced' : 'chưa đồng bộ');
   const footerLeft = syncWarn
     ? `! SYNC ${vm.sync.status.toUpperCase()} · ${syncAge}`
@@ -388,7 +389,7 @@ export function renderHtml(vm, display) {
         ? `<div class="header-date">${esc(formatShortDate(vm.todayIso, lang))}</div>` : ''}
     </div>
     <div class="content">${bodyHtml}</div>
-    ${showRibbon ? renderExamRibbon(vm.nextExam, vm.windowExams.length, lang) : ''}
+    ${showRibbon ? renderExamRibbon(vm.nextExam, vm.windowExams.length, lang, clock) : ''}
     <div class="footer">${esc(footerLeft)}</div>
   </div>
 </body>

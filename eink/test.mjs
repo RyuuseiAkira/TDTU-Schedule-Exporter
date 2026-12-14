@@ -13,7 +13,7 @@ import { computeEtag, decodePng, encodeMonoPng, packMonochrome1Bit, pngToEinkFra
 import { withBrowser } from './browser.mjs';
 import { DEFAULT_CONFIG, atomicWriteJson, loadConfig, persistConfig, sanitizeConfig, setConfigKey } from './config.mjs';
 import { renderFrame } from './renderer.mjs';
-import { buildViewModel, computeRefreshAfterSec, isHourInWindow } from './schedule-logic.mjs';
+import { buildViewModel, computeRefreshAfterSec, formatClockTime, isHourInWindow } from './schedule-logic.mjs';
 import { ensureAuthenticated, loadScheduleStore, runPortalSync, saveIngestedSchedule } from './scraper.mjs';
 import { createEinkServer } from './server.mjs';
 import { renderHtml } from './template.mjs';
@@ -110,6 +110,12 @@ test('a midnight-spanning exam stays active and controls refresh until it ends',
   }
   const ended = buildViewModel({ exams }, DEFAULT_CONFIG, new Date('2026-12-14T00:30:00+07:00'));
   assert.deepEqual(ended.upcomingExams, []);
+});
+
+test('display clock formatting preserves minutes and omits AM and PM', () => {
+  const times = ['00:00', '06:05', '12:00', '15:25', '23:59', ''];
+  assert.deepEqual(times.map(time => formatClockTime(time, 24)), times);
+  assert.deepEqual(times.map(time => formatClockTime(time, 12)), ['12:00', '6:05', '12:00', '3:25', '11:59', '']);
 });
 
 test('config: dot-key updates persist and reload cleanly', () => {
@@ -376,6 +382,22 @@ test('server: a cached frame expires when the class-start minute begins', async 
     });
     assert.equal(cached.status, 304);
     assert.equal(Number(cached.headers.get('x-refresh-after')), before.refreshAfterSec - 5);
+    const headers = { 'X-Device-Token': process.env.DEVICE_TOKEN || '', 'If-None-Match': before.etag };
+    const alternate = await fetch(`http://127.0.0.1:${addr.port}/api/schedule.bin?view=agenda&clock=12`, { headers });
+    assert.equal(alternate.status, 200);
+    assert.notEqual(alternate.headers.get('etag'), before.etag);
+    await alternate.arrayBuffer();
+    assert.equal(await srv.getFreshFrame({ view: 'agenda', clockFormat: 24 }), before);
+    const base = `http://127.0.0.1:${addr.port}/api`;
+    const default24 = await fetch(`${base}/schedule.bin`, { headers });
+    const default12 = await fetch(`${base}/schedule.bin?clock=12`, { headers });
+    const preview12 = await fetch(`${base}/preview.png?clock=12`, { headers });
+    for (const response of [default24, default12, preview12]) {
+      assert.equal(response.status, 200);
+      await response.arrayBuffer();
+    }
+    assert.notEqual(default12.headers.get('etag'), default24.headers.get('etag'));
+    assert.equal(preview12.headers.get('etag'), default12.headers.get('etag'));
     saveIngestedSchedule(tmp, { classes: [] });
     const changed = await srv.getFreshFrame({ view: 'agenda' });
     assert.notEqual(changed.etag, before.etag);
@@ -422,6 +444,14 @@ test('server: native schedule data is authenticated and changes at a class start
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/ready`, { headers })).status, 200);
     assert.equal((await fetch(url + '?view=agenda')).status, 401);
     assert.equal((await fetch(url + '?view=unknown', { headers })).status, 400);
+    assert.equal((await fetch(url + '?view=agenda&clock=13', { headers })).status, 400);
+    const twelve = await fetch(url + '?view=agenda&clock=12', { headers });
+    const twelveData = await twelve.json();
+    assert.equal(twelveData.next.time, '9:30');
+    assert.equal(twelveData.groups[0].rows[0].start, '9:30');
+    assert.equal(twelveData.sync, 'Sync 9:28');
+    const weeklyTwelve = await fetch(url + '?view=weekly&clock=12', { headers });
+    assert.equal((await weeklyTwelve.json()).next.time, '9:30');
 
     const agenda = await fetch(url + '?view=agenda', { headers });
     const tag = agenda.headers.get('etag');
@@ -673,22 +703,29 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     assert.deepEqual(replaced.store.exams, []);
 
     config.scrape.weeksToCollect = 2;
-    const later = offsetCalendarDate(monday, 7);
+    const later = offsetCalendarDate(monday, 14);
     const originalEvaluate = page.evaluate.bind(page);
     let nextAvailable = false;
     let switched = false;
+    let overlap = false;
+    let unreadable = false;
     page.evaluate = async (fn, arg) => {
-      if (fn.name === 'scrapePortalOptions') return {
+      if (fn.name === 'scrapePortalOptions') return arg === 'exam' ? null : {
         terms: [{ value: '1', selected: !switched, label: 'HK1/2026-2027' },
           ...(nextAvailable ? [{ value: '2', selected: switched, label: 'HK2/2026-2027' }] : [])],
-        weeks: [{ fromIso: switched ? later : monday }]
+        weeks: [{ fromIso: switched && !overlap ? later : monday }]
       };
       if (Array.isArray(arg) && arg[0] === 'selectTerm') {
+        if (unreadable) return false;
         switched = arg[1] === '2';
         return 'changed';
       }
       if (Array.isArray(arg) && arg[0] === 'jump') return false;
       if (fn.name === 'scrapeWeeklyCalendar' && switched) {
+        if (overlap) return {
+          from: monday, last: offsetCalendarDate(monday, 6),
+          classes: [makeClass('Portal class'), makeClass('Neighbor class')]
+        };
         return { from: later, last: offsetCalendarDate(later, 6), classes: [] };
       }
       return originalEvaluate(fn, arg);
@@ -701,6 +738,20 @@ test('sync: a failed exam tab preserves exams, and an overlapping import wins', 
     const across = await runPortalSync({ config, secrets: {}, openBrowser });
     assert.equal(across.ok, true);
     assert.deepEqual(across.store.weeks.map(week => week.from), [monday, later]);
+
+    config.scrape.weeksToCollect = 1;
+    overlap = true;
+    switched = false;
+    const merged = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(merged.ok, true);
+    assert.deepEqual(merged.store.classes.map(cls => cls.name).sort(), ['Neighbor class', 'Portal class']);
+    assert.equal(merged.store.weeks[0].count, 2);
+
+    switched = false;
+    unreadable = true;
+    const retained = await runPortalSync({ config, secrets: {}, openBrowser });
+    assert.equal(retained.code, 'WEEK_INCOMPLETE');
+    assert.deepEqual(retained.store.classes.map(cls => cls.name).sort(), ['Neighbor class', 'Portal class']);
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
@@ -1069,7 +1120,8 @@ test('scraper: ensureAuthenticated aborts on CAPTCHA/origin mismatch and checks 
   const tmp = makeTmpDir();
   const debugPng = path.join(tmp, 'debug-login.png');
 
-  function makeMockPage({ portalUrl = 'https://stdportal.tdtu.edu.vn/Login', loginStatus, loginError = false, stillOnLogin = false }) {
+  function makeMockPage({ portalUrl = 'https://stdportal.tdtu.edu.vn/Login', loginStatus, loginError = false,
+    stillOnLogin = false, followSignIn = false }) {
     let currentUrl = '';
     let locatorCalls = 0;
     const page = {
@@ -1089,7 +1141,12 @@ test('scraper: ensureAuthenticated aborts on CAPTCHA/origin mismatch and checks 
       async evaluate(fn, arg) {
         const src = String(fn);
         if (src.includes('scrapeWeeklyCalendar')) return null;
+        if (src.includes('useTimetableControl') && arg === 'signInLink' && followSignIn) {
+          currentUrl = new URL('Login/Index', portalUrl).href;
+          return true;
+        }
         if (src.includes('fillAndSubmitPortalLogin')) {
+          if (followSignIn) assert.match(currentUrl, /\/Login\/Index$/);
           assert.deepEqual(arg, ['52000001', 'secret-pass', DEFAULT_CONFIG.scrape.loginSelectors]);
           return { status: loginStatus };
         }
@@ -1132,6 +1189,14 @@ test('scraper: ensureAuthenticated aborts on CAPTCHA/origin mismatch and checks 
       err => err?.code === 'ORIGIN_MISMATCH'
     );
     assert.equal(wrongHostFallback.locatorCalls, 0);
+
+    const root = makeMockPage({
+      portalUrl: 'https://stdportal.tdtu.edu.vn/', followSignIn: true, loginStatus: 'submitted'
+    });
+    const afterLogin = await ensureAuthenticated({}, root, {
+      user: '52000001', pass: 'secret-pass', selectors: DEFAULT_CONFIG.scrape.loginSelectors, timeoutMs: 5000, debugPng
+    });
+    assert.equal(afterLogin.schedulePageHandle, root);
 
     const badCredsPage = makeMockPage({ loginStatus: 'submitted', loginError: true, stillOnLogin: false });
     await assert.rejects(
@@ -1490,6 +1555,82 @@ test('sync: recovers from corrupt auth-state.json and handles semester-break wee
       assert.equal(receivedStorageState?.cookies?.[0]?.name, 'sid');
     }
   }
+});
+
+test('sync: exam term changes wait for fresh cards and prefer upcoming exams', async t => {
+  const dataDir = makeTmpDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 1 } });
+  const today = vietnamDate();
+  const monday = mondayOfIso(today);
+  const terms = [
+    { value: '1', label: 'HK1/2026-2027' },
+    { value: '2', label: 'HK2/2026-2027', selected: true },
+    { value: '3', label: 'HK3/2026-2027' }
+  ];
+  const switched = [];
+  const readTabs = [];
+  let selected, rendered, pendingReads;
+  let upcoming = '3';
+  let unreadable = false;
+  const page = {
+    async goto(url) {
+      this.currentUrl = url;
+      selected = rendered = '2';
+      pendingReads = 0;
+    },
+    url() { return this.currentUrl; },
+    async waitForLoadState() {},
+    setDefaultTimeout() {},
+    async evaluate(fn, arg) {
+      switch (fn.name) {
+        case 'scrapeWeeklyCalendar':
+          return { from: monday, last: offsetCalendarDate(monday, 6), classes: [] };
+        case 'scrapePortalOptions':
+          return arg === 'exam' ? { terms } : null;
+        case 'useExamTermControl':
+          selected = arg;
+          switched.push(arg);
+          pendingReads = 1;
+          return 'changed';
+        case 'useExamTabControl':
+          readTabs.push([selected, rendered]);
+          return 'active';
+        case 'scrapeExamSchedule': {
+          if (rendered !== selected && pendingReads-- === 0) rendered = selected;
+          const examDate = offsetCalendarDate(today, rendered === upcoming ? 1 : -1);
+          return {
+            termId: selected, termName: terms.find(term => term.value === selected).label,
+            pendingTerm: selected === rendered ? '' : selected,
+            availableTabs: ['0'], kind: 'midterm', complete: !unreadable,
+            exams: [{ name: 'Exam from term ' + rendered, code: '501042', start: examDate + 'T08:00:00', duration: 90 }]
+          };
+        }
+        default:
+          assert.fail('Unexpected browser action ' + fn.name);
+      }
+    }
+  };
+  const openBrowser = (_opts, run) => run({
+    async newContext() {
+      return { async newPage() { return page; }, async storageState() {}, async close() {} };
+    }
+  });
+  const sync = () => runPortalSync({ config, secrets: {}, openBrowser });
+  const future = await sync();
+  assert.equal(future.ok, true);
+  assert.deepEqual(switched, ['1', '2', '3']);
+  assert.deepEqual(readTabs, [['1', '1'], ['2', '2'], ['3', '3']]);
+  assert.equal(future.store.exams[0].name, 'Exam from term 3');
+  assert.equal(future.store.examTerm, terms[2].label);
+
+  upcoming = '';
+  const fallback = await sync();
+  assert.equal(fallback.store.exams[0].name, 'Exam from term 2');
+  unreadable = true;
+  const failed = await sync();
+  assert.equal(failed.code, 'EXAM_FAILED');
+  assert.deepEqual(failed.store.exams, fallback.store.exams);
 });
 
 test('template: footer renders lastSuccessAt in Vietnam timezone instead of UTC', () => {

@@ -182,9 +182,13 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     const eventsLog = { submitted: 0 };
     const userInput = makeEl({ id: 'txtUser', type: 'text' });
     const pwInput = makeEl({ id: 'txtPass', type: 'password', attrs: { type: 'password' } });
-    const submitBtn = makeEl({ id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, click() { eventsLog.submitted++; } });
+    const submitBtn = makeEl({
+      id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, formTarget: '_blank',
+      click() { eventsLog.submitted++; }
+    });
     const form = {
       action: formAction,
+      target: '_blank',
       getAttribute(k) { return k === 'action' ? formAction : null; },
       querySelectorAll(sel) {
         if (sel === '#txtUser') return [userInput];
@@ -208,7 +212,7 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
         return [];
       }
     };
-    return { doc, userInput, pwInput, eventsLog };
+    return { doc, userInput, pwInput, eventsLog, form, submitBtn };
   };
 
   try {
@@ -256,6 +260,8 @@ test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/
     assert.deepEqual(valid.userInput.events, ['input', 'change']);
     assert.deepEqual(valid.pwInput.events, ['input', 'change']);
     assert.equal(valid.eventsLog.submitted, 1);
+    assert.equal(valid.form.target, '_self');
+    assert.equal(valid.submitBtn.formTarget, '_self');
 
     // 5) detectPortalLoginError
     globalThis.document = makeDom({ errorText: '' }).doc;

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { mondayOfIso, offsetCalendarDate } from '../lib/dates.mjs';
 import { cleanStr } from '../lib/settings.mjs';
-import { nowParts, sessionStarts } from './schedule-logic.mjs';
+import { formatClockTime, nowParts, sessionStarts } from './schedule-logic.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 let cachedStyles = '';
@@ -156,7 +156,8 @@ function weeklySlot(event) {
   </div>`;
 }
 
-export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dynamic' } = {}) {
+export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dynamic', clockFormat = 24 } = {}) {
+  const clock = time => formatClockTime(time, clockFormat);
   const list = events(vm);
   const today = list.filter(event => event.exactDate === vm.todayIso ||
     (event.exactDate < vm.todayIso && event.end > vm.now.localTime));
@@ -173,7 +174,7 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dy
   const weekTitle = monday.slice(0, 7) === sunday.slice(0, 7)
     ? dayLabel(monday) + '–' + dateNum(sunday) : dayLabel(monday) + '–' + dayLabel(sunday);
   const syncDate = new Date(vm.sync.lastSuccessAt);
-  const sync = Number.isFinite(syncDate.getTime()) ? 'Sync ' + nowParts(syncDate, tz).hhmm : 'Awaiting sync';
+  const sync = Number.isFinite(syncDate.getTime()) ? 'Sync ' + clock(nowParts(syncDate, tz).hhmm) : 'Awaiting sync';
   const hasWeekData = !weekly || vm.weeks.some(week => week?.from === monday && week.last === sunday) ||
     list.some(event => event.exactDate >= monday && event.exactDate <= sunday);
   const count = !hasWeekData ? 'No week data' : shiftDays > 0
@@ -190,7 +191,7 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dy
     sync,
     next: next ? {
       ...displayEvent(next),
-      time: (next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · ') + next.startTime
+      time: (next.exactDate === vm.todayIso ? '' : dayLabel(next.exactDate) + ' · ') + clock(next.startTime)
     } : null
   };
 
@@ -235,8 +236,8 @@ export function buildStudioView(vm, view, tz, { weekOffset = 0, agendaMode = 'dy
       rows: items.slice(0, limit).map(event => ({
         ...displayEvent(event),
         active: event === active,
-        start: event.startTime,
-        end: event.endTime || '—',
+        start: clock(event.startTime),
+        end: clock(event.endTime) || '—',
         session: event.exam ? 'EXAM' : event.endSession > event.session
           ? `SHFT ${event.session}-${event.endSession}`
           : 'SHFT ' + event.session
