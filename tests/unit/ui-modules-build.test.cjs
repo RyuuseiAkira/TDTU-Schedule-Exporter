@@ -1029,8 +1029,9 @@ test('v9 Task 2: createConfirmDialog resolves confirm/cancel/Escape, resets retu
     assert.equal(await p1, true);
     assert.equal(dialog.returnValue, '');
 
-    // 2) Cancel resolves false and resets returnValue
+    // 2) Cancel resolves false, resets returnValue, and restores default confirmBtn label when confirmLabel is omitted
     const p2 = modal.confirm({ title: 'Delete', message: 'Delete login?' });
+    assert.equal(confirmBtn.textContent, 'Confirm', 'omitting confirmLabel must restore default tr("common.confirm")');
     assert.equal(doc.activeElement, cancelBtn);
     dialog.returnValue = 'cancel';
     dialog.close();
@@ -1045,6 +1046,33 @@ test('v9 Task 2: createConfirmDialog resolves confirm/cancel/Escape, resets retu
     assert.equal(await p3, false);
     assert.equal(dialog.returnValue, '');
     assert.equal(dialog.listeners.get('close')?.size || 0, 0, 'AbortController must remove listeners after close');
+
+    // 4) Re-entrant confirm() ignores stale async close event queued from prior pendingFinish(false)
+    const queuedCloses = [];
+    const origClose = dialog.close.bind(dialog);
+    dialog.close = val => {
+      if (val !== undefined) dialog.returnValue = String(val);
+      dialog.open = false;
+      queuedCloses.push(() => dialog.dispatch('close'));
+    };
+    let p5Settled = false;
+    const p4 = modal.confirm({ title: 'First', message: 'First?', confirmLabel: 'First OK' });
+    const p5 = modal.confirm({ title: 'Second', message: 'Second?' });
+    p5.then(() => { p5Settled = true; });
+    assert.equal(await p4, false, 'prior confirm() must resolve false when superseded');
+    assert.equal(dialog.open, true);
+    assert.equal(confirmBtn.textContent, 'Confirm');
+    assert.equal(queuedCloses.length, 1);
+    // Deliver queued close from p4 while p5 still has dialog.open === true
+    queuedCloses.shift()();
+    await Promise.resolve();
+    assert.equal(p5Settled, false, 'stale queued close from prior confirm() must not settle active dialog');
+    dialog.close = origClose;
+    dialog.returnValue = 'confirm';
+    dialog.close();
+    assert.equal(await p5, true);
+    assert.equal(dialog.returnValue, '');
+    assert.equal(dialog.listeners.get('close')?.size || 0, 0);
   } finally {
     globalThis.document = prevDoc;
   }
