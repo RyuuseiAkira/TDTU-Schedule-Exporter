@@ -4,6 +4,12 @@
 
 Bump the patch version once for each repository update unless the user specifies a different version. Read the current version from `manifest.json`. Keep `package.json`, the version badges in `popup.html` and `collection.html`, and current version mentions in the READMEs, `PRODUCT.md`, and `docs/ARCHITECTURE.md` in sync. Run `npm test` to verify the packaged versions.
 
+## Browser Support
+
+- **Minimum versions:** Chrome/Edge `>= 123` (`manifest.json:minimum_chrome_version = "123"`), Firefox `>= 140.0` (`build.js`), Firefox Android `>= 142.0`.
+- **Native baseline:** Adopt Baseline `<= Chrome 123` web platform and MV3 Promise APIs natively (no runtime polyfills, zero bundler, no Chrome 105-110 callback shims).
+- **Post-123 features:** Allowed only with a `<= 20`-line zero-dependency fallback or clean graceful degradation.
+
 <!-- CODEGRAPH_START -->
 ## CodeGraph
 

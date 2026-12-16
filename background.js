@@ -10,7 +10,7 @@ import {
   readCachedAuth, testCalendarConnection, writeCachedAuth
 } from './lib/google-auth.mjs';
 import {
-  AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, clearScheduleAlert, getAlarmCompat,
+  AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, clearScheduleAlert,
   isRecheckInFlight, runSilentRecheck, sweepStaleRecheckTabs, syncAutoRecheckAlarm
 } from './lib/bg-recheck.mjs';
 import {
@@ -112,7 +112,7 @@ export async function syncFreshnessAlarm() {
   if (!ext.alarms) return { scheduled: false };
   try {
     if (days > 0) {
-      const existing = await getAlarmCompat(FRESHNESS_ALARM_NAME);
+      const existing = typeof ext.alarms.get === 'function' ? await ext.alarms.get(FRESHNESS_ALARM_NAME) : null;
       if (existing && existing.periodInMinutes === FRESHNESS_PERIOD_MINUTES) {
         return { scheduled: true, periodInMinutes: FRESHNESS_PERIOD_MINUTES };
       }

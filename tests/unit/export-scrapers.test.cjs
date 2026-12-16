@@ -423,6 +423,45 @@ test('Task 3: renderTimetablePngBlob uses dynamic P1-P12/P1-P16 grid, light/dark
       { offset: 1, color: '#ffffff' }
     ]);
     assert.equal(settingsLightState.texts.some(t => t.includes('Bldg F')), false);
+
+    // 4) Prefers OffscreenCanvas + native ctx.roundRect + convertToBlob when OffscreenCanvas is available
+    const prevOffscreen = globalThis.OffscreenCanvas;
+    let roundRectCalls = 0;
+    let convertCalls = 0;
+    try {
+      globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+        constructor(w, h) { this.width = w; this.height = h; }
+        getContext(kind) {
+          if (kind !== '2d') return null;
+          return {
+            textBaseline: 'top', textAlign: 'left', fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', globalAlpha: 1,
+            scale() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {},
+            roundRect() { roundRectCalls++; },
+            stroke() {}, clip() {}, fill() {}, fillRect() {}, fillText() {},
+            measureText(str) { return { width: String(str).length * 6 }; },
+            createLinearGradient() { return { addColorStop() {} }; },
+            createRadialGradient() { return { addColorStop() {} }; }
+          };
+        }
+        async convertToBlob(opts) {
+          convertCalls++;
+          return { type: opts.type, size: 256, offscreen: true };
+        }
+      };
+      const offBlob = await png.renderTimetablePngBlob({
+        classes: [
+          { name: 'Algorithms', code: '502044', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }
+        ],
+        range: { from: '2026-11-09', to: '2026-11-16' },
+        settings: sDay
+      });
+      assert.equal(offBlob.offscreen, true);
+      assert.equal(offBlob.type, 'image/png');
+      assert.equal(convertCalls, 1);
+      assert.ok(roundRectCalls >= 5, 'native ctx.roundRect should be used for accent bar, pill, panel, cards, and border');
+    } finally {
+      globalThis.OffscreenCanvas = prevOffscreen;
+    }
   } finally {
     globalThis.document = prevDoc;
   }

@@ -39,7 +39,7 @@ const base = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'
 const targets = {
   chrome: (m) => m,
   firefox: (m) => {
-    const f = JSON.parse(JSON.stringify(m));
+    const f = structuredClone(m);
     delete f.minimum_chrome_version;
     f.background = { scripts: ['background.js'], type: 'module' };
     f.browser_specific_settings = {

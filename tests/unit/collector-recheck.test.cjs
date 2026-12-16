@@ -2169,3 +2169,85 @@ test('openTargetTab waits after signInLink click when signIn is false on root an
   assert.equal(createdTabIds.has(portal2.id), true);
   assert.equal(createdTabIds.has(orphanChild.id), true);
 });
+
+test('v9 Task 1: runSilentRecheck uses AbortSignal.timeout and handles TimeoutError and AbortError cleanly', async t => {
+  const { shared } = await modPromise;
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+
+  const localData = {
+    settings: { autoRecheckHours: 6, weeksToCollect: 1, language: 'en' }
+  };
+  const sessionData = {};
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const realAbortTimeout = AbortSignal.timeout;
+
+  t.after(() => {
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    AbortSignal.timeout = realAbortTimeout;
+  });
+
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  shared.applyRawSettings(localData.settings);
+
+  const timeoutArgs = [];
+  AbortSignal.timeout = ms => {
+    timeoutArgs.push(ms);
+    return realAbortTimeout(ms);
+  };
+
+  // 1) Slow tab triggers AbortSignal.timeout -> collectWeeks throws AbortError -> clean 'timeout' record
+  const removedTabs = [];
+  const slowTab = { id: 981, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'loading' };
+  mockChrome.tabs = {
+    query: async () => [],
+    create: async () => slowTab,
+    get: async () => slowTab,
+    update: async () => slowTab,
+    remove: async id => { removedTabs.push(id); },
+    onUpdated: { addListener() {}, removeListener() {} },
+    onRemoved: { addListener() {}, removeListener() {} }
+  };
+  mockChrome.scripting = { executeScript: async () => [{ result: null }] };
+
+  const abortRec = await bgRecheck.runSilentRecheck({ force: true, timeoutMs: 25, now: 1700000000000 });
+  assert.deepEqual(timeoutArgs, [25]);
+  assert.deepEqual(abortRec, {
+    ts: 1700000000000,
+    status: 'error',
+    reason: 'timeout',
+    changesCount: 0,
+    summary: ''
+  });
+  assert.equal(bgRecheck.isRecheckInFlight(), false);
+  assert.equal(removedTabs.includes(981), true);
+
+  // 2) Direct DOMException('TimeoutError') is also normalized cleanly to 'timeout'
+  mockChrome.tabs.query = async () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  };
+  const timeoutRec = await bgRecheck.runSilentRecheck({ force: true, timeoutMs: 1200, now: 1700000005000 });
+  assert.deepEqual(timeoutArgs, [25, 1200]);
+  assert.deepEqual(timeoutRec, {
+    ts: 1700000005000,
+    status: 'error',
+    reason: 'timeout',
+    changesCount: 0,
+    summary: ''
+  });
+  assert.equal(bgRecheck.isRecheckInFlight(), false);
+});

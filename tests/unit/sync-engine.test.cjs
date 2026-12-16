@@ -1,4 +1,6 @@
-// tests/unit/sync-engine.test.cjs — computeClassSyncPlan, Job Protocol, sync-runner, 401/429 retry, purge, history ring buffer, calendar list/create/test, freshness alarm + Chrome 105-110 alarms.get compat.
+// tests/unit/sync-engine.test.cjs — computeClassSyncPlan, Job Protocol, sync-runner, 401/429 retry, purge, history ring buffer, calendar list/create/test, freshness alarm + Chrome 123+ platform APIs.
+const fs = require('node:fs');
+const path = require('node:path');
 const { afterEach, beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
@@ -1418,51 +1420,53 @@ test('v8 Task 1: withAuthRetry reads session cache once and dead executeExamSync
   }
 });
 
-test('v8 Task 1: getAlarmCompat falls back to callback form on Chrome 105-110 for syncFreshnessAlarm and syncAutoRecheckAlarm', async () => {
+test('v9 Task 1: syncFreshnessAlarm and syncAutoRecheckAlarm call Promise ext.alarms.get directly without getAlarmCompat', async () => {
   const { bg } = await modPromise;
   const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  assert.equal(typeof bgRecheck.getAlarmCompat, 'undefined');
+
   const prevGet = mockChrome.storage.local.get;
   const prevAlarms = mockChrome.alarms;
 
   const existingAlarms = new Map();
   const created = [];
+  let getCalls = 0;
   let settingsObj = { freshnessDays: 7, autoRecheckHours: 6 };
 
   try {
     mockChrome.storage.local.get = async () => ({ settings: settingsObj });
-    // Simulate Chrome 105-110 chrome.alarms.get(name, callback) that throws synchronously if callback is omitted
     mockChrome.alarms = {
-      get(name, cb) {
-        if (typeof cb !== 'function') {
-          throw new TypeError("Invocation of form alarms.get(string) doesn't match definition alarms.get(string, function)");
-        }
-        queueMicrotask(() => cb(existingAlarms.get(name)));
+      async get(name) {
+        getCalls++;
+        assert.equal(arguments.length, 1, 'ext.alarms.get should be invoked with single Promise-form argument');
+        return existingAlarms.get(name);
       },
-      create(name, info) {
+      async create(name, info) {
         created.push({ name, info });
         existingAlarms.set(name, { name, periodInMinutes: info.periodInMinutes });
       },
-      clear(name, cb) {
+      async clear(name) {
         existingAlarms.delete(name);
-        if (typeof cb === 'function') queueMicrotask(() => cb(true));
+        return true;
       },
       onAlarm: prevAlarms.onAlarm
     };
 
-    // 1) Initial calls succeed via callback fallback and create alarms
+    // 1) Initial calls fetch via Promise ext.alarms.get and create alarms
     const freshRes1 = await bg.syncFreshnessAlarm();
     const recheckRes1 = await bgRecheck.syncAutoRecheckAlarm();
     assert.deepEqual(freshRes1, { scheduled: true, periodInMinutes: 360 });
     assert.deepEqual(recheckRes1, { scheduled: true, periodInMinutes: 360 });
     assert.equal(created.length, 2);
+    assert.equal(getCalls, 2);
 
-    // 2) Subsequent calls see existing alarms via callback fallback and skip redundant alarms.create()
+    // 2) Subsequent calls see existing alarms via Promise ext.alarms.get and skip redundant alarms.create()
     created.length = 0;
     const freshRes2 = await bg.syncFreshnessAlarm();
     const recheckRes2 = await bgRecheck.syncAutoRecheckAlarm();
     assert.equal(freshRes2.scheduled, true);
     assert.equal(recheckRes2.scheduled, true);
-    assert.equal(created.length, 0, 'Matching alarms fetched via callback fallback must not be recreated');
+    assert.equal(created.length, 0, 'Matching alarms must not be recreated');
 
     // 3) Changed period triggers recreate
     settingsObj = { freshnessDays: 7, autoRecheckHours: 12 };
@@ -1630,16 +1634,16 @@ test('getToken validates redirect, error, CSRF state, token presence/type, scope
 test('calendarRequest retries HTTP timeouts, exhausts after MAX_RETRIES, and applySyncPlan rethrows 409 mismatch', async () => {
   const { sync, config } = await modPromise;
   const realSetTimeout = globalThis.setTimeout;
+  const realAbortTimeout = AbortSignal.timeout;
   globalThis.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 1, ...args);
+  AbortSignal.timeout = () => realAbortTimeout(1);
   try {
     let calls = 0;
     const retryThenOk = (_url, opts) => new Promise((resolve, reject) => {
       calls++;
       if (calls === 1) {
         opts.signal.addEventListener('abort', () => {
-          const e = new Error('Aborted');
-          e.name = 'AbortError';
-          reject(e);
+          reject(opts.signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
         }, { once: true });
         return;
       }
@@ -1653,15 +1657,17 @@ test('calendarRequest retries HTTP timeouts, exhausts after MAX_RETRIES, and app
     const alwaysTimeout = (_url, opts) => new Promise((_resolve, reject) => {
       timeoutCalls++;
       opts.signal.addEventListener('abort', () => {
-        const e = new Error('Aborted');
-        e.name = 'AbortError';
-        reject(e);
+        reject(opts.signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
       }, { once: true });
     });
-    await assert.rejects(() => sync.calendarRequest(alwaysTimeout, 'primary', 'tok', 'GET', ''), /HTTP timeout/);
+    await assert.rejects(
+      () => sync.calendarRequest(alwaysTimeout, 'primary', 'tok', 'GET', ''),
+      err => /HTTP timeout/.test(err?.message || '') && err?.cause?.name === 'TimeoutError'
+    );
     assert.equal(timeoutCalls, config.MAX_RETRIES + 1);
   } finally {
     globalThis.setTimeout = realSetTimeout;
+    AbortSignal.timeout = realAbortTimeout;
   }
 
   // 409 conflict where GET /id returns a mismatched event must rethrow 409
@@ -2103,7 +2109,7 @@ test('bg-recheck persists & sweeps recheckTabIds, alarm yields to collectionTab:
   assert.equal('collectionTab:602' in sessionData, false);
 });
 
-test('Round 2 #72-1, #72-3, #72-4, #72-5: Chrome 105 launchWebAuthFlowCompat, createDedicatedCalendar maxRetries=0, savedCache, and SW/badge races', async () => {
+test('Round 2 #72-1, #72-3, #72-4, #72-5: Promise launchWebAuthFlow, TimeoutError retry + cause, createDedicatedCalendar maxRetries=0, savedCache, and SW/badge races', async () => {
   const { bg, config, googleAuth, shared, sync } = await modPromise;
   const bgRecheck = await import('../../lib/bg-recheck.mjs');
   const scrapers = await import('../../lib/scrapers.mjs');
@@ -2117,36 +2123,57 @@ test('Round 2 #72-1, #72-3, #72-4, #72-5: Chrome 105 launchWebAuthFlowCompat, cr
   const realFetch = globalThis.fetch;
 
   try {
-    // 1) #72-1: launchWebAuthFlowCompat falls back to callback when 1-arg call throws TypeError (Chrome 105)
+    // 1) #72-1 (v9 Task 1): direct Promise launchWebAuthFlow + calendarRequest TimeoutError retry & { cause } preservation
     shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
     const redirect = mockChrome.identity.getRedirectURL();
-    mockChrome.identity.launchWebAuthFlow = (details, cb) => {
-      if (typeof cb !== 'function') {
-        throw new TypeError('No matching signature');
-      }
+    let promiseCalls = 0;
+    mockChrome.identity.launchWebAuthFlow = async details => {
+      promiseCalls++;
+      assert.equal(details.interactive, true);
       const state = new URL(details.url).searchParams.get('state');
-      cb(`${redirect}#access_token=cb_tok&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`);
+      return `${redirect}#access_token=promise_tok&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
     };
     await googleAuth.clearCachedToken();
-    const cbTok = await googleAuth.getToken(true);
-    assert.equal(cbTok, 'cb_tok');
+    const promiseTok = await googleAuth.getToken(true);
+    assert.equal(promiseTok, 'promise_tok');
+    assert.equal(promiseCalls, 1);
 
-    // Callback lastError rejects cleanly
-    mockChrome.identity.launchWebAuthFlow = (_details, cb) => {
-      if (typeof cb !== 'function') throw new TypeError('No matching signature');
-      mockChrome.runtime.lastError = { message: 'The user did not approve access.' };
-      try { cb(undefined); } finally { mockChrome.runtime.lastError = null; }
-    };
-    await assert.rejects(() => googleAuth.launchWebAuthFlowCompat({ url: 'https://accounts.google.com/', interactive: true }), /did not approve/i);
-
-    // Async Promise rejection must NOT double-invoke callback fallback
-    let promiseCalls = 0;
     mockChrome.identity.launchWebAuthFlow = async () => {
       promiseCalls++;
       throw new Error('User cancelled');
     };
-    await assert.rejects(() => googleAuth.launchWebAuthFlowCompat({ url: 'https://accounts.google.com/', interactive: true }), /User cancelled/);
-    assert.equal(promiseCalls, 1);
+    await assert.rejects(() => googleAuth.getToken(true), /User cancelled/);
+    assert.equal(promiseCalls, 2);
+
+    // calendarRequest distinguishes TimeoutError (retries + preserves cause) vs caller AbortError (no retry)
+    const timeoutErr = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    let timeoutAttempts = 0;
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 1, ...args);
+    try {
+      await assert.rejects(
+        () => sync.calendarRequest(async () => {
+          timeoutAttempts++;
+          throw timeoutErr;
+        }, 'primary', 'tok', 'GET', '', undefined, undefined, 1),
+        err => err?.message === 'HTTP timeout' && err.cause === timeoutErr
+      );
+      assert.equal(timeoutAttempts, 2);
+
+      const userAbort = new AbortController();
+      let abortAttempts = 0;
+      await assert.rejects(
+        () => sync.calendarRequest(async (_url, opts) => {
+          abortAttempts++;
+          userAbort.abort();
+          throw opts.signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }, 'primary', 'tok', 'GET', '', undefined, userAbort.signal, 2),
+        err => err?.name === 'AbortError'
+      );
+      assert.equal(abortAttempts, 1);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
 
     // 2) #72-3: createDedicatedCalendar passes maxRetries=0 so 5xx fails on first attempt without duplicate POSTs
     const localData = {
@@ -2311,6 +2338,52 @@ test('Round 2 #72-1, #72-3, #72-4, #72-5: Chrome 105 launchWebAuthFlowCompat, cr
     mockChrome.tabs = prevTabs;
     mockChrome.scripting = prevScripting;
     globalThis.fetch = realFetch;
+  }
+});
+
+test('v9 Task 1: getToken rejects OAuth redirect prefix spoofing and manifest targets Chrome 123+', async () => {
+  const { config, googleAuth, shared } = await modPromise;
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'manifest.json'), 'utf8'));
+  assert.equal(manifest.minimum_chrome_version, '123');
+  assert.equal(typeof googleAuth.launchWebAuthFlowCompat, 'undefined');
+
+  const prevRedirect = mockChrome.identity.getRedirectURL;
+  const prevAuth = mockChrome.identity.launchWebAuthFlow;
+  try {
+    shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
+    mockChrome.identity.getRedirectURL = () => 'https://ext-id.chromiumapp.org';
+
+    // Prefix-spoofed domain that previously bypassed res.startsWith(redirect)
+    mockChrome.identity.launchWebAuthFlow = async details => {
+      const state = new URL(details.url).searchParams.get('state');
+      return `https://ext-id.chromiumapp.org.evil.example/#access_token=abc&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+    };
+    await assert.rejects(() => googleAuth.getToken(true), /invalid/i);
+
+    // Mismatched pathname is also rejected
+    mockChrome.identity.launchWebAuthFlow = async details => {
+      const state = new URL(details.url).searchParams.get('state');
+      return `https://ext-id.chromiumapp.org/evil#access_token=abc&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+    };
+    await assert.rejects(() => googleAuth.getToken(true), /invalid/i);
+
+    // Malformed non-URL response is rejected with cause preserved
+    mockChrome.identity.launchWebAuthFlow = async () => 'not a valid url';
+    await assert.rejects(
+      () => googleAuth.getToken(true),
+      err => /invalid/i.test(err?.message || '') && err?.cause instanceof TypeError
+    );
+
+    // Legitimate redirect URL with matching origin & pathname succeeds
+    mockChrome.identity.launchWebAuthFlow = async details => {
+      const state = new URL(details.url).searchParams.get('state');
+      return `https://ext-id.chromiumapp.org/#access_token=legit_tok&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+    };
+    const tok = await googleAuth.getToken(true);
+    assert.equal(tok, 'legit_tok');
+  } finally {
+    mockChrome.identity.getRedirectURL = prevRedirect;
+    mockChrome.identity.launchWebAuthFlow = prevAuth;
   }
 });
 

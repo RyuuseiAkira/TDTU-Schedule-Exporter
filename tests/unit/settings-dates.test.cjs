@@ -429,6 +429,13 @@ test('v7 Task 1: applyAppearancePrefs and bindSystemThemeListener resolve dark/l
     assert.equal(fakeRoot.dataset.theme, 'dark');
     unbind();
     assert.equal(mediaListener, null);
+
+    // Deprecated addListener-only MediaQueryList is ignored (no legacy shim)
+    let legacyCalls = 0;
+    globalThis.matchMedia = () => ({ matches: false, addListener() { legacyCalls++; }, removeListener() {} });
+    const noopUnbind = scheduleUi.bindSystemThemeListener(() => ({ uiTheme: 'system', minimalMode: false }), fakeRoot);
+    noopUnbind();
+    assert.equal(legacyCalls, 0);
   } finally {
     globalThis.matchMedia = prevMatchMedia;
   }
