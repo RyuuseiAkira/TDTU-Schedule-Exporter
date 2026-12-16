@@ -368,6 +368,121 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => !document.body.classList.contains('motion-off') && JSON.parse(localStorage.getItem('settings') || '{}').animateMascot === true);
     checks++;
 
+    // 7. Modern CSS Task 4 checks: WCAG 2.5.8 target sizing (>= 24x24), forced-color-adjust on swatches, no root overflow lock on modal open, and light-dark() exact token parity
+    async function resolveTokenColors() {
+      return page.evaluate(() => {
+        const resolve = token => {
+          const probe = document.createElement('span');
+          probe.style.color = `var(${token})`;
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        };
+        const rootStyle = getComputedStyle(document.documentElement);
+        return {
+          colorScheme: rootStyle.colorScheme,
+          rawBgCanvas: rootStyle.getPropertyValue('--bg-canvas').trim(),
+          bgCanvas: resolve('--bg-canvas'),
+          ink: resolve('--ink'),
+          dangerInk: resolve('--danger-ink')
+        };
+      });
+    }
+
+    // 7a. Verify exact computed Dark & Light token colors under light-dark()
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.locator('#uiTheme').waitFor({ timeout: 2500 });
+    await page.locator('#uiTheme').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    const darkTokens = await resolveTokenColors();
+    assert.match(darkTokens.rawBgCanvas, /light-dark\(/, `Expected --bg-canvas to use light-dark(), got "${darkTokens.rawBgCanvas}"`);
+    assert.equal(darkTokens.bgCanvas, 'rgb(13, 34, 40)');
+    assert.equal(darkTokens.ink, 'rgb(232, 250, 246)');
+    assert.equal(darkTokens.dangerInk, 'rgb(255, 199, 223)');
+
+    await page.locator('#uiTheme').selectOption('light');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    const lightTokens = await resolveTokenColors();
+    assert.equal(lightTokens.bgCanvas, 'rgb(242, 247, 247)');
+    assert.equal(lightTokens.ink, 'rgb(15, 43, 48)');
+    assert.equal(lightTokens.dangerInk, 'rgb(157, 23, 77)');
+
+    // 7b. Popup: .popup-color-btn >= 24x24, .color-swatch forcedColorAdjust === 'none', #exportDialog does not lock root overflow
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto('http://localhost/popup.html');
+    await page.evaluate(() => {
+      localStorage.setItem('settings', JSON.stringify({
+        schemaVersion: 6, language: 'en', uiTheme: 'dark', minimalMode: false,
+        automaticTimetable: false, upcomingOnly: false, showRoomHelper: true, freshnessDays: 7
+      }));
+      localStorage.removeItem('cachedSchedule');
+      localStorage.removeItem('scheduleAlert');
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!document.body.dataset.stage);
+    await fetchPopupClasses([base]);
+    if (!(await page.locator('#scheduleContainer').evaluate(el => el.open))) {
+      await page.locator('#scheduleLabel').click();
+    }
+    const popupColorRect = await page.locator('.popup-color-btn').first().evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    assert(popupColorRect.width >= 24 && popupColorRect.height >= 24, `Expected .popup-color-btn >= 24x24, got ${popupColorRect.width}x${popupColorRect.height}`);
+
+    await page.locator('.popup-color-btn').first().click();
+    await page.locator('#colorPopover').waitFor({ state: 'visible' });
+    const swatchForcedAdjust = await page.locator('#colorPopoverGrid .color-swatch').first().evaluate(el => getComputedStyle(el).forcedColorAdjust);
+    assert.equal(swatchForcedAdjust, 'none', `Expected .color-swatch forcedColorAdjust === 'none', got ${swatchForcedAdjust}`);
+    await page.keyboard.press('Escape');
+    await page.locator('#colorPopover').waitFor({ state: 'hidden' });
+
+    await page.locator('#downloadBtn').click();
+    await page.locator('#exportDialog').waitFor({ state: 'visible' });
+    const popupRootOverflow = await page.evaluate(() => getComputedStyle(document.documentElement).overflow);
+    assert.notEqual(popupRootOverflow, 'hidden', 'Opening #exportDialog on popup.html must not set root overflow: hidden');
+    await page.keyboard.press('Escape');
+    await page.locator('#exportDialog').waitFor({ state: 'hidden' });
+    await page.evaluate(() => { window.fixture = []; });
+
+    // 7c. Collection: .agenda-color-btn >= 24x24, #exportDialog does not lock root overflow
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.setItem('collectionUiTheme', 'dark');
+      sessionStorage.setItem('collectionMinimalMode', '0');
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{
+          range: { from: '2026-11-09', to: '2026-11-16' },
+          classes: [{ ...{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' } }]
+        }],
+        examTabs: [],
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.waitForFunction(() => document.querySelectorAll('.agenda-color-btn').length >= 1);
+    const agendaColorRect = await page.locator('.agenda-color-btn').first().evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    assert(agendaColorRect.width >= 24 && agendaColorRect.height >= 24, `Expected .agenda-color-btn >= 24x24, got ${agendaColorRect.width}x${agendaColorRect.height}`);
+
+    await page.locator('#downloadAllBtn').click();
+    await page.locator('#exportDialog').waitFor({ state: 'visible' });
+    const collectionRootOverflow = await page.evaluate(() => getComputedStyle(document.documentElement).overflow);
+    assert.notEqual(collectionRootOverflow, 'hidden', 'Opening #exportDialog on collection.html must not set root overflow: hidden');
+    await page.keyboard.press('Escape');
+    await page.locator('#exportDialog').waitFor({ state: 'hidden' });
+    await page.evaluate(() => {
+      sessionStorage.removeItem('collectionUiTheme');
+      sessionStorage.removeItem('collectionMinimalMode');
+    });
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {
