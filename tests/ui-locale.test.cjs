@@ -31,7 +31,8 @@ test('en.mjs and vi.mjs have 100% key symmetry and identical {placeholder} token
     'settings.defaultViewLabel', 'settings.pngThemeLabel',
     'settings.subjectSearchPlaceholder', 'settings.subjectSearchAria',
     'settings.importCachedBtn', 'settings.importCachedDone', 'settings.importCachedNone',
-    'settings.portalResumeBtn', 'settings.portalResumed', 'settings.importedSummary'
+    'settings.portalResumeBtn', 'settings.portalResumed', 'settings.importedSummary',
+    'settings.skipToMain', 'settings.copied'
   ]) {
     assert(Object.prototype.hasOwnProperty.call(i18n.LOCALES.en, requiredKey), `Missing locale key: ${requiredKey}`);
   }

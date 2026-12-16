@@ -466,39 +466,90 @@ window.addEventListener('pagehide', () => {
   if (hasPendingSave()) flushSave();
 });
 
-// Navigation location sync
+// Navigation location sync (IntersectionObserver scrollspy + bottom/top/hash sync)
 (() => {
   const links = Array.from(document.querySelectorAll('.settings-nav a'));
   const sections = links.map(link => document.querySelector(link.getAttribute('href')));
+  const sectionIndex = new Map(sections.map((section, index) => [section, index]));
+  const intersecting = new Map();
   let activeIndex = -1;
+
   function activate(index) {
-    if (index === activeIndex) return;
+    if (index < 0 || index >= links.length || index === activeIndex) return;
     activeIndex = index;
     links.forEach((link, i) => {
       if (i === index) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
     });
   }
-  function updateLocation() {
-    const boundary = Math.min(150, window.innerHeight * 0.22);
-    let current = 0;
-    sections.forEach((section, i) => { if (section.getBoundingClientRect().top <= boundary) current = i; });
-    if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
-      current = sections.length - 1;
+
+  function isAtBottom() {
+    return window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
+  }
+
+  function pickActiveSection() {
+    if (isAtBottom()) {
+      activate(sections.length - 1);
+      return;
     }
-    activate(current);
+    if (window.scrollY <= 8) {
+      activate(0);
+      return;
+    }
+    if (intersecting.size > 0) {
+      let bestIdx = -1;
+      let bestRatio = -1;
+      for (const [idx, ratio] of intersecting) {
+        if (ratio > bestRatio || (ratio === bestRatio && idx < bestIdx)) {
+          bestRatio = ratio;
+          bestIdx = idx;
+        }
+      }
+      if (bestIdx >= 0) activate(bestIdx);
+    }
   }
-  let frame = 0;
-  function scheduleLocationUpdate() {
-    if (frame) return;
-    frame = requestAnimationFrame(() => { frame = 0; updateLocation(); });
+
+  function syncFromHash() {
+    const hash = location.hash;
+    if (!hash) {
+      pickActiveSection();
+      return;
+    }
+    const idx = links.findIndex(link => link.getAttribute('href') === hash);
+    if (idx >= 0) activate(idx);
+    else pickActiveSection();
   }
+
+  if (typeof IntersectionObserver === 'function') {
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const idx = sectionIndex.get(entry.target);
+        if (idx === undefined) continue;
+        if (entry.isIntersecting) intersecting.set(idx, entry.intersectionRatio);
+        else intersecting.delete(idx);
+      }
+      pickActiveSection();
+    }, { rootMargin: '-15% 0px -75% 0px', threshold: [0, 0.25, 0.5, 1] });
+    sections.forEach(section => { if (section) observer.observe(section); });
+  }
+
+  let edgeFrame = 0;
+  function scheduleEdgeSync() {
+    if (edgeFrame) return;
+    edgeFrame = requestAnimationFrame(() => {
+      edgeFrame = 0;
+      if (isAtBottom() || window.scrollY <= 8 || activeIndex === sections.length - 1) {
+        pickActiveSection();
+      }
+    });
+  }
+
   links.forEach((link, index) => link.addEventListener('click', () => activate(index)));
-  window.addEventListener('scroll', scheduleLocationUpdate, { passive: true });
-  window.addEventListener('resize', scheduleLocationUpdate);
-  window.addEventListener('hashchange', scheduleLocationUpdate);
-  document.fonts?.ready.then(scheduleLocationUpdate);
-  updateLocation();
+  window.addEventListener('scroll', scheduleEdgeSync, { passive: true });
+  window.addEventListener('scrollend', pickActiveSection, { passive: true });
+  window.addEventListener('hashchange', syncFromHash);
+  activate(0);
+  if (location.hash) syncFromHash();
 })();
 
 // Test hooks

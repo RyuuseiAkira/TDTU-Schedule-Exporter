@@ -20,6 +20,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForURL('**/collection.html');
     await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
 
+    // Task 3 semantic HTML assertions: native <progress>, <search>, and aria-current="step"
+    assert.equal(await page.locator('#collectProgressBar').evaluate(el => el.tagName), 'PROGRESS');
+    assert.equal(await page.locator('#collectProgressBar').getAttribute('aria-labelledby'), 'collectProgressLabel');
+    assert.equal(await page.locator('#scheduleFilterBar').evaluate(el => el.tagName), 'SEARCH');
+    assert.equal(await page.locator('#scheduleFilterBar').getAttribute('role'), 'search');
+    assert.equal(await page.locator('#stepList .review-step.is-current').getAttribute('aria-current'), 'step');
+    assert.equal(await page.locator('#stepList .review-step[aria-current="step"]').count(), 1);
+
     await page.locator('#cancelCollectBtn').click();
     await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
     assert((await page.evaluate(() => window.removedTabs.length)) >= 1);
@@ -427,6 +435,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
     await page.evaluate(() => window.finishPortalLogin());
     await page.getByRole('status').filter({ hasText: /Reading week/ }).waitFor();
+    assert.equal(await page.locator('#stepList .review-step').nth(1).getAttribute('aria-current'), 'step');
+    assert.equal(await page.locator('#stepList .review-step[aria-current="step"]').count(), 1);
+    assert((await page.locator('#collectProgressBar').evaluate(el => el.value)) > 0);
     await page.locator('#modeExamsBtn').click();
     await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
     await page.locator('#workspace[data-phase="ready"]').waitFor();

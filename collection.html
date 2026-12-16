@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>TDTU Schedule Exporter — Automatic Collection</title>
 <link rel="stylesheet" href="styles/tokens.css">
 <link rel="stylesheet" href="styles/collection.css">
@@ -98,30 +99,28 @@
         </div>
       </div>
 
-      <div id="scheduleFilterBar" class="schedule-filter-bar" hidden>
+      <search id="scheduleFilterBar" class="schedule-filter-bar" role="search" hidden>
         <div class="schedule-search-wrap">
           <span data-icon="search" aria-hidden="true"></span>
-          <input type="search" id="scheduleFilterInput" class="schedule-filter-input" data-i18n-aria-label="collection.searchLabel" aria-label="Filter schedule" data-i18n-placeholder="collection.searchPlaceholder" placeholder="Filter by subject, code, or room…" autocomplete="off" spellcheck="false">
+          <input type="search" id="scheduleFilterInput" class="schedule-filter-input" data-i18n-aria-label="collection.searchLabel" aria-label="Filter schedule" data-i18n-placeholder="collection.searchPlaceholder" placeholder="Filter by subject, code, or room…" autocomplete="off" spellcheck="false" enterkeyhint="search">
         </div>
         <div class="schedule-filter-actions">
           <button type="button" id="filterConflictsBtn" class="schedule-filter-chip" aria-pressed="false"><span data-icon="conflict" aria-hidden="true"></span><span data-i18n="collection.filterConflicts">Conflicts only</span></button>
           <button type="button" id="jumpTodayBtn" class="schedule-filter-chip schedule-today-btn" hidden><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="collection.jumpToday">Today</span></button>
         </div>
-      </div>
+      </search>
 
       <div id="weekSummaryStrip" class="week-summary-strip" hidden></div>
       <div id="examClassClashBanner" class="overlap-warning exam-clash-banner" role="status" hidden></div>
 
       <div id="progressStage" class="review-progress-stage">
         <ol id="stepList" class="review-steps">
-          <li class="review-step is-current"><span class="review-step-index">1</span><span class="review-step-label" data-i18n="collection.stepSignIn">Sign in</span></li>
+          <li class="review-step is-current" aria-current="step"><span class="review-step-index">1</span><span class="review-step-label" data-i18n="collection.stepSignIn">Sign in</span></li>
           <li class="review-step"><span class="review-step-index">2</span><span class="review-step-label" data-i18n="collection.stepRead">Read weeks</span></li>
           <li class="review-step"><span class="review-step-index">3</span><span class="review-step-label" data-i18n="collection.stepReview">Review &amp; sync</span></li>
         </ol>
         <div id="collectProgressWrap" class="collect-progress-wrap" hidden>
-          <div id="collectProgressBar" class="collect-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <span id="collectProgressFill" class="collect-progress-fill"></span>
-          </div>
+          <progress id="collectProgressBar" class="collect-progress-track" max="100" value="0" aria-labelledby="collectProgressLabel"></progress>
           <span id="collectProgressLabel" class="collect-progress-label"></span>
         </div>
         <div id="skeletonList" class="review-skeleton-list" aria-hidden="true">
@@ -182,9 +181,9 @@
 <dialog id="vaultUnlockDialog" class="format-dialog vault-unlock-dialog" closedby="any" aria-labelledby="vaultUnlockTitle" aria-describedby="vaultUnlockHint">
   <h2 id="vaultUnlockTitle" class="vault-unlock-title" data-i18n="collection.vaultUnlockTitle">Unlock Student Portal login</h2>
   <p id="vaultUnlockHint" data-i18n="collection.vaultUnlockHint">Enter your vault PIN to auto sign-in for this browser session.</p>
-  <form id="vaultUnlockForm" class="vault-unlock-form" autocomplete="off">
+  <form id="vaultUnlockForm" class="vault-unlock-form" autocomplete="off" aria-labelledby="vaultUnlockTitle">
     <label class="vault-unlock-label" for="vaultUnlockPin" data-i18n="collection.vaultUnlockPinLabel">Vault PIN</label>
-    <input type="password" id="vaultUnlockPin" class="vault-unlock-input" autocomplete="off" maxlength="64" autofocus>
+    <input type="password" id="vaultUnlockPin" class="vault-unlock-input" autocomplete="off" maxlength="64" enterkeyhint="done" autofocus>
     <p id="vaultUnlockError" class="field-error" role="status" hidden></p>
     <div class="vault-unlock-actions">
       <button type="submit" id="vaultUnlockSubmit" class="btn btn-primary" data-i18n="collection.vaultUnlockBtn">Unlock &amp; sign in</button>

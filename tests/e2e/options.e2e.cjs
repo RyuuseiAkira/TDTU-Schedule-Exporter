@@ -34,12 +34,23 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.reload();
     await page.waitForFunction(() => !!document.querySelector('#redirect').value);
 
-    // 1. 6-section IA scrollspy + Schema v6 preferences save cleanly
+    // 1. 6-section IA scrollspy + semantic landmarks + Schema v6 preferences save cleanly
+    assert.equal(await page.locator('main#settings-main').count(), 1);
+    assert.equal(await page.locator('main#settings-main > section[tabindex="-1"]').count(), 6);
+    assert.equal(await page.locator('.skip-link').getAttribute('href'), '#settings-main');
+    assert.equal(await page.locator('#subjectSearchWrap').evaluate(el => el.tagName), 'SEARCH');
+    assert.equal(await page.locator('#subjectSearchWrap').getAttribute('role'), 'search');
     assert.deepEqual(
       await page.locator('.settings-nav a').evaluateAll(els => els.map(el => el.getAttribute('href'))),
       ['#appearance', '#colors', '#portal', '#classes', '#calendar', '#backup-section']
     );
     assert.equal(await page.locator('.settings-nav [aria-current=location]').getAttribute('href'), '#appearance');
+    await page.locator('#calendar').scrollIntoViewIfNeeded();
+    await page.evaluate(() => {
+      const cal = document.querySelector('#calendar');
+      window.scrollTo(0, cal.offsetTop - 40);
+    });
+    await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#calendar');
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await page.waitForFunction(() => document.querySelector('.settings-nav [aria-current=location]')?.getAttribute('href') === '#backup-section');
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -200,12 +211,15 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     checks++;
 
     // 8. Client ID + opt-in Browse calendars picker for main & exam calendars + create dedicated calendar
+    assert.equal(await page.locator('#clientId').getAttribute('aria-describedby'), null);
     await page.locator('#clientId').fill('invalid');
     assert.equal(await page.locator('#clientId').getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.locator('#clientId').getAttribute('aria-describedby'), 'clientIdHint');
     assert.equal(await page.locator('#clientIdHint').isVisible(), true);
     assert.equal(await page.locator('#clientIdHint').evaluate(el => el.style.display), '');
     await page.locator('#clientId').fill('12345-demo.apps.googleusercontent.com');
     assert.equal(await page.locator('#clientIdHint').isVisible(), false);
+    assert.equal(await page.locator('#clientId').getAttribute('aria-describedby'), null);
     await page.locator('#browseCalendars').click();
     await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });
     await page.locator('#calendarPicker').selectOption('tdtu-cal@group.calendar.google.com');
@@ -283,6 +297,86 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Hiện mật khẩu');
     await page.locator('#language').selectOption('en');
     assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-label'), 'Show password');
+
+    // Rapid double-click on #copyRedirect announces via #saved without premature label flicker
+    await page.evaluate(() => {
+      window.__copiedTexts = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async text => { window.__copiedTexts.push(text); } }
+      });
+    });
+    await page.locator('#copyRedirect').click();
+    await page.waitForFunction(() => /copied/i.test(document.querySelector('#saved')?.textContent || ''));
+    const firstCopyNotice = await page.locator('#saved').evaluate(el => el.textContent);
+    assert.equal(await page.locator('#copyRedirect').innerText(), 'Copied ✓');
+    await page.waitForTimeout(700);
+    await page.locator('#copyRedirect').click();
+    await page.waitForFunction(prev => {
+      const text = document.querySelector('#saved')?.textContent || '';
+      return /copied/i.test(text) && text !== prev;
+    }, firstCopyNotice);
+    await page.waitForTimeout(700);
+    assert.equal(await page.locator('#copyRedirect').innerText(), 'Copied ✓', 'second click must clear first reset timer via WeakMap');
+    await page.waitForFunction(() => document.querySelector('#copyRedirect')?.textContent === 'Copy', null, { timeout: 2500 });
+    assert.equal(await page.evaluate(() => window.__copiedTexts.length), 2);
+
+    // Dynamic error aria-describedby on #portalStudentId and #filterMatch
+    assert.equal(await page.locator('#portalStudentId').getAttribute('aria-describedby'), null);
+    await page.locator('#savePortalLoginBtn').click();
+    assert.equal(await page.locator('#portalStudentId').getAttribute('aria-describedby'), 'portalLoginError');
+    await page.locator('#portalStudentId').fill('5');
+    assert.equal(await page.locator('#portalStudentId').getAttribute('aria-describedby'), null);
+    await page.locator('#portalStudentId').fill('');
+
+    assert.equal(await page.locator('#filterMatch').getAttribute('aria-describedby'), 'filterCombinedHint');
+    await page.locator('#addBlack').click();
+    assert.equal(await page.locator('#filterMatch').getAttribute('aria-describedby'), 'filterError filterCombinedHint');
+    await page.locator('#filterMatch').fill('5');
+    assert.equal(await page.locator('#filterMatch').getAttribute('aria-describedby'), 'filterCombinedHint');
+    await page.locator('#filterMatch').fill('');
+
+    // Chunked scheduler.yield() for >24 subjects + superseding guard
+    const subjectsBeforeChunk = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}').subjects || {});
+    await page.evaluate(async () => {
+      const origYield = globalThis.scheduler?.yield?.bind(globalThis.scheduler);
+      let yieldCount = 0;
+      const resolvers = [];
+      const mockScheduler = {
+        yield() {
+          yieldCount++;
+          return new Promise(resolve => resolvers.push(resolve));
+        }
+      };
+      const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+      Object.defineProperty(globalThis, 'scheduler', { configurable: true, writable: true, value: mockScheduler });
+      window.__chunkTest = {
+        getYieldCount: () => yieldCount,
+        flushYields: () => { while (resolvers.length) resolvers.shift()(); },
+        restore: () => {
+          if (prevDesc) Object.defineProperty(globalThis, 'scheduler', prevDesc);
+          else if (origYield) globalThis.scheduler.yield = origYield;
+        }
+      };
+      const base = JSON.parse(localStorage.getItem('settings') || '{}');
+      const many30 = {};
+      for (let i = 1; i <= 30; i++) many30['60' + String(i).padStart(4, '0')] = { color: 'sage', name: 'Sub ' + i };
+      await chrome.storage.local.set({ settings: { ...base, subjects: many30 } });
+      const many28 = {};
+      for (let i = 1; i <= 28; i++) many28['70' + String(i).padStart(4, '0')] = { color: 'peacock', name: 'New ' + i };
+      await chrome.storage.local.set({ settings: { ...base, subjects: many28 } });
+    });
+    assert.equal(await page.locator('#subjects .row').count(), 24, 'first chunk of 24 renders synchronously before yield');
+    assert((await page.evaluate(() => window.__chunkTest.getYieldCount())) >= 2, 'both >24 renders must call scheduler.yield()');
+    await page.evaluate(() => window.__chunkTest.flushYields());
+    await page.waitForFunction(() => document.querySelectorAll('#subjects .row').length === 28);
+    assert.equal(await page.locator('#subjects .row input.code').first().inputValue(), '700001');
+    await page.evaluate(async prevSubjects => {
+      window.__chunkTest.restore();
+      const base = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...base, subjects: prevSubjects } });
+    }, subjectsBeforeChunk);
+    await page.waitForFunction(n => document.querySelectorAll('#subjects .row').length === n, Object.keys(subjectsBeforeChunk).length);
     checks++;
 
     // 16. Portal Vault (Real Web Crypto PIN/Device modes, lock, delete, resume, reveal, restore defaults)

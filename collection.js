@@ -64,7 +64,7 @@ function collectDomRefs() {
     modeClassesBtn: $('modeClassesBtn'), modeExamsBtn: $('modeExamsBtn'),
     weekSummaryStrip: $('weekSummaryStrip'), examClassClashBanner: $('examClassClashBanner'),
     collectProgressWrap: $('collectProgressWrap'), collectProgressBar: $('collectProgressBar'),
-    collectProgressFill: $('collectProgressFill'), collectProgressLabel: $('collectProgressLabel'),
+    collectProgressLabel: $('collectProgressLabel'),
     colorPopover: $('colorPopover'), gridInspectPopover: $('gridInspectPopover'), vaultUnlockDialog: $('vaultUnlockDialog')
   };
 }
@@ -136,12 +136,12 @@ async function startWorkspace() {
   function setCollectProgress(current, total) {
     if (!total || total <= 0) {
       els.collectProgressWrap.hidden = true;
+      els.collectProgressBar.value = 0;
       return;
     }
     const pct = Math.min(100, Math.max(0, Math.round((current / total) * 100)));
     els.collectProgressWrap.hidden = false;
-    els.collectProgressBar.setAttribute('aria-valuenow', String(pct));
-    els.collectProgressFill.style.width = pct + '%';
+    els.collectProgressBar.value = pct;
     els.collectProgressLabel.textContent = `${current}/${total}`;
   }
 
@@ -398,9 +398,12 @@ async function startWorkspace() {
     renderLastSynced();
 
     els.stepEls.forEach((el, idx) => {
+      const isCurrent = !hasCollectError && idx === currentStep;
       el.classList.toggle('is-done', !hasCollectError && idx < currentStep);
-      el.classList.toggle('is-current', !hasCollectError && idx === currentStep);
+      el.classList.toggle('is-current', isCurrent);
       el.classList.toggle('is-error', hasCollectError && idx === currentStep);
+      if (isCurrent) el.setAttribute('aria-current', 'step');
+      else el.removeAttribute('aria-current');
     });
 
     if (mode === 'exams') {
