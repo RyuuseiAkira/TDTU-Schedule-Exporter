@@ -1,7 +1,8 @@
 // options.js — Settings page coordinator (decomposed section controllers, atomic autosave, a11y, and CSP compliance).
 import { DEFAULTS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
 import {
-  applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, saveSettings, SETTINGS, toStorageSettings
+  applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, sanitizeSettings,
+  saveSettings, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
 import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
@@ -24,6 +25,7 @@ let timer = null;
 let lastSavedSnapshot = '';
 let settingsLoaded = false;
 let resetting = false;
+let pendingExternalSettings = null;
 let saveChain = Promise.resolve();
 let noticeTimer;
 
@@ -164,17 +166,35 @@ function flushSave({ silent = false, imported } = {}) {
     const prevSnapshot = lastSavedSnapshot;
     try {
       const current = imported ?? collectCurrentSettings();
+      let mergedExternal = false;
+      if (!imported && pendingExternalSettings) {
+        const baseline = prevSnapshot ? JSON.parse(prevSnapshot) : null;
+        const external = toStorageSettings(sanitizeSettings(pendingExternalSettings));
+        pendingExternalSettings = null;
+        if (baseline) {
+          for (const key of Object.keys(external)) {
+            if (JSON.stringify(current[key]) === JSON.stringify(baseline[key]) &&
+                JSON.stringify(external[key]) !== JSON.stringify(baseline[key])) {
+              current[key] = external[key];
+              mergedExternal = true;
+            }
+          }
+        }
+      } else {
+        pendingExternalSettings = null;
+      }
       // Update before storage.onChanged can refresh the active form.
       lastSavedSnapshot = snapshotSettings(current);
       const saved = await saveSettings(current);
       lastSavedSnapshot = snapshotSettings(saved);
+      if (imported) loadIntoUI(SETTINGS);
+      else if (mergedExternal && !document.activeElement?.closest?.('input, textarea, select')) loadIntoUI(SETTINGS);
     } catch {
       lastSavedSnapshot = prevSnapshot;
       reportDiagnostic('settings.save-failed');
       showSettingsNotice(tr('settings.saveFailed'), true);
       return false;
     }
-    if (imported) loadIntoUI(SETTINGS);
     if (!silent) showSettingsNotice(tr('settings.saved'));
     return true;
   });
@@ -269,6 +289,7 @@ $('importSettingsFile').addEventListener('change', async event => {
 $('reset').addEventListener('click', async () => {
   if (resetting || !confirm(tr('settings.resetConfirm'))) return;
   resetting = true;
+  pendingExternalSettings = null;
   const form = document.querySelector('.wrap');
   form.inert = true;
   cancelPendingSave();
@@ -367,6 +388,11 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
   await calendarCtrl.loadSyncHistory();
   ext.storage.onChanged.addListener(async (ch, area) => {
     if (area === 'local' && ch.settings) {
+      if (resetting) return;
+      if (hasPendingSave()) {
+        pendingExternalSettings = ch.settings.newValue;
+        return;
+      }
       const incoming = applyRawSettings(ch.settings.newValue);
       settingsLoaded = true;
       const incomingSnapshot = snapshotSettings(incoming);

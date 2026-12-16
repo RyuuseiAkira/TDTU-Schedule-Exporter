@@ -2,7 +2,7 @@
 import {
   applyRawSettings, autoAssignSubjectColors, colorForClass, dateCutoff, ext, h,
   loadSettings, markUIFeedback, offsetCalendarDate, sanitizeSettings, saveSettings,
-  SETTINGS, toggleSkippedSession, vietnamDate
+  SETTINGS, toggleSkippedSession, toStorageSettings, vietnamDate
 } from './lib/shared.mjs';
 import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
@@ -11,7 +11,7 @@ import {
   hydrateVersionBadges, recoverExpiredSyncJob, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
-import { findExamClassOverlaps, loadCachedSchedule } from './lib/analytics.mjs';
+import { findExamClassOverlaps, indexExamClassOverlaps, loadCachedSchedule } from './lib/analytics.mjs';
 import { createGridInspectPopover } from './lib/collection-grid.mjs';
 import {
   createExamPreview, createWeekPreview, renderCrossOverlapsBanner,
@@ -78,6 +78,20 @@ async function startWorkspace() {
     return;
   }
   applyRawSettings(stored?.settings);
+  let lastSavedSnapshot = JSON.stringify(toStorageSettings(SETTINGS));
+  const snapshotSettings = s => JSON.stringify(toStorageSettings(s));
+  async function saveLocalSettings(next = SETTINGS) {
+    const prevSnapshot = lastSavedSnapshot;
+    lastSavedSnapshot = snapshotSettings(next);
+    try {
+      const saved = await saveSettings(next);
+      lastSavedSnapshot = snapshotSettings(saved);
+      return saved;
+    } catch (err) {
+      lastSavedSnapshot = prevSnapshot;
+      throw err;
+    }
+  }
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
@@ -104,6 +118,8 @@ async function startWorkspace() {
   let previewDiffMap = Object.create(null);
   let examClassClashByClass = new Map();
   let examClassClashByExam = new Map();
+  let isSavingSkip = false;
+  let isAssigningColors = false;
 
   const vaultDialog = createVaultUnlockDialog({
     dialog: els.vaultUnlockDialog,
@@ -153,12 +169,7 @@ async function startWorkspace() {
     const examList = examTabs.length ? examTabs.flatMap(t => t.exams) : (cachedSchedule.exams || []);
     const overlaps = findExamClassOverlaps(examList, classList, SETTINGS, cutoff);
     lastCrossOverlaps = overlaps;
-    examClassClashByClass = new Map();
-    examClassClashByExam = new Map();
-    for (const ov of overlaps) {
-      if (!examClassClashByClass.has(ov.cls)) examClassClashByClass.set(ov.cls, ov);
-      if (!examClassClashByExam.has(ov.exam)) examClassClashByExam.set(ov.exam, ov);
-    }
+    ({ byClass: examClassClashByClass, byExam: examClassClashByExam } = indexExamClassOverlaps(overlaps));
     renderCrossOverlapsBanner(els.examClassClashBanner, overlaps);
   }
 
@@ -170,6 +181,8 @@ async function startWorkspace() {
     grid: $('colorPopoverGrid'),
     titleEl: $('colorPopoverTitle'),
     closeBtn: $('colorPopoverClose'),
+    persistSettings: saveLocalSettings,
+    onSaveError: () => setStatus('error', tr('settings.saveFailed')),
     getRestoreFocus: item => item?.code
       ? els.agendaEl.querySelector('.review-week-body:not([hidden]) .agenda-color-btn[data-code="' + item.code.replace(/"/g, '\\"') + '"]')
       : null,
@@ -242,12 +255,25 @@ async function startWorkspace() {
   });
 
   async function handleSkipSession(cls) {
+    if (isSavingSkip) return;
+    isSavingSkip = true;
     gridInspector.close(false);
     const wasSynced = els.shell.dataset.phase === 'synced';
-    toggleSkippedSession(SETTINGS, cls);
-    await saveSettings(SETTINGS);
-    previewDiffMap = Object.create(null);
-    refreshCurrentPreviews(wasSynced);
+    const skipButtons = Array.from(els.agendaEl.querySelectorAll('.agenda-skip-btn'));
+    skipButtons.forEach(btn => { btn.disabled = true; });
+    try {
+      const nextSettings = toStorageSettings(SETTINGS);
+      toggleSkippedSession(nextSettings, cls);
+      await saveLocalSettings(nextSettings);
+      previewDiffMap = Object.create(null);
+      refreshCurrentPreviews(wasSynced);
+    } catch {
+      reportDiagnostic('settings.save-failed');
+      setStatus('error', tr('settings.saveFailed'));
+    } finally {
+      isSavingSkip = false;
+      skipButtons.forEach(btn => { if (btn.isConnected) btn.disabled = false; });
+    }
   }
 
   const viewCtx = {
@@ -275,7 +301,11 @@ async function startWorkspace() {
 
   function applyFilterRender() {
     closeFloatingPopovers();
-    (mode === 'exams' ? examPreviews : previews).forEach(p => p.renderView());
+    const activeList = mode === 'exams' ? examPreviews : previews;
+    activeList.forEach((p, idx) => {
+      if (idx === activeIndex) p.renderView();
+      else p.markDirty();
+    });
     render();
   }
 
@@ -313,7 +343,10 @@ async function startWorkspace() {
     if (viewMode === nextMode) return;
     closeFloatingPopovers();
     viewMode = nextMode;
-    previews.forEach(p => p.renderView());
+    previews.forEach((p, idx) => {
+      if (mode === 'classes' && idx === activeIndex) p.renderView();
+      else p.markDirty();
+    });
     render();
   }
 
@@ -361,11 +394,13 @@ async function startWorkspace() {
       activeWeek: weeks[activeIndex],
       settings: SETTINGS,
       cutoff,
+      persistSettings: saveLocalSettings,
       onRestored: () => {
         const wasSynced = els.shell.dataset.phase === 'synced';
         previewDiffMap = Object.create(null);
         refreshCurrentPreviews(wasSynced);
-      }
+      },
+      onSaveError: () => setStatus('error', tr('settings.saveFailed'))
     });
     els.examClassClashBanner.hidden = collecting || !activeList.length || !lastCrossOverlaps.length;
     els.weekInfoEl.hidden = !currentItem;
@@ -399,6 +434,7 @@ async function startWorkspace() {
     els.nextBtn.disabled = activeIndex >= activeList.length - 1;
 
     if (currentItem) {
+      currentItem.renderIfDirty?.();
       if (mode === 'exams') {
         const synced = syncCtrl.isExamTabSynced(activeIndex, cutoff);
         els.weekInfoEl.textContent = [examCount(currentItem.eligibleCount()), synced ? tr('collection.syncedBadge') : ''].filter(Boolean).join(' · ');
@@ -412,16 +448,18 @@ async function startWorkspace() {
     }
 
     const hasData = activeList.length > 0;
+    const hasCompleteExamTab = examTabs.some(tab => tab.complete);
     const allDone = mode === 'exams'
-      ? (examTabs.length > 0 && examTabs.every((tab, idx) => !tab.complete || syncCtrl.isExamTabSynced(idx, cutoff)))
+      ? (hasCompleteExamTab && examTabs.every((tab, idx) => !tab.complete || syncCtrl.isExamTabSynced(idx, cutoff)))
       : (weeks.length > 0 && weeks.every((_, idx) => syncCtrl.isWeekSynced(idx, cutoff)));
 
     els.syncBtnLabel.textContent = mode === 'exams' ? tr('exam.syncBtn') : tr('collection.syncAllBtn');
     els.syncHint.textContent = mode === 'exams' ? tr('exam.hintReview') : tr('collection.syncHint');
-    els.syncBtn.hidden = !hasData || allDone;
-    els.syncBtn.disabled = collecting || busySync || allDone;
+    const hideSync = !hasData || allDone || (mode === 'exams' && !hasCompleteExamTab);
+    els.syncBtn.hidden = hideSync;
+    els.syncBtn.disabled = collecting || busySync || hideSync;
     els.previewDiffBtn.hidden = els.syncBtn.hidden || !SETTINGS.clientId;
-    els.previewDiffBtn.disabled = collecting || busySync || allDone;
+    els.previewDiffBtn.disabled = collecting || busySync || hideSync;
     els.syncHint.hidden = els.syncBtn.hidden;
     els.syncBlock.hidden = els.syncBtn.hidden;
 
@@ -443,7 +481,7 @@ async function startWorkspace() {
 
     els.recollectBtn.disabled = collecting || busySync;
     els.autoColorBtn.hidden = !hasData || collecting || !hasUncolored;
-    els.autoColorBtn.disabled = collecting || busySync;
+    els.autoColorBtn.disabled = collecting || busySync || isAssigningColors;
     scopeCtrl.render();
 
     els.cancelCollectBtn.hidden = !collecting;
@@ -551,15 +589,27 @@ async function startWorkspace() {
   els.previewDiffBtn.addEventListener('click', () => syncCtrl.previewDiff());
   els.syncBtn.addEventListener('click', () => syncCtrl.startSync());
   els.autoColorBtn.addEventListener('click', async () => {
+    if (isAssigningColors || els.autoColorBtn.disabled) return;
     const items = (mode === 'exams' ? allEligibleExams() : allEligibleClasses())
       .filter(item => item.code && !colorForClass(item, SETTINGS).assigned);
     if (!items.length) return;
-    const count = autoAssignSubjectColors(SETTINGS, items);
+    const nextSettings = toStorageSettings(SETTINGS);
+    const count = autoAssignSubjectColors(nextSettings, items);
     if (!count) return;
-    previewDiffMap = Object.create(null);
-    refreshCurrentPreviews(false);
-    setStatus('success', tr('collection.autoColorDone', { count }));
-    await saveSettings(SETTINGS);
+    isAssigningColors = true;
+    els.autoColorBtn.disabled = true;
+    try {
+      await saveLocalSettings(nextSettings);
+      previewDiffMap = Object.create(null);
+      refreshCurrentPreviews(false);
+      setStatus('success', tr('collection.autoColorDone', { count }));
+    } catch {
+      reportDiagnostic('settings.save-failed');
+      setStatus('error', tr('settings.saveFailed'));
+    } finally {
+      isAssigningColors = false;
+      els.autoColorBtn.disabled = runner.isCollecting() || syncCtrl.isBusy();
+    }
   });
 
   document.addEventListener('keydown', event => {
@@ -595,6 +645,9 @@ async function startWorkspace() {
         renderLastSynced();
       }
       if (ch.settings) {
+        const incomingSnapshot = snapshotSettings(sanitizeSettings(ch.settings.newValue));
+        if (incomingSnapshot === lastSavedSnapshot) return;
+        lastSavedSnapshot = incomingSnapshot;
         if (syncCtrl.isSyncing()) {
           const nextAppearance = sanitizeSettings(ch.settings.newValue);
           SETTINGS.uiTheme = nextAppearance.uiTheme;
@@ -608,6 +661,7 @@ async function startWorkspace() {
         const prevWeeksToCollect = SETTINGS.weeksToCollect;
         previewDiffMap = Object.create(null);
         loadSettings().then(() => {
+          lastSavedSnapshot = snapshotSettings(SETTINGS);
           if (SETTINGS.defaultViewMode !== prevDefaultView) {
             viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
           }

@@ -1,5 +1,5 @@
 /* styles/options.css — Settings page */
-.settings-page{min-height:100dvh;background-color:var(--bg-canvas);background-image:radial-gradient(ellipse at 0% 0%,#22626566 0%,transparent 52%),radial-gradient(ellipse at 100% 85%,#73365524 0%,transparent 46%),linear-gradient(135deg,#102e32 0%,#0d2228 70%);background-repeat:no-repeat}
+.settings-page{min-height:100vh;min-height:100dvh;background-color:var(--bg-canvas);background-image:radial-gradient(ellipse at 0% 0%,#22626566 0%,transparent 52%),radial-gradient(ellipse at 100% 85%,#73365524 0%,transparent 46%),linear-gradient(135deg,#102e32 0%,#0d2228 70%);background-repeat:no-repeat}
 .settings-page:before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;opacity:1;background-image:radial-gradient(#71d9cf38 1px,transparent 1px);background-size:14px 14px;-webkit-mask-image:radial-gradient(ellipse 46% 65% at 100% 0%,#000 0%,transparent 85%);mask-image:radial-gradient(ellipse 46% 65% at 100% 0%,#000 0%,transparent 85%)}
 .settings-page .wrap,.settings-page .settings-ambience{position:relative;z-index:1}
 .settings-page .btn:active:not(:disabled){transform:translateY(1px)}

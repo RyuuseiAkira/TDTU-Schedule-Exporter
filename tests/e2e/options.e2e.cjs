@@ -59,7 +59,10 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#weeksToCollect').dispatchEvent('input');
     await page.locator('#showRoomHelper').uncheck();
     await page.locator('#freshnessDays').selectOption('3');
-    await page.waitForTimeout(450);
+    await page.waitForFunction(() => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      return s.freshnessDays === 3 && s.weeksToCollect === 16 && s.showPastSemesters === true && s.showRoomHelper === false;
+    });
     const savedV5 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
     assert.equal(savedV5.schemaVersion, 6);
     assert.equal(savedV5.titleFormat, 'code-vi');
@@ -83,7 +86,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await firstNameInput.focus();
     await firstNameInput.fill('');
     await firstNameInput.type('Updated Note');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(k => JSON.parse(localStorage.getItem('settings') || '{}').subjects?.[k]?.name === 'Updated Note', firstCodeKey);
     assert.equal(await firstNameInput.evaluate(el => el === document.activeElement), true, 'autosave must preserve active input focus');
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeKey].name, 'Updated Note');
     checks++;
@@ -92,7 +95,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#autoAssignColorsBtn').click();
     await page.locator('#palettePreset').selectOption('calm');
     await page.locator('#applyPresetBtn').click();
-    await page.waitForTimeout(450);
+    await page.waitForFunction(k => JSON.parse(localStorage.getItem('settings') || '{}').subjects?.[k]?.color === 'sage', firstCodeKey);
     const afterPreset = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
     assert.equal(afterPreset.subjects[firstCodeKey].color, 'sage');
     assert.equal(afterPreset.subjects[firstCodeKey].reminder, '30');
@@ -134,10 +137,25 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     const inputs = page.locator('#subjects input.code');
     const firstCodeVal = await inputs.first().inputValue();
     const firstColorBeforeDup = JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color;
+    await page.evaluate(() => {
+      const set = chrome.storage.local.set;
+      window.__origSetForDup = set;
+      window.__dupSaveCount = 0;
+      chrome.storage.local.set = async payload => {
+        try { return await set(payload); }
+        finally { if (payload?.settings) window.__dupSaveCount++; }
+      };
+    });
     await inputs.nth(1).fill(firstCodeVal.toLowerCase());
     assert(await page.locator('#duplicateCodes').isVisible());
     assert.equal(await inputs.first().evaluate(el => el.style.borderColor), '');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(() => window.__dupSaveCount >= 1);
+    await page.evaluate(() => {
+      if (window.__origSetForDup) {
+        chrome.storage.local.set = window.__origSetForDup;
+        delete window.__origSetForDup;
+      }
+    });
     assert.equal(
       JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).subjects[firstCodeVal].color,
       firstColorBeforeDup,
@@ -145,7 +163,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     );
     await inputs.nth(1).fill('UNIQUE99');
     assert(!(await page.locator('#duplicateCodes').isVisible()));
-    await page.waitForTimeout(500);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').subjects?.UNIQUE99?.color === 'peacock');
     const afterUnique = JSON.parse(await page.evaluate(() => localStorage.getItem('settings')));
     assert.equal(afterUnique.subjects[firstCodeVal].color, firstColorBeforeDup);
     assert.equal(afterUnique.subjects.UNIQUE99.color, 'peacock');
@@ -293,7 +311,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#portalPin').fill('');
     await page.locator('#savePortalLoginBtn').click();
     await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
-    await page.waitForTimeout(450);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').calendarId === 'tdtu-race@group.calendar.google.com');
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'tdtu-race@group.calendar.google.com');
     assert.match(await page.locator('#saved').innerText(), /Student Portal login saved securely/);
     const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
@@ -346,7 +364,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#titleTemplate').inputValue(), '{code} · {name} ({room}) {group}');
     await page.locator('#descriptionTemplate').fill('{roomHelper} · {periods}');
     await page.waitForFunction(() => document.querySelector('#templatePreviewDesc')?.textContent?.includes('Bldg F · Fl 3 · P1–P3'));
-    await page.waitForTimeout(450);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').descriptionTemplate === '{roomHelper} · {periods}');
     const savedT3 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
     assert.equal(savedT3.titleFormat, 'custom');
     assert.match(savedT3.titleTemplate, /\{group\}/);
@@ -399,12 +417,40 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => { const w = document.querySelector('#oauthWizard'); if (w) w.open = true; });
     await page.locator('#testCalendarConnBtn').click();
     await page.waitForFunction(() => document.querySelector('#wizardStep4')?.classList.contains('is-done'));
+    const prevTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     await page.evaluate(async () => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
       await chrome.storage.local.set({ settings: { ...s, uiTheme: s.uiTheme === 'light' ? 'dark' : 'light' } });
     });
-    await page.waitForTimeout(100);
+    await page.waitForFunction(prev => document.documentElement.dataset.theme !== prev, prevTheme);
     assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true, 'unrelated external settings update must preserve connectionVerified');
+
+    // External storage.onChanged during hasPendingSave() must not overwrite active input or steal focus
+    await page.locator('#titleFormat').selectOption('custom');
+    const titleTemplateInput = page.locator('#titleTemplate');
+    await titleTemplateInput.waitFor({ state: 'visible', timeout: 2500 });
+    await titleTemplateInput.focus();
+    await titleTemplateInput.fill('');
+    await titleTemplateInput.type('Draft {name}');
+    await page.evaluate(async theme => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: theme } });
+    }, prevTheme);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Draft {name}');
+    assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
+    assert.equal(await titleTemplateInput.inputValue(), 'Draft {name}');
+    await titleTemplateInput.fill('');
+    await page.locator('#titleFormat').selectOption('vi');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');
+
+    // Denied notifications permission unchecks #autoRecheckNotify without overwriting notice with Saved
+    await page.evaluate(() => {
+      chrome.permissions = { ...chrome.permissions, request: async () => false };
+    });
+    await page.locator('#autoRecheckNotify').click();
+    await page.locator('#saved').filter({ hasText: 'Notification permission not granted' }).waitFor();
+    assert.equal(await page.locator('#autoRecheckNotify').isChecked(), false);
+    assert.equal(await page.locator('#saved').evaluate(el => el.classList.contains('error')), true);
 
     await page.locator('#browseCalendars').click();
     await page.locator('#calendarPickerRow').waitFor({ state: 'visible' });

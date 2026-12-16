@@ -301,7 +301,7 @@ function installChromeExtensionMock() {
   const probe = { id: 8, url: 'about:blank', status: 'complete' };
   const surveyUrl = 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx';
   const surveyMode = sessionStorage.getItem('surveyMode');
-  const examFastSession = () => sessionStorage.getItem('examSession') === '1';
+  const examFastSession = () => ['1', 'partial'].includes(sessionStorage.getItem('examSession'));
 
   let loginTabOpen = false;
   let portalOpened = false;
@@ -403,6 +403,14 @@ function installChromeExtensionMock() {
       const todayIso = vietnamDate();
       const midDate = offsetCalendarDate(todayIso, 3);
       const finDate = offsetCalendarDate(todayIso, 12);
+      if (sessionStorage.getItem('examSession') === 'partial') {
+        return [{
+          result: {
+            termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0'], complete: false,
+            exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: `${midDate}T08:00:00`, duration: 60 }]
+          }
+        }];
+      }
       if (activeExamTab === '0') {
         return [{
           result: {
@@ -469,7 +477,13 @@ function installChromeExtensionMock() {
     }
     if (message.type === 'sync:start') {
       const jobId = message.jobId;
-      const delay = window.holdSyncForCancel ? 500 : 20;
+      if (pendingSyncTimer) { clearTimeout(pendingSyncTimer); pendingSyncTimer = null; }
+      if (window.holdSyncForCancel) {
+        pendingSyncTimer = setTimeout(() => {
+          pendingSyncTimer = null;
+        }, 30000);
+        return { started: true, jobId };
+      }
       pendingSyncTimer = setTimeout(() => {
         pendingSyncTimer = null;
         if (message.kind === 'classes' && message.weeks.length === 2) {
@@ -494,7 +508,7 @@ function installChromeExtensionMock() {
             }
           }, 'local'));
         }
-      }, delay);
+      }, 20);
       return { started: true, jobId };
     }
     return { started: true };
@@ -513,7 +527,7 @@ async function createExtensionPage(browser, { viewport = { width: 320, height: 6
   await page.route('http://localhost/**', route => {
     const name = new URL(route.request().url()).pathname.slice(1);
     const file = path.join(ROOT, name);
-    if (name === 'favicon.ico' && !fs.existsSync(file)) {
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       return route.fulfill({ status: 404, body: '' });
     }
     return route.fulfill({ body: fs.readFileSync(file), contentType: getMimeType(name) });

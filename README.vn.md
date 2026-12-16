@@ -211,14 +211,14 @@ Nếu cấu hình Google Cloud vừa thay đổi chưa có hiệu lực, chờ v
 
 ## Cài đặt và cách đồng bộ hoạt động
 
-Bấm bánh răng trong popup hoặc trang Lấy lịch để mở Cài đặt (**Schema v5**, tự động lưu qua 6 mục):
+Bấm bánh răng trong popup hoặc trang Lấy lịch để mở Cài đặt (**Schema v6**, tự động lưu qua 6 mục):
 
 - **Giao diện:** Chọn English/Tiếng Việt, **định dạng tiêu đề sự kiện** (Tên tiếng Việt, Tên tiếng Anh khi có, hoặc `Mã môn · Tên tiếng Việt`), **nhắc trước ca học & ca thi** (mặc định lịch, không nhắc, hoặc trước 10/15/30/60 phút), **chế độ xem mặc định** (`Danh sách` hoặc `Lưới tuần`), **giao diện xuất ảnh PNG** (`Tối` hoặc `Sáng`), **gợi ý toà nhà & tầng (TDTU)** (`Bldg F · Fl 3`, `Online`), và hiệu ứng chuyển động (tôn trọng thiết lập giảm chuyển động của hệ thống).
 - **Màu theo môn học:** Gán 11 màu Google Calendar theo mã môn (không phân biệt hoa/thường), thêm **ghi chú cá nhân** (tối đa 160 ký tự, đồng bộ vào mô tả sự kiện) và **nhắc nhở riêng cho từng môn**, lọc tìm nhanh môn học (khi > 4 môn), **Nhập từ lịch đã lưu** để kéo toàn bộ môn từ lịch tạm vào bảng màu, và tô màu nhanh bằng **Tự động gán màu** cùng các **Bộ bảng màu** (`Tương phản`, `Rực rỡ`, `Dịu mắt`).
-- **Thu thập & Cổng SV:** Bật/tắt lấy lịch tự động (`Alt+Shift+S`), chọn **Số tuần cần lấy** (`1–20` tuần), cấu hình **Tự động đăng nhập Student Portal** có mã hoá (mặc định tắt — xem phần bảo mật bên dưới), và chọn ngưỡng **Cảnh báo lịch cũ** (`Tắt`, `Sau 3 ngày`, `Sau 7 ngày`).
+- **Thu thập & Cổng SV:** Bật/tắt lấy lịch tự động (`Alt+Shift+S`), bật/tắt **Hiển thị các học kỳ trước** trong bộ chọn học kỳ, chọn **Số tuần cần lấy** (`1–20` tuần), cấu hình **Tự động đăng nhập Student Portal** có mã hoá (mặc định tắt — xem phần bảo mật bên dưới), chọn ngưỡng **Cảnh báo lịch cũ** (`Tắt`, `Sau 3 ngày`, `Sau 7 ngày`), và cấu hình **Tự động kiểm tra lịch ngầm** (`Tắt` / `6` / `12` / `24` giờ, tuỳ chọn thông báo desktop, nút **Kiểm tra ngay**).
 - **Bộ lọc:** Ẩn lớp `GV báo vắng` (bật mặc định), bật/tắt **Chỉ lấy từ hôm nay** theo ngày Việt Nam, xem hoặc khôi phục từng buổi trong **Các buổi học đã bỏ qua**, và quản lý quy tắc **Môn muốn ẩn** (`000000` được ẩn mặc định).
 - **Lịch Google:** OAuth Client ID, **Calendar ID** chính (**Chọn lịch Google** & **Tạo lịch TDTU riêng**), tuỳ chọn **Calendar ID cho lịch thi**, Redirect URI, **Quản lý sự kiện đã đồng bộ** (quét và xoá an toàn chỉ các sự kiện do extension tạo mà không đụng tới sự kiện cá nhân hay file ICS), và **Lịch sử đồng bộ** (lưu 10 lần đồng bộ/dọn lịch gần nhất).
-- **Sao lưu & đặt lại:** Xuất hoặc nhập cài đặt ra file `.json` (tự động loại bỏ `clientId` và tắt `autoPortalLogin` khi xuất lẫn nhập), hoặc **Khôi phục mặc định** (xoá sạch cả thông tin đăng nhập Cổng SV đã lưu).
+- **Sao lưu & đặt lại:** Xuất hoặc nhập cài đặt ra file `.json` (tự động loại bỏ `clientId` và tắt `autoPortalLogin` khi xuất lẫn nhập), **Tải nhật ký chẩn đoán** (chỉ lưu mã sự kiện/số đếm ẩn danh cục bộ, không chứa URL hay mật khẩu), hoặc **Khôi phục mặc định** (xoá sạch cả thông tin đăng nhập Cổng SV đã lưu).
 
 Đồng bộ dùng cập nhật `PATCH` không phá huỷ, nên nhắc nhở hoặc ghi chú bạn tự thêm trên Google Calendar vẫn được giữ nguyên (khi nhắc nhở để mặc định). Nếu một buổi học đổi giờ/phòng trong cùng tuần, tiện ích cập nhật trực tiếp sự kiện cũ thay vì xoá đi tạo mới. Các lớp trùng giờ có cảnh báo và vẫn có thể xuất hoặc đồng bộ.
 
@@ -257,7 +257,8 @@ Các quyền trong manifest:
 - `activeTab` & `scripting`: chỉ đọc DOM lịch học/lịch thi hoặc điền đăng nhập Cổng SV khi người dùng chủ động chạy thao tác trên các trang TDTU.
 - `storage`: lưu cài đặt, bộ nhớ tạm lịch và lịch sử đồng bộ cục bộ (`storage.local` + `storage.session` chỉ trên RAM).
 - `identity`: thực hiện đăng nhập OAuth2 Google qua `launchWebAuthFlow`.
-- `alarms` (quyền chạy ngầm MV3): kích hoạt kiểm tra cục bộ mỗi 6 giờ (`tdtu-freshness-check`) để cập nhật huy hiệu trên thanh công cụ khi lịch đã lưu bị cũ (`•`) hoặc có ca thi hôm nay/ngày mai (`!`). Không thực hiện bất kỳ kết nối mạng nào.
+- `alarms` (quyền chạy ngầm MV3): kích hoạt kiểm tra định kỳ (`tdtu-freshness-check` mỗi 6 giờ và `tdtu-auto-recheck` khi người dùng bật) để cập nhật huy hiệu trên thanh công cụ khi lịch đã lưu bị cũ (`•`), có ca thi hôm nay/ngày mai (`!`), hoặc phát hiện thay đổi lịch.
+- `notifications` (`optional_permissions`): chỉ yêu cầu khi bạn chủ động bật **Thông báo trên máy khi có thay đổi** cho tính năng tự động kiểm tra lịch ngầm.
 
 Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần cập nhật. Mặc định sự kiện dùng nhắc nhở của lịch đích trừ khi bạn chọn thời gian nhắc chung hoặc nhắc riêng cho từng môn trong Cài đặt.
 
@@ -265,9 +266,9 @@ Nếu TDTU thay đổi cấu trúc trang, phần đọc lịch có thể cần c
 
 Chạy `node build.js` trong thư mục mã nguồn để build và tự động kiểm tra tính toàn vẹn của `dist/chrome` và `dist/firefox` (kiểm tra liên kết file HTML/CSS/ESM, quy tắc CSP nghiêm ngặt cấm `<script>` nội tuyến / thuộc tính `on*=`, và đối chiếu nhãn phiên bản `.version`). Nếu cần đổi ID tiện ích Firefox trước khi thiết lập Google Calendar (vì ID quyết định Redirect URI), đặt biến môi trường `TDTU_GECKO_ID` hoặc sửa `GECKO_ID` trong `build.js`.
 
-Xem tài liệu kiến trúc kỹ thuật, Schema v5, cơ chế đồng bộ, thiết kế bảo mật khoá đăng nhập và lệnh chạy test cục bộ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Xem tài liệu kiến trúc kỹ thuật, Schema v6, cơ chế đồng bộ, thiết kế bảo mật khoá đăng nhập và lệnh chạy test cục bộ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json` và các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.0.0`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
+GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json`, `package.json`, các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động) và phiên bản hiện tại trong `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` (được kiểm tra bởi `npm test`), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.1.5`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 
 ## Giấy phép
 

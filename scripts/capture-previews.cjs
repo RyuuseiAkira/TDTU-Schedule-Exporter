@@ -1,8 +1,9 @@
 // Generate documentation screenshots with sample data, not personal account access.
 // Requires Playwright and Chromium. Run: node scripts/capture-previews.cjs
-const { chromium } = require('playwright');
 const fs = require('node:fs');
 const path = require('node:path');
+const { chromium } = require('playwright');
+const { resolveChromiumPath } = require('../tests/helpers/browser-harness.cjs');
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'docs/images');
 
@@ -33,22 +34,6 @@ const collectionSnapshot = {
   syncedExamPayloads: []
 };
 
-function resolveChromiumPath() {
-  if (process.env.CHROMIUM_PATH && fs.existsSync(process.env.CHROMIUM_PATH)) return process.env.CHROMIUM_PATH;
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/lib/chromium/chromium',
-    '/usr/bin/google-chrome'
-  ];
-  return candidates.find(p => fs.existsSync(p)) || undefined;
-}
-
 (async () => {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({
@@ -62,6 +47,9 @@ function resolveChromiumPath() {
       page.on('pageerror', error => errors.push(error.message));
       await page.route('http://preview.test/**', route => {
         const file = path.join(root, new URL(route.request().url()).pathname.slice(1));
+        if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+          return route.fulfill({ status: 404, body: '' });
+        }
         const mime = file.endsWith('.css')
           ? 'text/css'
           : (file.endsWith('.js') || file.endsWith('.mjs'))
@@ -69,7 +57,7 @@ function resolveChromiumPath() {
             : file.endsWith('.svg')
               ? 'image/svg+xml'
               : 'text/html';
-        route.fulfill({ body: fs.readFileSync(file), contentType: mime });
+        return route.fulfill({ body: fs.readFileSync(file), contentType: mime });
       });
       await page.addInitScript(({ language, fixtures, collectionSnapshot }) => {
         const settings = {
@@ -111,7 +99,13 @@ function resolveChromiumPath() {
           runtime: { openOptionsPage: () => {}, sendMessage: async () => ({ started: true }) },
           action: { setBadgeText: () => {} },
           identity: { getRedirectURL: () => 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/' },
-          scripting: { executeScript: async () => [{ result: fixtures }] }
+          scripting: {
+            executeScript: async ({ args } = {}) => [{
+              result: args?.[0] === 'manual'
+                ? { classes: fixtures, from: '2026-11-09', last: '2026-11-15' }
+                : fixtures
+            }]
+          }
         };
       }, { language, fixtures, collectionSnapshot });
 

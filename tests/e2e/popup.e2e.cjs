@@ -89,10 +89,15 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
 
       await fetchClasses([base]);
       assert(await page.locator('#exportICS').isEnabled());
-      // Switching Manual -> Auto while a manual schedule is loaded clears the inline schedule cleanly
+      await page.locator('.week-day').first().click();
+      await page.locator('#dayViewHint').waitFor({ state: 'visible' });
+      // Switching Manual -> Auto after selecting a day clears the inline schedule and day-view UI cleanly
       await page.locator('#modeAutoBtn').click();
       assert.equal(await page.locator('.class-card').count(), 0);
       assert(!(await page.locator('#exportBtns').isVisible()));
+      assert(!(await page.locator('#weekStrip').isVisible()));
+      assert(!(await page.locator('#dayViewTools').isVisible()));
+      assert(!(await page.locator('#dayViewHint').isVisible()));
       await page.locator('#modeManualBtn').click();
       await fetchClasses([base]);
       await page.evaluate(() => { window.mode = 'slow'; });

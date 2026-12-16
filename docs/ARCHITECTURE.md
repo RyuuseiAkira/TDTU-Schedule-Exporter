@@ -30,6 +30,7 @@ TDTU-Schedule-Exporter/
 │   ├── shared.mjs                # Cross-browser ext Proxy, filters, overlaps, DOM helper h(), template wiring
 │   ├── templates.mjs             # Pure single-pass event title/description template renderer & TDTU room parser
 │   ├── schedule-cache.mjs        # Serialized storage.local.cachedSchedule write queue (classes & exams)
+│   ├── diagnostics.mjs           # Bounded, sanitized diagnostic log queue (storage.local with session fallback)
 │   ├── portal-vault.mjs          # Web Crypto AES-GCM-256 vault (PBKDF2 PIN mode & IndexedDB non-extractable key)
 │   ├── analytics.mjs             # Up Next, weekly workload, free-slot finder, D-N countdown, diffs, clashes
 │   ├── export.mjs                # Unified CalendarItem model -> RFC 5545 ICS (+VTIMEZONE/+VALARM), CSV, Google
@@ -65,6 +66,7 @@ TDTU-Schedule-Exporter/
 │   └── capture-previews.cjs      # Playwright screenshot generator for docs/images
 └── tests/
     ├── run-e2e.cjs                 # E2E orchestrator (schedule-parser-browser.cjs + 4 isolated E2E suites)
+    ├── extension-stress.cjs        # Unpacked Chromium MV3 service-worker, tab-tracking, exam & quota stress suite
     ├── ui-locale.test.cjs          # Locale key symmetry, {placeholder} parity, HTML/JS key & CSP/asset audit
     ├── schedule-parser-browser.cjs # Chromium DOM parser, control injection & exam tab tests
     ├── helpers/
@@ -91,7 +93,7 @@ TDTU-Schedule-Exporter/
 Layer 0 (Leaf)      : dates.mjs · config.mjs · icons.mjs · locales/{en,vi}.mjs
 Layer 1 (Core)      : i18n.mjs · settings.mjs · scrapers.mjs
 Layer 2 (Domain)    : shared.mjs · templates.mjs · schedule-cache.mjs · portal-vault.mjs
-Layer 3 (Engines)   : analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs
+Layer 3 (Engines)   : analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs · diagnostics.mjs
                       google-auth.mjs · collector.mjs · bg-recheck.mjs · sync-runner.mjs
 Layer 4 (UI Kit)    : color-popover.mjs · schedule-ui.mjs · vault-unlock-dialog.mjs
 Layer 5 (Feature)   : popup-{cards,sync}.mjs · collection-{scope,grid,views,runner,sync}.mjs
@@ -127,6 +129,7 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
   automaticTimetable: true,
   autoPortalLogin: false,        // opt-in; forced false in JSON exports/imports
   weeksToCollect: 2,             // integer 1..20 (MAX_WEEKS_TO_COLLECT = 20)
+  showPastSemesters: false,      // include past semesters in Collection term picker
   upcomingOnly: true,            // Vietnam (Asia/Ho_Chi_Minh) midnight boundary
   freshnessDays: 7,              // 0 (Off) | 3 | 7
   autoRecheckHours: 0,           // 0 (Off) | 6 | 12 | 24
@@ -237,9 +240,18 @@ Input Payload
 | `history:clear` | `options.html` | Removes `storage.local.syncHistory` and returns `{ cleared: true }`. |
 | `sync:purgePreview` | `options.html` | Runs `scanSyncedEvents({ scope, kind })` under `previewInFlight` lock (zero deletions); returns `{ total, classes, exams, perCalendar }`. |
 | `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind, perCalendar })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
+| `diagnostics:record` | `options.html`, `popup.html`, `collection.html` | Appends a whitelisted diagnostic event (optional non-negative integer `count`) via `recordDiagnostic()` without PII/URLs. |
+| `diagnostics:read` | `options.html` | Reads up to 100 sanitized diagnostic entries from `storage.local` / `storage.session` via `readDiagnostics()` for download. |
+| `collection:open-tab` | `collection.html` | Opens an allowlisted TDTU background tab (`PORTAL_URL`, `/tkb2.aspx`, `/xemlichthi.aspx`) and records `collectionTab:<tabId> -> ownerTabId` in `storage.session`. |
+| `schedule:cache-save` | `popup.html`, `collection.html` | Serializes a `saveCachedSchedule()` update through the background worker and returns `{ saved: true, cache }`. |
 | `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 diff planning (`previewSync`) under `previewInFlight` mutex (zero writes); returns `{ counts, breakdown, itemDiffs }`. |
 | `sync:start` | `popup.html`, `collection.html` | Starts a single `runSyncJob` (`kind: 'classes' \| 'classWeek' \| 'exams'`) under `AbortController`, writes throttled `syncJob` + `syncStatus` (`leaseUntil`), and appends `syncHistory`. |
-| `sync:cancel` | `popup.html`, `collection.html` | Aborts the matching `activeJob` immediately via `AbortController.abort()`. |
+| `sync:cancel` | `popup.html`, `collection.html`, `options.html` | Aborts the matching `activeJob` immediately via `AbortController.abort()`. |
+
+### Collection Tab Tracking & Orphan Cleanup (`tabs.onCreated`, `tabs.onRemoved`)
+- `collection:open-tab` calls `trackCollectionTab(tabId, ownerTabId)` to store `collectionTab:<tabId> = ownerTabId` in `storage.session` and verify the owner tab still exists.
+- `tabs.onCreated` checks `tab.openerTabId`: if the opener is a tracked `collectionTab:*`, any popup/target-blank descendant tab opened by TDTU portal redirects is also tracked under the same `ownerTabId` (or removed if tracking fails).
+- `tabs.onRemoved` finds all `collectionTab:*` entries owned by the closed tab, removes every child tab, and clears their `storage.session` records so closing `collection.html` never leaks background TDTU tabs.
 
 ### `chrome.alarms` Freshness & D-1 Exam Lifecycle
 - `manifest.json` declares `"alarms"` so `background.js` can schedule `FRESHNESS_ALARM_NAME = 'tdtu-freshness-check'` (`periodInMinutes: 360` when `freshnessDays > 0`).
@@ -313,15 +325,20 @@ npm run build:zip
 
 # 2. Unit & locale suite (tests/unit/*.test.cjs + tests/ui-locale.test.cjs)
 npm test
+node --test "tests/unit/*.test.cjs"   # unit suite only
+node --test tests/ui-locale.test.cjs  # locale & asset audit only
 
 # 3. Full browser E2E suite (schedule-parser-browser.cjs + tests/e2e/*.e2e.cjs via tests/run-e2e.cjs)
 $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 $env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v8-audit"
 npm run test:e2e
 
-# 4. Regenerate documentation preview screenshots (docs/images/)
+# 4. Unpacked Chromium MV3 stress test (24+ runs default, or pass count e.g. 5)
+node tests/extension-stress.cjs 5
+
+# 5. Regenerate documentation preview screenshots (docs/images/)
 npm run previews
 
-# 5. Impeccable static UI/a11y/antipattern detector
+# 6. Impeccable static UI/a11y/antipattern detector
 impeccable detect --json popup.html collection.html options.html
 ```

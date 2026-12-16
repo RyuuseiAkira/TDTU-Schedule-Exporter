@@ -1,15 +1,30 @@
 // tests/unit/portal-vault.test.cjs — PBKDF2 310k + AES-GCM-256 PIN/Device vault, anti-lockout fuse, iteration DoS cap.
-const { test } = require('node:test');
+const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { mockChrome } = installChromeMock();
+const { mockChrome, reset } = installChromeMock();
 
 const modPromise = (async () => {
   const vault = await import('../../lib/portal-vault.mjs');
   const settings = await import('../../lib/settings.mjs');
-  return { vault, settings };
+  const dialog = await import('../../lib/vault-unlock-dialog.mjs');
+  return { vault, settings, dialog };
 })();
+
+beforeEach(async () => {
+  reset();
+  const { vault, settings } = await modPromise;
+  settings.applyRawSettings(null);
+  vault.setVaultKeyStoreForTests(null);
+});
+
+afterEach(async () => {
+  reset();
+  const { vault, settings } = await modPromise;
+  settings.applyRawSettings(null);
+  vault.setVaultKeyStoreForTests(null);
+});
 
 test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance, Device non-extractable key, anti-lockout fuse, wipe, helpers', async () => {
   const { vault, settings } = await modPromise;
@@ -83,7 +98,11 @@ test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance,
     assert.equal((await vault.readPortalCredentials()).password, secretPw);
 
     // Lock clears session key -> read returns locked
+    const scopedKey = vault.VAULT_SESSION_KEY + ':' + localData[vault.VAULT_STORAGE_KEY].iv;
+    assert.equal(scopedKey in sessionData, true);
+    assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
     await vault.lockPortalVault();
+    assert.equal(scopedKey in sessionData, false);
     assert.equal(vault.VAULT_SESSION_KEY in sessionData, false);
     assert.deepEqual(await vault.readPortalCredentials(), { ok: false, reason: 'locked' });
 
@@ -228,4 +247,186 @@ test('Task 1: portal-vault rejects PBKDF2 iterations > 2_000_000 against DoS tam
   localData[vault.VAULT_STORAGE_KEY].iterations = 2000000;
   const statusMax = await vault.getPortalVaultStatus();
   assert.equal(statusMax.configured, true);
+});
+
+test('portal-vault validates save inputs and rejects unlock in non-PIN mode', async () => {
+  const { vault } = await modPromise;
+  const localData = {};
+  const keyMap = new Map();
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+
+  // Invalid studentId (control chars, length, type)
+  for (const studentId of [12345, 'ab', 'x'.repeat(33), '522\n0123', '522\x00123']) {
+    await assert.rejects(
+      () => vault.savePortalCredentials({ studentId, password: 'pw' }),
+      err => err.code === 'INVALID_STUDENT_ID'
+    );
+  }
+  // Invalid password (empty, >128, control chars, type)
+  for (const password of [null, '', 'p'.repeat(129), 'pw\r\n', 'pw\x7f']) {
+    await assert.rejects(
+      () => vault.savePortalCredentials({ studentId: '52200123', password }),
+      err => err.code === 'INVALID_PASSWORD'
+    );
+  }
+  // Invalid PIN (non-string, 1..3 chars, >64 chars, control chars)
+  for (const pin of [1234, '123', '1'.repeat(65), '12\x1f34']) {
+    await assert.rejects(
+      () => vault.savePortalCredentials({ studentId: '52200123', password: 'pw', pin }),
+      err => err.code === 'INVALID_PIN'
+    );
+  }
+
+  // VAULT_NOT_PIN_MODE when unconfigured and when in device mode
+  await assert.rejects(() => vault.unlockPortalVault('1234'), err => err.code === 'VAULT_NOT_PIN_MODE');
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'pw', pin: '' });
+  await assert.rejects(() => vault.unlockPortalVault('1234'), err => err.code === 'VAULT_NOT_PIN_MODE');
+});
+
+test('createVaultUnlockDialog handles empty PIN, non-PIN error, backdrop click, abort mid-PBKDF2, and happy unlock', async () => {
+  const { vault, dialog: dialogMod } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  function makeTarget(extra = {}) {
+    const listeners = new Map();
+    return {
+      listeners,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      async emit(type, event = {}) {
+        for (const fn of [...(listeners.get(type) || [])]) {
+          await fn(event);
+        }
+      },
+      ...extra
+    };
+  }
+
+  function makeDialogEnv() {
+    let focusCalls = 0;
+    const prevFocusTarget = { isConnected: true, focusCalls: 0, focus() { this.focusCalls++; } };
+    const input = makeTarget({ value: '', disabled: false, hidden: false, focus() { focusCalls++; } });
+    const submitBtn = makeTarget({ disabled: false, hidden: false });
+    const manualBtn = makeTarget({ disabled: false, hidden: false });
+    const form = makeTarget();
+    const errorEl = { textContent: '', hidden: true };
+    const dialog = makeTarget({
+      open: false,
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      contains(el) { return el === input || el === submitBtn || el === manualBtn; },
+      querySelectorAll() { return [input, submitBtn, manualBtn]; },
+      getBoundingClientRect() { return { left: 100, right: 300, top: 100, bottom: 300 }; }
+    });
+    const prevDoc = globalThis.document;
+    globalThis.document = { body: {}, activeElement: prevFocusTarget };
+    const ctl = dialogMod.createVaultUnlockDialog({ dialog, form, input, errorEl, submitBtn, manualBtn });
+    return {
+      ctl, dialog, form, input, errorEl, submitBtn, manualBtn, prevFocusTarget,
+      getFocusCalls: () => focusCalls,
+      restore: () => { globalThis.document = prevDoc; }
+    };
+  }
+
+  // 1) Empty PIN shows error and keeps dialog open; non-PIN error surfaces err.message; backdrop click closes with false
+  {
+    const env = makeDialogEnv();
+    try {
+      const ac = new AbortController();
+      const pending = env.ctl.requestUnlock(ac.signal);
+      assert.equal(env.dialog.open, true);
+
+      // Empty PIN
+      await env.form.emit('submit', { preventDefault() {} });
+      assert.equal(env.errorEl.hidden, false);
+      assert(env.errorEl.textContent.length > 0);
+      assert.equal(env.dialog.open, true);
+
+      // Non-PIN error (vault unconfigured -> VAULT_NOT_PIN_MODE)
+      env.input.value = '7391';
+      await env.form.emit('submit', { preventDefault() {} });
+      assert.equal(env.input.value, '');
+      assert.equal(env.errorEl.hidden, false);
+      assert.match(env.errorEl.textContent, /PIN mode/i);
+      assert.equal(env.submitBtn.disabled, false);
+      assert.equal(env.dialog.open, true);
+
+      // Click inside rect does NOT close
+      await env.dialog.emit('click', { target: env.dialog, clientX: 150, clientY: 150 });
+      assert.equal(env.dialog.open, true);
+
+      // Backdrop click outside rect resolves false and restores focus
+      await env.dialog.emit('click', { target: env.dialog, clientX: 20, clientY: 150 });
+      assert.equal(await pending, false);
+      assert.equal(env.dialog.open, false);
+      assert.equal(env.prevFocusTarget.focusCalls, 1);
+    } finally {
+      env.restore();
+    }
+  }
+
+  // 2) Abort mid-PBKDF2 resolves false immediately, cleans up UI, and ignores late PBKDF2 completion
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'pw', pin: '7391' });
+  await vault.lockPortalVault();
+  {
+    const env = makeDialogEnv();
+    try {
+      const ac = new AbortController();
+      const pending = env.ctl.requestUnlock(ac.signal);
+      env.input.value = '0000';
+      const submitPromise = env.form.emit('submit', { preventDefault() {} });
+      assert.equal(env.submitBtn.disabled, true);
+      ac.abort();
+      assert.equal(await pending, false);
+      assert.equal(env.dialog.open, false);
+      assert.equal(env.submitBtn.disabled, false);
+      assert.equal(env.errorEl.hidden, true);
+      await submitPromise;
+      // Late wrong-PIN rejection after abort must not reopen error banner
+      assert.equal(env.errorEl.hidden, true);
+      assert.equal(env.errorEl.textContent, '');
+    } finally {
+      env.restore();
+    }
+  }
+
+  // 3) Happy unlock resolves true and writes scoped session key
+  {
+    const env = makeDialogEnv();
+    try {
+      const pending = env.ctl.requestUnlock(new AbortController().signal);
+      env.input.value = '7391';
+      await env.form.emit('submit', { preventDefault() {} });
+      assert.equal(await pending, true);
+      assert.equal(env.dialog.open, false);
+      assert.equal((await vault.readPortalCredentials()).ok, true);
+    } finally {
+      env.restore();
+    }
+  }
 });

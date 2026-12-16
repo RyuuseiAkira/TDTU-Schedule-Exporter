@@ -1,9 +1,9 @@
 // tests/unit/export-scrapers.test.cjs — ICS/CSV/Google payloads, room helper, auto-login scrapers, renderTimetablePngBlob.
-const { test } = require('node:test');
+const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-installChromeMock();
+const { reset } = installChromeMock();
 
 const modPromise = (async () => {
   const settings = await import('../../lib/settings.mjs');
@@ -14,6 +14,18 @@ const modPromise = (async () => {
   const png = await import('../../lib/timetable-png.mjs');
   return { settings, shared, exp, scrapers, analytics, png };
 })();
+
+beforeEach(async () => {
+  reset();
+  const { shared } = await modPromise;
+  shared.applyRawSettings(null);
+});
+
+afterEach(async () => {
+  reset();
+  const { shared } = await modPromise;
+  shared.applyRawSettings(null);
+});
 
 test('event title format and reminders propagate to Google payloads and ICS VALARM', async () => {
   const { settings, exp } = await modPromise;
@@ -411,6 +423,135 @@ test('Task 3: renderTimetablePngBlob uses dynamic P1-P12/P1-P16 grid, light/dark
       { offset: 1, color: '#ffffff' }
     ]);
     assert.equal(settingsLightState.texts.some(t => t.includes('Bldg F')), false);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('csvCell and generateCSV neutralize formula-injection prefixes and escape quotes', async () => {
+  const { exp, settings } = await modPromise;
+  assert.equal(exp.csvCell('=SUM(A1:A2)'), '"\'=SUM(A1:A2)"');
+  assert.equal(exp.csvCell('+1+1'), '"\'+1+1"');
+  assert.equal(exp.csvCell('-1+1'), '"\'-1+1"');
+  assert.equal(exp.csvCell('@SUM(1,2)'), '"\'@SUM(1,2)"');
+  assert.equal(exp.csvCell('\tcmd'), '"\'\tcmd"');
+  assert.equal(exp.csvCell('\rcmd'), '"\'\rcmd"');
+  assert.equal(exp.csvCell('Room "A707"'), '"Room ""A707"""');
+  assert.equal(exp.csvCell('=HYPERLINK("https://x")'), '"\'=HYPERLINK(""https://x"")"');
+  assert.equal(exp.csvCell('501042'), '"501042"');
+
+  const s = settings.sanitizeSettings({ language: 'en' });
+  const csv = exp.generateCSV([{
+    name: '=CMD()',
+    engName: '@evil',
+    code: '501042',
+    room: 'Room "B"',
+    group: 'Nhóm 1',
+    dayOfWeek: 1,
+    periodStart: 1,
+    periodEnd: 2,
+    exactDate: '2026-11-09'
+  }], s);
+  const rows = csv.split('\n');
+  assert.equal(rows.length, 2);
+  assert(rows[1].includes('"\'=CMD()"'));
+  assert(rows[1].includes('"\'@evil"'));
+  assert(rows[1].includes('"Room ""B"""'));
+});
+
+test('scrapeWeeklyCalendar does not capture GV, Nhóm, or Tổ as room when Room: is blank', async () => {
+  const { scrapers } = await modPromise;
+  const prevDoc = globalThis.document;
+
+  const makeWeeklyDoc = cellTexts => {
+    const headerCells = [
+      'Period',
+      'Monday (09/11/2026)', 'Tuesday (10/11/2026)', 'Wednesday (11/11/2026)',
+      'Thursday (12/11/2026)', 'Friday (13/11/2026)', 'Saturday (14/11/2026)', 'Sunday (15/11/2026)'
+    ].map(text => ({ textContent: text }));
+    const makeCell = (parts = [], rowspan = '1') => ({
+      textContent: parts.join(' '),
+      getAttribute: k => (k === 'rowspan' ? rowspan : null),
+      querySelectorAll: () => [],
+      firstChild: parts.reduceRight((next, part) => {
+        if (part === '\n') return { nodeType: 1, nodeName: 'BR', nextSibling: next };
+        return { nodeType: 3, nodeValue: part, nextSibling: next };
+      }, null)
+    });
+    const rows = [{ cells: headerCells, textContent: headerCells.map(c => c.textContent).join(' ') }];
+    for (let p = 1; p <= 16; p++) {
+      const cells = [makeCell([String(p)])];
+      for (let d = 0; d < 7; d++) {
+        cells.push(p === 1 && cellTexts[d] ? makeCell(cellTexts[d]) : makeCell([]));
+      }
+      rows.push({ cells });
+    }
+    const table = { rows };
+    return {
+      getElementById: id => (id === 'ThoiKhoaBieu1_btnTuanHienTai' ? { value: '09/11/2026 - 15/11/2026' } : null),
+      querySelectorAll: sel => (sel === 'table' ? [table] : [])
+    };
+  };
+
+  try {
+    globalThis.document = makeWeeklyDoc([
+      ['Toán rời rạc | Discrete Math (501043 - Nhóm|Groups: 1)', '\n', 'Room:', '\n', 'GV báo vắng'],
+      ['Giải thuật | Algorithms (502044 - Nhóm|Groups: 2)', '\n', 'Room:   ', '\n', 'Nhóm|Groups: 2'],
+      ['Mạng | Networks (503044 - Nhóm|Groups: 1)', '\n', 'Room: Tổ', '\n', 'Online'],
+      ['Hệ điều hành | OS (503045 - Nhóm|Groups: 1)', '\n', 'Room: F307', '\n', 'GV báo vắng']
+    ]);
+    const list = scrapers.scrapeWeeklyCalendar(false);
+    assert.equal(list.length, 4);
+    assert.equal(list[0].room, '');
+    assert.equal(list[0].absent, true);
+    assert.equal(list[1].room, '');
+    assert.equal(list[2].room, '');
+    assert.equal(list[3].room, 'F307');
+    assert.equal(list[3].absent, true);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('scrapeExamSchedule extracts subject code after title acronyms and preserves multi-line Room', async () => {
+  const { scrapers } = await modPromise;
+  const prevDoc = globalThis.document;
+
+  const makeCard = (boldText, fullText) => ({
+    textContent: fullText,
+    querySelector: sel => (sel === 'b' && boldText !== null ? { textContent: boldText } : null)
+  });
+
+  const cards = [
+    makeCard(
+      'Tiếng Anh (ENG) | English',
+      'Tiếng Anh (ENG) | English (501042) Nhóm | Group: 1 Ngày | Date: 20/12/2026 Giờ | Time: 08:00 Phòng | Room:\nA707\nThời lượng | Duration: 60'
+    ),
+    makeCard(
+      null,
+      'Vật lý (PHY) (101022) Ngày | Date: 21/12/2026 Giờ | Time: 13:30 Phòng | Room: B203\nThời lượng | Duration: 90'
+    )
+  ];
+  const table = { querySelectorAll: sel => (sel === 'td.cell p' ? cards : []) };
+
+  globalThis.document = {
+    getElementById: id => {
+      if (id === 'LichThi1_cboHocKy') return { value: '136', selectedOptions: [{ textContent: 'HK1/2026-2027' }] };
+      if (id === 'LichThi1_CuoiKyTable') return table;
+      return null;
+    },
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '#LichThi1_Menu1 a' ? [{ getAttribute: () => "javascript:__doPostBack('x','1')" }] : [])
+  };
+
+  try {
+    const res = scrapers.scrapeExamSchedule();
+    assert.equal(res.complete, true);
+    assert.equal(res.exams.length, 2);
+    assert.equal(res.exams[0].code, '501042');
+    assert.equal(res.exams[0].room, 'A707');
+    assert.equal(res.exams[1].code, '101022');
+    assert.equal(res.exams[1].room, 'B203');
   } finally {
     globalThis.document = prevDoc;
   }

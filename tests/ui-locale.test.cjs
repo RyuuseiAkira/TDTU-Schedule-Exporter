@@ -67,17 +67,14 @@ test('every data-i18n* attribute in HTML and tr() key in JS/MJS exists in locale
     }
   }
 
-  const jsFiles = [
-    'background.js', 'popup.js', 'collection.js', 'options.js',
-    'lib/dates.mjs', 'lib/templates.mjs', 'lib/export.mjs', 'lib/sync-engine.mjs', 'lib/sync-runner.mjs', 'lib/google-auth.mjs',
-    'lib/collector.mjs', 'lib/bg-recheck.mjs', 'lib/schedule-cache.mjs',
-    'lib/schedule-ui.mjs', 'lib/color-popover.mjs',
-    'lib/popup-cards.mjs', 'lib/popup-sync.mjs',
-    'lib/collection-views.mjs', 'lib/collection-grid.mjs', 'lib/collection-scope.mjs', 'lib/collection-runner.mjs',
-    'lib/collection-sync.mjs', 'lib/vault-unlock-dialog.mjs',
-    'lib/options-appearance.mjs', 'lib/options-subjects.mjs', 'lib/options-filters.mjs', 'lib/options-portal.mjs', 'lib/options-calendar.mjs',
-    'lib/analytics.mjs', 'lib/timetable-png.mjs', 'lib/portal-vault.mjs'
-  ];
+  const rootJs = fs.readdirSync(root)
+    .filter(f => f.endsWith('.js') && f !== 'build.js')
+    .sort();
+  const libMjs = fs.readdirSync(path.join(root, 'lib'))
+    .filter(f => f.endsWith('.mjs'))
+    .sort()
+    .map(f => `lib/${f}`);
+  const jsFiles = [...rootJs, ...libMjs];
   for (const file of jsFiles) {
     const src = read(file);
     for (const m of src.matchAll(/\btr\(\s*'([a-z][a-zA-Z0-9._-]+)'/g)) {

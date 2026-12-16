@@ -393,7 +393,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     await page.reload();
     await page.getByRole('status').filter({ hasText: /Auto sign-in failed/ }).waitFor();
-    await page.waitForTimeout(700);
+    await page.waitForFunction(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed === true);
     assert.equal(await page.evaluate(() => window.activatedTab), undefined);
     assert(await page.getByRole('button', { name: 'Open Student Portal' }).isVisible());
     assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
@@ -573,6 +573,80 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.getByRole('status').filter({ hasText: 'Reload TDTU Schedule Exporter' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.tabEventLog), []);
     checks++;
+
+    // 21. Empty examTabs -> exam.noneFound, partial examTab -> error & not synced, .badge.exam-clash at 320px
+    await page.route('http://localhost/lib/collector.mjs', route => {
+      if (!new URL(route.request().url()).search) {
+        return route.fulfill({
+          contentType: 'application/javascript',
+          body: "export * from '/lib/collector.mjs?orig=1';\nexport async function collectAllExamTabs() { return []; }\n"
+        });
+      }
+      return route.fallback();
+    });
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      sessionStorage.setItem('examSession', '1');
+    });
+    await page.goto('http://localhost/collection.html?mode=exams');
+    await page.getByRole('status').filter({ hasText: 'No exam sessions found.' }).waitFor();
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert.equal(await page.locator('#syncAllBtn').isVisible(), false);
+    await page.unroute('http://localhost/lib/collector.mjs');
+
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      sessionStorage.setItem('examSession', 'partial');
+    });
+    await page.goto('http://localhost/collection.html?mode=exams');
+    await page.getByRole('status').filter({ hasText: /Some exam data could not be read/ }).waitFor();
+    await page.locator('#workspace[data-phase="ready"]').waitFor();
+    assert.equal(await page.locator('#statusBanner').evaluate(el => el.classList.contains('error')), true);
+    assert.notEqual(await page.locator('#workspace').getAttribute('data-phase'), 'synced');
+    assert.equal(await page.locator('#syncAllBtn').isVisible(), false);
+    assert.equal(await page.locator('#downloadAllBtn').isEnabled(), true);
+
+    await page.setViewportSize({ width: 320, height: 820 });
+    await page.evaluate(() => {
+      sessionStorage.clear();
+      localStorage.setItem('cachedSchedule', JSON.stringify({
+        updatedAt: Date.now(),
+        classes: [],
+        exams: [{
+          key: '136|final|502044||1',
+          name: 'Algorithms and Distributed Computing Final Examination Session',
+          code: '502044',
+          room: 'A0702',
+          start: '2099-11-09T07:30:00',
+          end: '2099-11-09T09:00:00'
+        }]
+      }));
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{
+          range: { from: '2099-11-09', to: '2099-11-16' },
+          classes: [{
+            name: 'Phương pháp lập trình',
+            engName: 'Programming Methodology',
+            code: '501042',
+            room: 'F307',
+            group: 'Nhóm 5',
+            dayOfWeek: 1,
+            periodStart: 1,
+            periodEnd: 3,
+            exactDate: '2099-11-09'
+          }]
+        }],
+        examTabs: [],
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.locator('.badge.exam-clash').first().waitFor({ state: 'visible' });
+    await noOverflow();
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

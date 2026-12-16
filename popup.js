@@ -2,16 +2,16 @@
 import { PORTAL_URL } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded, isValidIsoDate,
-  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, saveSettings,
-  schedulePage, SETTINGS
+  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings, saveSettings,
+  schedulePage, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
 import { sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar } from './lib/scrapers.mjs';
 import { buildGoogleEvents, weekRange } from './lib/export.mjs';
 import {
-  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, fmtShortIso,
-  hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
+  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, clearActionBadgeIf,
+  fmtShortIso, hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule } from './lib/analytics.mjs';
@@ -38,6 +38,24 @@ let isSavingMode = false;
 let selectedDayKey = null;
 let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
+let lastSavedSnapshot = '';
+
+function snapshotSettings(s) {
+  return JSON.stringify(toStorageSettings(s));
+}
+
+async function saveLocalSettings(next = SETTINGS) {
+  const prevSnapshot = lastSavedSnapshot;
+  lastSavedSnapshot = snapshotSettings(next);
+  try {
+    const saved = await saveSettings(next);
+    lastSavedSnapshot = snapshotSettings(saved);
+    return saved;
+  } catch (err) {
+    lastSavedSnapshot = prevSnapshot;
+    throw err;
+  }
+}
 
 function visibleData() { return scheduleData.filter(c => !isExcluded(c, null, SETTINGS)); }
 
@@ -84,15 +102,7 @@ function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (clearChanges && scheduleAlert?.kind === 'changes') {
     scheduleAlert = null;
     ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
-    if (ext.action?.setBadgeText) {
-      if (typeof ext.action.getBadgeText === 'function') {
-        Promise.resolve(ext.action.getBadgeText({})).then(cur => {
-          if (cur === '!') ext.action.setBadgeText({ text: '' });
-        }).catch(() => {});
-      } else {
-        ext.action.setBadgeText({ text: '' });
-      }
-    }
+    clearActionBadgeIf(cur => cur === '!');
     return;
   }
   if (scheduleAlert?.kind !== 'stale') return;
@@ -102,15 +112,7 @@ function clearStaleAlertIfFresh(cache, { clearChanges = false } = {}) {
   if (updatedAt > 0 && (freshnessDays <= 0 || (Date.now() - updatedAt) < thresholdMs)) {
     scheduleAlert = null;
     ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
-    if (ext.action?.setBadgeText) {
-      if (typeof ext.action.getBadgeText === 'function') {
-        Promise.resolve(ext.action.getBadgeText({})).then(cur => {
-          if (cur === '•') ext.action.setBadgeText({ text: '' });
-        }).catch(() => {});
-      } else {
-        ext.action.setBadgeText({ text: '' });
-      }
-    }
+    clearActionBadgeIf(cur => cur === '•');
   }
 }
 
@@ -119,7 +121,7 @@ function setStatus(type, msg) {
   els.statusBanner.hidden = false;
   els.statusBanner.className = 'status-banner ' + type;
   els.statusText.textContent = msg;
-  els.statusDot.className = type === 'loading' ? 'dot pulse' : 'dot';
+  els.statusDot.className = 'dot';
   if (changed && (type === 'success' || type === 'error')) markUIFeedback(els.statusBanner);
 }
 
@@ -128,6 +130,8 @@ const colorPopover = createColorPopover({
   grid: $('colorPopoverGrid'),
   titleEl: $('colorPopoverTitle'),
   closeBtn: $('colorPopoverClose'),
+  persistSettings: saveLocalSettings,
+  onSaveError: () => setStatus('error', tr('settings.saveFailed')),
   onSaved: () => {
     if (examSchedule) renderExamSchedule();
     else if (scheduleData.length) renderSchedule(scheduleData);
@@ -205,7 +209,9 @@ function renderSchedule(all) {
     isReadingSchedule,
     colorPopover,
     onSelectDay: selectScheduleDay,
-    onColorsAssigned: () => { if (scheduleData.length) renderSchedule(scheduleData); }
+    onColorsAssigned: () => { if (scheduleData.length) renderSchedule(scheduleData); },
+    persistSettings: saveLocalSettings,
+    onSaveError: () => setStatus('error', tr('settings.saveFailed'))
   });
   lastOverlapCount = res.overlapCount;
 }
@@ -228,7 +234,7 @@ async function setPopupAutoMode(enabled) {
   isSavingMode = true;
   syncModeToggleUI();
   try {
-    await saveSettings({ ...SETTINGS, automaticTimetable: enabled });
+    await saveLocalSettings({ ...SETTINGS, automaticTimetable: enabled });
   } catch {
     reportDiagnostic('settings.save-failed');
     setStatus('error', tr('settings.saveFailed'));
@@ -247,7 +253,7 @@ async function setPopupAutoMode(enabled) {
   updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
 }
 
-function updateWorkflow(stage) {
+function updateWorkflow(stage, { preserveStatus = false } = {}) {
   const ready = stage === 'ready';
   const exams = stage === 'exam' || (ready && examSchedule !== null);
   $('workflowStep').textContent = ready ? tr('popup.stepReady') : tr('popup.step1');
@@ -257,6 +263,9 @@ function updateWorkflow(stage) {
   const cutoffIso = dateCutoff(SETTINGS);
   cutoff.hidden = !ready || !cutoffIso;
   cutoff.textContent = tr('common.fromDate', { date: cutoffIso });
+  els.weekStrip.hidden = !ready || exams;
+  $('dayViewTools').hidden = !ready || exams;
+  els.dayViewHint.hidden = !ready || exams || !selectedDayKey;
   syncModeToggleUI();
 
   if (!ready && SETTINGS.automaticTimetable) {
@@ -293,9 +302,6 @@ function updateWorkflow(stage) {
   }
   document.body.dataset.stage = stage;
   document.body.dataset.page = activePage;
-  els.weekStrip.hidden = !ready || exams;
-  $('dayViewTools').hidden = !ready || exams;
-  els.dayViewHint.hidden = !ready || exams || !selectedDayKey;
   $('exportDivider').hidden = false;
   els.downloadBtn.hidden = false;
   els.exportPNG.hidden = exams;
@@ -314,10 +320,9 @@ function updateWorkflow(stage) {
       if (!examSchedule.complete) setStatus('error', tr('exam.partialRead'));
       else setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'exam.statusReady' : 'exam.allHidden'));
       els.syncGoogleBtn.disabled = !examSchedule.complete || !hasExams || isReadingSchedule || syncCtrl.isRunning();
-    } else if (!scheduleRange) {
-      setStatus('error', tr('popup.partialWeek'));
-    } else if (!lastOverlapCount) {
-      setStatus('success', tr('popup.statusReady'));
+    } else if (!preserveStatus) {
+      if (!scheduleRange) setStatus('error', tr('popup.partialWeek'));
+      else if (!lastOverlapCount) setStatus('success', tr('popup.statusReady'));
     }
     els.syncGoogleBtn.textContent = SETTINGS.clientId ? tr('popup.syncGoogleBtn') : tr('popup.connectGoogleBtn');
     $('syncCaption').textContent = SETTINGS.clientId ? tr('popup.syncCaptionConnected') : tr('popup.syncCaptionMissing');
@@ -363,6 +368,9 @@ function clearScheduleView() {
   els.scheduleContainer.classList.remove('visible');
   els.exportBtns.hidden = true;
   els.weekStrip.replaceChildren();
+  els.weekStrip.hidden = true;
+  $('dayViewTools').hidden = true;
+  els.dayViewHint.hidden = true;
   updateWorkflow(activePage);
 }
 
@@ -462,11 +470,12 @@ async function handleFetchClick() {
     scheduleRange = verified ? { from, to: offsetCalendarDate(from, 7) } : null;
     if (scheduleRange) await cacheReadSchedule({ classes: data });
     renderSchedule(data);
-    setStatus(lastOverlapCount ? 'error' : 'success',
-      lastOverlapCount ? tr('popup.conflictStatus') : tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
     document.body.classList.add('schedule-ready');
     els.scheduleContainer.open = lastOverlapCount > 0 || !visibleData().length;
-    updateWorkflow('ready');
+    updateWorkflow('ready', { preserveStatus: true });
+    if (lastOverlapCount) setStatus('error', tr('popup.conflictStatus'));
+    else if (!scheduleRange) setStatus('error', tr('popup.partialWeek'));
+    else setStatus('success', tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
     els.fetchBtn.disabled = false;
     els.exportBtns.hidden = false;
     els.scheduleContainer.classList.add('visible');
@@ -520,36 +529,32 @@ ext.storage.onChanged.addListener((ch, area) => {
       else if (scheduleData.length) renderSchedule(scheduleData);
     });
   }
-  if (ch.settings) loadSettings().then(() => {
-    applyAppearancePrefs(SETTINGS);
-    applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
-    renderUpNext();
-    renderStale();
-    if (SETTINGS.automaticTimetable && (examSchedule || scheduleData.length)) { clearScheduleView(); return; }
-    if (examSchedule) renderExamSchedule();
-    else if (scheduleData.length) renderSchedule(scheduleData);
-    updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
-  }).catch(() => {
-    reportDiagnostic('settings.load-failed');
-    setStatus('error', tr('settings.loadFailed'));
-  });
+  if (ch.settings) {
+    const incomingSnapshot = snapshotSettings(sanitizeSettings(ch.settings.newValue));
+    if (incomingSnapshot === lastSavedSnapshot) return;
+    lastSavedSnapshot = incomingSnapshot;
+    loadSettings().then(() => {
+      lastSavedSnapshot = snapshotSettings(SETTINGS);
+      applyAppearancePrefs(SETTINGS);
+      applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+      renderUpNext();
+      renderStale();
+      if (SETTINGS.automaticTimetable && (examSchedule || scheduleData.length)) { clearScheduleView(); return; }
+      if (examSchedule) renderExamSchedule();
+      else if (scheduleData.length) renderSchedule(scheduleData);
+      updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+    }).catch(() => {
+      reportDiagnostic('settings.load-failed');
+      setStatus('error', tr('settings.loadFailed'));
+    });
+  }
 });
 
 async function clearTransientActionBadge(alert) {
-  if (!ext.action?.setBadgeText) return;
-  if (typeof ext.action.getBadgeText === 'function') {
-    let current = '';
-    try {
-      current = await Promise.resolve(ext.action.getBadgeText({})).catch(() => '');
-    } catch {
-      current = '';
-    }
-    if (current === '✓' || (current === '!' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes')) {
-      ext.action.setBadgeText({ text: '' });
-    }
-    return;
-  }
-  if (alert?.kind !== 'stale' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes') ext.action.setBadgeText({ text: '' });
+  await clearActionBadgeIf(
+    current => current === '✓' || (current === '!' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes'),
+    { fallbackClear: alert?.kind !== 'stale' && alert?.kind !== 'exam-tomorrow' && alert?.kind !== 'changes' }
+  );
 }
 
 Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus, loadSettings });
@@ -570,6 +575,7 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   cachedSchedule = cache;
   scheduleAlert = stored?.scheduleAlert || null;
   applyRawSettings(stored?.settings);
+  lastSavedSnapshot = snapshotSettings(SETTINGS);
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);

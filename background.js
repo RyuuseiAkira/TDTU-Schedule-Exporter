@@ -10,8 +10,8 @@ import {
   readCachedAuth, testCalendarConnection, writeCachedAuth
 } from './lib/google-auth.mjs';
 import {
-  AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, getAlarmCompat,
-  isRecheckInFlight, runSilentRecheck, syncAutoRecheckAlarm
+  AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, clearScheduleAlert, getAlarmCompat,
+  isRecheckInFlight, runSilentRecheck, sweepStaleRecheckTabs, syncAutoRecheckAlarm
 } from './lib/bg-recheck.mjs';
 import {
   executePurgeSyncedEvents, nextId, previewSync, recordSyncHistory,
@@ -54,33 +54,49 @@ ext.tabs?.onRemoved?.addListener(async id => {
 
 let activeJob = null; // { jobId, controller }
 let previewInFlight = false;
+let freshnessQueue = Promise.resolve();
 
 function isSyncBusy() {
   return Boolean(activeJob || previewInFlight || isRecheckInFlight());
 }
 
-async function clearScheduleAlert() {
-  let prevAlert = null;
+async function hasActiveCollectionTabs() {
   try {
-    const stored = await ext.storage?.local?.get?.('scheduleAlert');
-    prevAlert = stored?.scheduleAlert || null;
-  } catch {}
+    const records = await ext.storage?.session?.get?.(null);
+    return Boolean(records && typeof records === 'object' &&
+      Object.keys(records).some(key => key.startsWith(collectionTabPrefix)));
+  } catch {
+    return false;
+  }
+}
+
+async function clearStaleRunningSyncJob() {
+  if (activeJob) return;
   try {
-    await ext.storage?.local?.remove?.('scheduleAlert');
+    const stored = await ext.storage?.local?.get?.('syncJob');
+    const job = stored?.syncJob;
+    if (job?.state !== 'running') return;
+    const msg = tr('common.errorPrefix', { msg: 'Worker restarted' });
+    const now = Date.now();
+    await ext.storage?.local?.set?.({
+      syncJob: { ...job, state: 'error', error: 'Worker restarted', msg, leaseUntil: 0, ts: now },
+      syncStatus: { state: 'error', msg, ts: now }
+    });
   } catch {}
-  if (!ext.action || typeof ext.action.setBadgeText !== 'function') return;
-  if (typeof ext.action.getBadgeText === 'function') {
-    try {
-      const current = await ext.action.getBadgeText({});
-      if (current === '•' || (current === '!' && (prevAlert?.kind === 'exam-tomorrow' || prevAlert?.kind === 'changes'))) {
-        ext.action.setBadgeText({ text: '' });
-      }
-      return;
-    } catch {}
+}
+
+async function triggerSilentRecheck({ force = false } = {}) {
+  if (!force && await hasActiveCollectionTabs()) {
+    return { status: 'skipped', reason: 'collection_active' };
   }
-  if (prevAlert) {
-    ext.action.setBadgeText({ text: '' });
+  const result = await runSilentRecheck({
+    force,
+    isBusy: () => Boolean(activeJob || previewInFlight)
+  });
+  if (!(result?.status === 'ok' && result.changesCount > 0)) {
+    checkScheduleFreshness().catch(() => {});
   }
+  return result;
 }
 
 export async function syncFreshnessAlarm() {
@@ -107,7 +123,13 @@ export async function syncFreshnessAlarm() {
   }
 }
 
-export async function checkScheduleFreshness(now = Date.now()) {
+export function checkScheduleFreshness(now = Date.now()) {
+  const run = freshnessQueue.then(() => runCheckScheduleFreshness(now));
+  freshnessQueue = run.catch(() => {});
+  return run;
+}
+
+async function runCheckScheduleFreshness(now = Date.now()) {
   await loadSettings();
   const days = Number(SETTINGS.freshnessDays) || 0;
   const cached = await loadCachedSchedule();
@@ -151,17 +173,21 @@ export async function checkScheduleFreshness(now = Date.now()) {
     return { stale: true, ...alert };
   }
 
-  await clearScheduleAlert();
+  await clearScheduleAlert({ cached, now });
   return { stale: false };
 }
 
 ext.runtime?.onInstalled?.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
+  clearStaleRunningSyncJob().catch(() => {});
+  sweepStaleRecheckTabs().catch(() => {});
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
   syncAutoRecheckAlarm().catch(() => {});
 });
 
 ext.runtime?.onStartup?.addListener(() => {
+  clearStaleRunningSyncJob().catch(() => {});
+  sweepStaleRecheckTabs().catch(() => {});
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
   syncAutoRecheckAlarm().catch(() => {});
 });
@@ -170,14 +196,15 @@ ext.alarms?.onAlarm?.addListener(alarm => {
   if (alarm?.name === FRESHNESS_ALARM_NAME) {
     checkScheduleFreshness().catch(() => {});
   } else if (alarm?.name === AUTO_RECHECK_ALARM_NAME) {
-    runSilentRecheck({ isBusy: () => Boolean(activeJob || previewInFlight) }).catch(() => {});
+    triggerSilentRecheck({ force: false }).catch(() => {});
   }
 });
 
-bindNotificationClickHandler(clearScheduleAlert);
+const handleNotifClear = () => clearScheduleAlert({ allowedKinds: ['changes'], clearUnstoredChangesBadge: true });
+bindNotificationClickHandler(handleNotifClear);
 ext.permissions?.onAdded?.addListener(perms => {
   if (perms?.permissions?.includes('notifications')) {
-    bindNotificationClickHandler(clearScheduleAlert);
+    bindNotificationClickHandler(handleNotifClear);
   }
 });
 
@@ -187,7 +214,7 @@ ext.storage?.onChanged?.addListener((changes, areaName) => {
     syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
     syncAutoRecheckAlarm().catch(() => {});
   }
-  if (changes?.cachedSchedule) {
+  if (changes?.cachedSchedule && !isRecheckInFlight()) {
     checkScheduleFreshness().catch(() => {});
   }
 });
@@ -271,7 +298,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'recheck:now') {
     if (!isAllowedSender(sender, ['options.html'])) return false;
-    runSilentRecheck({ force: true, isBusy: () => Boolean(activeJob || previewInFlight) })
+    triggerSilentRecheck({ force: true })
       .then(result => sendResponse(result))
       .catch(error => sendResponse({ status: 'error', reason: error.message }));
     return true;

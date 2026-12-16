@@ -343,6 +343,31 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     checks++;
 
+    // 6. Reduced motion (prefers-reduced-motion: reduce) and #animateMascot toggle
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.goto('http://localhost/options.html');
+    await page.waitForFunction(() => !!document.querySelector('#animateMascot'));
+    assert.equal(await page.locator('#animateMascot').isChecked(), true);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reducedState = await page.evaluate(() => ({
+      notesDisplay: getComputedStyle(document.querySelector('.ambient-notes')).display,
+      eyesAnim: getComputedStyle(document.querySelector('.mascot-eyes')).animationName
+    }));
+    assert.equal(reducedState.notesDisplay, 'none');
+    assert.equal(reducedState.eyesAnim, 'none');
+    await page.emulateMedia({ reducedMotion: null });
+    await page.locator('#animateMascot').uncheck();
+    await page.waitForFunction(() => document.body.classList.contains('motion-off') && JSON.parse(localStorage.getItem('settings') || '{}').animateMascot === false);
+    const motionOffState = await page.evaluate(() => ({
+      notesDisplay: getComputedStyle(document.querySelector('.ambient-notes')).display,
+      eyesAnim: getComputedStyle(document.querySelector('.mascot-eyes')).animationName
+    }));
+    assert.equal(motionOffState.notesDisplay, 'none');
+    assert.equal(motionOffState.eyesAnim, 'none');
+    await page.locator('#animateMascot').check();
+    await page.waitForFunction(() => !document.body.classList.contains('motion-off') && JSON.parse(localStorage.getItem('settings') || '{}').animateMascot === true);
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

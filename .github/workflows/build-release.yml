@@ -23,7 +23,7 @@ jobs:
         run: npm test
       - name: Run browser tests
         run: |
-          npm install --no-save --package-lock=false playwright
+          npm install --no-save --package-lock=false playwright@1.65.0
           npx playwright install chromium --with-deps
           npm run test:e2e
       - name: Build browser packages

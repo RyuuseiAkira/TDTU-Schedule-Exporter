@@ -95,9 +95,14 @@ function installChromeMock() {
     alarmCalls.created.length = 0;
     alarmCalls.cleared.length = 0;
 
-    mockChrome.runtime.id = 'ext1';
-    mockChrome.runtime.getURL = p => 'chrome-extension://ext1/' + p;
-    mockChrome.runtime.getManifest = () => ({ version });
+    mockChrome.runtime = {
+      id: 'ext1',
+      getURL: p => 'chrome-extension://ext1/' + p,
+      getManifest: () => ({ version }),
+      onInstalled,
+      onStartup,
+      onMessage
+    };
 
     mockChrome.action = {
       setBadgeText(details) { currentBadgeText = details?.text ?? ''; },

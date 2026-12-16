@@ -8,12 +8,13 @@
 //   node build.js chrome --zip     → dist/chrome + chrome .zip
 //   node build.js firefox --zip    → dist/firefox + firefox .zip
 
-const fs = require('fs');
-const path = require('path');
-const zlib = require('zlib');
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = __dirname;
-const DIST = path.join(ROOT, 'dist');
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const DIST = process.env.TDTU_DIST_DIR ? path.resolve(process.env.TDTU_DIST_DIR) : path.join(ROOT, 'dist');
 
 // Override via TDTU_GECKO_ID env var before registering Redirect URI in Google Cloud for Firefox.
 const GECKO_ID = process.env.TDTU_GECKO_ID || 'tdtu-schedule-exporter@example.com';
@@ -179,7 +180,11 @@ function verify(out, manifest) {
         errors.push(`CSP violation in ${rel}: inline event handler attribute`);
       }
       const expectedVersion = 'v' + manifest.version;
-      for (const m of html.matchAll(/<span\b[^>]*\bclass="[^"]*\bversion\b[^"]*"[^>]*>([^<]*)<\/span>/gi)) {
+      const versionMatches = [...html.matchAll(/<span\b[^>]*\bclass="[^"]*\bversion\b[^"]*"[^>]*>([^<]*)<\/span>/gi)];
+      if ((rel === 'popup.html' || rel === 'collection.html') && versionMatches.length === 0) {
+        errors.push(`missing static <span class="version"> badge in ${rel}`);
+      }
+      for (const m of versionMatches) {
         const badge = m[1].trim();
         if (badge !== expectedVersion) {
           errors.push(`version badge mismatch in ${rel}: found "${badge}", expected "${expectedVersion}"`);
@@ -213,7 +218,7 @@ function verify(out, manifest) {
       }
     } else if (file.endsWith('.js') || file.endsWith('.mjs')) {
       const js = fs.readFileSync(file, 'utf8');
-      for (const m of js.matchAll(/(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
+      for (const m of js.matchAll(/(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|\bimport\s*\(\s*)['"]([^'"]+)['"]/g)) {
         const spec = m[1];
         if (spec.startsWith('./') || spec.startsWith('../')) {
           if (!fs.existsSync(path.resolve(dir, spec))) {

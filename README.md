@@ -213,14 +213,14 @@ If a new Google Cloud setting has not taken effect yet, wait a few minutes and r
 
 ## Settings and sync behavior
 
-Open the gear button in the popup or workspace. Settings uses **Schema v5** and saves automatically across 6 sections:
+Open the gear button in the popup or workspace. Settings uses **Schema v6** and saves automatically across 6 sections:
 
 - **Appearance:** English/Vietnamese interface language, **event title format** (Vietnamese name, English name when available, or `Code · Name`), global **class and exam reminders** (Calendar default, none, or 10/15/30/60 minutes before), **default collection view** (`Agenda` or `Grid`), **PNG export theme** (`Dark` or `Light`), **TDTU building & floor hints** (`Bldg F · Fl 3`, `Online`), and mascot animations (respecting system reduced-motion).
 - **Subject colors:** Assign a Google Calendar color (11 colors) by subject code (case-insensitive), add **personal subject notes** (max 160 chars, synced to calendar descriptions) and **per-subject custom reminders** overriding the global default, search/filter subjects (when > 4), **Import from schedule** to pull subjects from your cached schedule, and recolor quickly with **Auto-assign colors** and **Palette presets** (`Distinct`, `Vibrant`, `Calm`). You can also click any color dot inline in the popup or collection workspace.
-- **Collection & Portal:** Enable/disable automatic collection (`Alt+Shift+S`), set **Weeks to collect** (`1–20`), configure **Optional Encrypted Student Portal Auto Sign-In** (off by default — see security details below), and set the **Schedule freshness alert** (`Off`, `After 3 days`, or `After 7 days`).
+- **Collection & Portal:** Enable/disable automatic collection (`Alt+Shift+S`), toggle **Show past semesters** in the semester picker, set **Weeks to collect** (`1–20`), configure **Optional Encrypted Student Portal Auto Sign-In** (off by default — see security details below), set the **Schedule freshness alert** (`Off`, `After 3 days`, or `After 7 days`), and configure **Silent background auto-recheck** (`Off` / `6` / `12` / `24` hours, optional desktop notifications, or **Check now**).
 - **Filters:** Hide classes marked `GV báo vắng` (on by default), toggle **Only include today and later** (Vietnam date), review or restore individual **Skipped sessions**, and manage **Subjects to hide** rules (`Code or keyword`, `Subject code`, `Name contains`; `000000` is hidden by default).
 - **Google Calendar:** Manage OAuth Client ID, main **Calendar ID** (`Browse calendars` & one-click **Create TDTU calendar**), optional **Exam Calendar ID**, installation-specific Redirect URI, **Manage synced events** (scan & safely remove only events created by this extension without touching personal events or ICS imports), and **Sync history** (last 10 sync and purge runs).
-- **Backup & reset:** Export or import your settings as `.json` (automatically strips `clientId` and forces `autoPortalLogin: false` on both export and import) or restore defaults (also wipes saved portal vault credentials).
+- **Backup & reset:** Export or import your settings as `.json` (automatically strips `clientId` and forces `autoPortalLogin: false` on both export and import), **Download diagnostic log** (sanitized local event timestamps/counts without URLs or credentials), or restore defaults (also wipes saved portal vault credentials).
 
 Sync uses non-destructive `PATCH` updates so any manual notes or reminders you added on Google Calendar stay intact when reminders are set to Calendar default. When a class moves to another slot in the same week, sync updates the existing event in place instead of deleting and recreating it. Overlapping classes produce a warning and remain eligible for export and sync.
 
@@ -259,7 +259,8 @@ Manifest permissions used:
 - `activeTab` & `scripting`: read timetable/exam DOM or submit portal login strictly on user-initiated actions on TDTU pages.
 - `storage`: persist preferences, schedule cache, and sync history locally (`storage.local` + RAM-only `storage.session`).
 - `identity`: run Google OAuth2 via `launchWebAuthFlow`.
-- `alarms` (silent MV3 permission): runs a periodic local check every 6 hours (`tdtu-freshness-check`) to update the toolbar badge when your cached timetable is stale (`•`) or an exam is due today/tomorrow (`!`). Makes zero network requests.
+- `alarms` (silent MV3 permission): runs periodic local checks (`tdtu-freshness-check` every 6 hours, and `tdtu-auto-recheck` when enabled) to update the toolbar badge when your cached timetable is stale (`•`), an exam is due today/tomorrow (`!`), or background recheck finds changes.
+- `notifications` (`optional_permissions`): requested only when you opt in to **Desktop change notifications** for silent background auto-recheck.
 
 If TDTU changes its page structure, schedule reading may need an update. By default, synced events inherit the destination calendar's default reminders unless you configure global or per-subject reminder overrides in Settings.
 
@@ -267,9 +268,9 @@ If TDTU changes its page structure, schedule reading may need an update. By defa
 
 Run `node build.js` from a source checkout to build and statically verify `dist/chrome` and `dist/firefox` (including HTML/CSS/ESM asset integrity, strict MV3 CSP inline-script/inline-handler checks, and version badge verification). To customize the Firefox add-on ID before configuring Google Calendar (since it determines the Redirect URI), set the `TDTU_GECKO_ID` environment variable or edit `GECKO_ID` in `build.js`.
 
-For internal architecture, Schema v5 storage, sync engine mechanics, vault security design, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+For internal architecture, Schema v6 storage, sync engine mechanics, vault security design, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), then push a matching annotated tag such as `v2.0.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json`, `package.json`, the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), and current version references in `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, and `docs/ARCHITECTURE.md` (verified by `npm test`), then push a matching annotated tag such as `v2.1.5` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 

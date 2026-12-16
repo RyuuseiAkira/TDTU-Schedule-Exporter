@@ -1,9 +1,11 @@
 // tests/unit/sync-engine.test.cjs — computeClassSyncPlan, Job Protocol, sync-runner, 401/429 retry, purge, history ring buffer, calendar list/create/test, freshness alarm + Chrome 105-110 alarms.get compat.
-const { test } = require('node:test');
+const { afterEach, beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { mockChrome, getListeners, getAlarmCalls, getBadgeText, setBadgeText } = installChromeMock();
+const { mockChrome, getListeners, getAlarmCalls, getBadgeText, setBadgeText, reset } = installChromeMock();
+let tabCreatedListener = null;
+let tabRemovedListener = null;
 
 const modPromise = (async () => {
   const config = await import('../../lib/config.mjs');
@@ -11,9 +13,26 @@ const modPromise = (async () => {
   const shared = await import('../../lib/shared.mjs');
   const exp = await import('../../lib/export.mjs');
   const sync = await import('../../lib/sync-engine.mjs');
+  const googleAuth = await import('../../lib/google-auth.mjs');
+  mockChrome.tabs.onCreated = { addListener(fn) { tabCreatedListener = fn; } };
+  mockChrome.tabs.onRemoved = { addListener(fn) { tabRemovedListener = fn; } };
   const bg = await import('../../background.js');
-  return { config, settings, shared, exp, sync, bg };
+  return { config, settings, shared, exp, sync, googleAuth, bg };
 })();
+
+beforeEach(async () => {
+  const { shared, googleAuth } = await modPromise;
+  reset();
+  shared.applyRawSettings(null);
+  await googleAuth.clearCachedToken();
+});
+
+afterEach(async () => {
+  const { shared, googleAuth } = await modPromise;
+  reset();
+  shared.applyRawSettings(null);
+  await googleAuth.clearCachedToken();
+});
 
 test('sync validation rejects rollover dates and accepts leap days', async () => {
   const { sync } = await modPromise;
@@ -266,9 +285,11 @@ test('upcoming sync protects past Calendar events using Vietnam midnight cutoff'
       }
       return null;
     };
-    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-23', to: '2026-11-30' }, cutoff: '2026-12-03', apiCall });
+    const pastPlan = await sync.planClassSync({ rawEvents: [], rawRange: { from: '2026-11-23', to: '2026-11-30' }, cutoff: '2026-12-03', apiCall });
+    await sync.applySyncPlan(pastPlan, apiCall);
     assert.equal(requests.length, 0);
-    await sync.executeClassSync({ rawEvents: [], rawRange: { from: '2026-11-30', to: '2026-12-07' }, cutoff: '2026-12-03', apiCall });
+    const curPlan = await sync.planClassSync({ rawEvents: [], rawRange: { from: '2026-11-30', to: '2026-12-07' }, cutoff: '2026-12-03', apiCall });
+    await sync.applySyncPlan(curPlan, apiCall);
     assert.deepEqual(requests.map(([m]) => m), ['GET', 'DELETE']);
     assert(requests[0][1].includes('timeMin=2026-12-03T00%3A00%3A00%2B07%3A00'));
     assert.equal(requests[1][1], '/' + upcoming);
@@ -346,6 +367,9 @@ test('mid-batch 401 retry resumes from failing chunk without double-counting tot
 
 test('UTC Sunday-night timestamp (Monday morning Vietnam) matches same-week reschedule + malformed weeks fail before OAuth', async () => {
   const { sync, bg, exp, shared } = await modPromise;
+  mockChrome.storage.local.get = async () => ({
+    settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en' }
+  });
   // 2026-11-08T23:50:00Z is Monday 2026-11-09 06:50 +07:00 (same Vietnam week as Wed 2026-11-11!)
   const incoming = [{
     key: '501042|PPLT|Nhóm 5|2026-11-11T09:30:00|2026-11-11T12:00:00',
@@ -1507,3 +1531,562 @@ test('upcoming sync never moves past exams or classes from outside the selected 
     assert.deepEqual(plan.counts, { created: 1, updated: 0, unchanged: 0, deleted: 0 });
   }
 });
+
+test('getToken validates redirect, error, CSRF state, token presence/type, scope, and ttlMs <= 0; listWritableCalendars handles 429/401', async () => {
+  const { googleAuth, config, shared } = await modPromise;
+  const sessionData = {};
+  mockChrome.storage.local.get = async () => ({
+    settings: { clientId: '12345-test.apps.googleusercontent.com', language: 'en' }
+  });
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+  shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
+
+  const redirect = mockChrome.identity.getRedirectURL();
+  const makeAuthMock = buildHash => async ({ url }) => {
+    const state = new URL(url).searchParams.get('state');
+    return buildHash(state);
+  };
+
+  mockChrome.identity.launchWebAuthFlow = async () => 'https://wrong.example/#access_token=t';
+  await assert.rejects(() => googleAuth.getToken(true), /Invalid sign-in response|xác thực/i);
+
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(s => `${redirect}#error=access_denied&state=${s}`);
+  await assert.rejects(() => googleAuth.getToken(true), /access_denied/);
+
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(() => `${redirect}#access_token=t&token_type=Bearer&state=bad_state`);
+  await assert.rejects(() => googleAuth.getToken(true), /state/i);
+
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(s => `${redirect}#token_type=Bearer&state=${s}`);
+  await assert.rejects(() => googleAuth.getToken(true), /access token/i);
+
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(s => `${redirect}#access_token=t&token_type=mac&state=${s}`);
+  await assert.rejects(() => googleAuth.getToken(true), /token type/i);
+
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(
+    s => `${redirect}#access_token=t&token_type=Bearer&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=${s}`
+  );
+  await assert.rejects(() => googleAuth.getToken(true), /permission|scope|quyền/i);
+
+  // expires_in=60 -> ttlMs <= 0 -> returns token without caching
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(
+    s => `${redirect}#access_token=short_tok&token_type=Bearer&expires_in=60&scope=${encodeURIComponent(config.SCOPE)}&state=${s}`
+  );
+  const shortTok = await googleAuth.getToken(true);
+  assert.equal(shortTok, 'short_tok');
+  assert.equal(await googleAuth.readCachedAuth('12345-test.apps.googleusercontent.com'), null);
+
+  // listWritableCalendars: 401 refresh + 429 retry + primary normalization
+  sessionData.cachedAuth = {
+    token: 'stale_cal_tok',
+    expiresAt: Date.now() + 600_000,
+    clientId: '12345-test.apps.googleusercontent.com',
+    scopes: [config.SCOPE, config.CALENDAR_LIST_SCOPE]
+  };
+  let authCalls = 0;
+  mockChrome.identity.launchWebAuthFlow = makeAuthMock(s => {
+    authCalls++;
+    const scopes = encodeURIComponent(`${config.SCOPE} ${config.CALENDAR_LIST_SCOPE}`);
+    return `${redirect}#access_token=fresh_cal_tok&token_type=Bearer&expires_in=3600&scope=${scopes}&state=${s}`;
+  });
+  let fetchStep = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    fetchStep++;
+    assert.ok(String(url).startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList'));
+    assert.equal(opts.headers['Content-Type'], undefined);
+    if (fetchStep === 1) {
+      return { ok: false, status: 401, headers: new Map(), json: async () => ({ error: { message: 'Expired' } }) };
+    }
+    if (fetchStep === 2) {
+      return { ok: false, status: 429, headers: new Map([['Retry-After', '0']]), json: async () => ({ error: { message: 'Rate limit' } }) };
+    }
+    return {
+      ok: true, status: 200, headers: new Map(),
+      json: async () => ({
+        items: [
+          { id: 'user@gmail.com', summary: 'Personal', primary: true, backgroundColor: '#112233' },
+          { id: 'tdtu@group.calendar.google.com', summary: '', primary: false }
+        ]
+      })
+    };
+  };
+  try {
+    const cals = await googleAuth.listWritableCalendars();
+    assert.equal(authCalls, 1);
+    assert.equal(fetchStep, 3);
+    assert.deepEqual(cals, [
+      { id: 'primary', summary: 'Personal', primary: true, backgroundColor: '#112233' },
+      { id: 'tdtu@group.calendar.google.com', summary: 'tdtu@group.calendar.google.com', primary: false, backgroundColor: '' }
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('calendarRequest retries HTTP timeouts, exhausts after MAX_RETRIES, and applySyncPlan rethrows 409 mismatch', async () => {
+  const { sync, config } = await modPromise;
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 1, ...args);
+  try {
+    let calls = 0;
+    const retryThenOk = (_url, opts) => new Promise((resolve, reject) => {
+      calls++;
+      if (calls === 1) {
+        opts.signal.addEventListener('abort', () => {
+          const e = new Error('Aborted');
+          e.name = 'AbortError';
+          reject(e);
+        }, { once: true });
+        return;
+      }
+      resolve({ ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) });
+    });
+    const okRes = await sync.calendarRequest(retryThenOk, 'primary', 'tok', 'GET', '');
+    assert.deepEqual(okRes, { items: [] });
+    assert.equal(calls, 2);
+
+    let timeoutCalls = 0;
+    const alwaysTimeout = (_url, opts) => new Promise((_resolve, reject) => {
+      timeoutCalls++;
+      opts.signal.addEventListener('abort', () => {
+        const e = new Error('Aborted');
+        e.name = 'AbortError';
+        reject(e);
+      }, { once: true });
+    });
+    await assert.rejects(() => sync.calendarRequest(alwaysTimeout, 'primary', 'tok', 'GET', ''), /HTTP timeout/);
+    assert.equal(timeoutCalls, config.MAX_RETRIES + 1);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+
+  // 409 conflict where GET /id returns a mismatched event must rethrow 409
+  const body = {
+    summary: 'Lab',
+    colorId: '1',
+    start: { dateTime: '2026-11-09T06:50:00' },
+    end: { dateTime: '2026-11-09T09:20:00' }
+  };
+  const mismatchApi = async (method, path) => {
+    if (method === 'POST') {
+      const err = new Error('HTTP 409');
+      err.status = 409;
+      throw err;
+    }
+    if (method === 'GET') {
+      const id = path.slice(1);
+      return {
+        id,
+        status: 'confirmed',
+        summary: 'Different Event',
+        colorId: '1',
+        start: { dateTime: '2026-11-09T06:50:00+07:00' },
+        end: { dateTime: '2026-11-09T09:20:00+07:00' }
+      };
+    }
+    return null;
+  };
+  await assert.rejects(
+    () => sync.applySyncPlan({ create: [{ body }], unchanged: [], patch: [], resurrect: [], remove: [] }, mismatchApi),
+    err => err && err.status === 409
+  );
+});
+
+test('ev.key > 500 is rejected loudly without truncation and dead executeClassSync / prevStart are removed', async () => {
+  const { sync } = await modPromise;
+  assert.equal('executeClassSync' in sync, false);
+  const diff = sync.describeEventDiff(null, {});
+  assert.equal('prevStart' in diff, false);
+
+  const exact500 = 'k'.repeat(500);
+  const over500 = 'k'.repeat(501);
+  const validBody = {
+    summary: 'PPLT',
+    colorId: '1',
+    start: { dateTime: '2026-11-09T06:50:00' },
+    end: { dateTime: '2026-11-09T09:20:00' }
+  };
+
+  const clsOk = sync.prepareClassSync({
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    rawEvents: [{ key: exact500, body: validBody }]
+  });
+  assert.equal(clsOk.items[0].body.extendedProperties.private.tdtuKey, exact500);
+  assert.throws(
+    () => sync.prepareClassSync({ rawRange: { from: '2026-11-09', to: '2026-11-16' }, cutoff: '', rawEvents: [{ key: over500, body: validBody }] }),
+    /format|định dạng/i
+  );
+
+  const examOk = sync.prepareExamSync({
+    termId: '136',
+    examKind: 'final',
+    complete: true,
+    cutoff: '',
+    rawEvents: [{ key: exact500, body: validBody }]
+  });
+  assert.equal(examOk.items[0].body.extendedProperties.private.tdtuKey, exact500);
+  assert.throws(
+    () => sync.prepareExamSync({ termId: '136', examKind: 'final', complete: true, cutoff: '', rawEvents: [{ key: over500, body: validBody }] }),
+    /format|định dạng/i
+  );
+});
+
+test('cancel before OAuth aborts without launchWebAuthFlow, write chains prevent stale running overwrites, and startup clears stale syncJob', async () => {
+  const { bg, googleAuth, config, shared } = await modPromise;
+  let authCalls = 0;
+  mockChrome.identity.launchWebAuthFlow = async () => { authCalls++; return ''; };
+  shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
+
+  // 1) withAuthRetry aborts before initial getToken and before 401 retry getToken
+  const ac1 = new AbortController();
+  ac1.abort();
+  await assert.rejects(() => googleAuth.withAuthRetry(async () => 'ok', { signal: ac1.signal }), err => err?.name === 'AbortError');
+  assert.equal(authCalls, 0);
+
+  const ac2 = new AbortController();
+  const sessionData = {
+    cachedAuth: {
+      token: 'stale_tok',
+      expiresAt: Date.now() + 600_000,
+      clientId: '12345-test.apps.googleusercontent.com',
+      scopes: [config.SCOPE]
+    }
+  };
+  mockChrome.storage.session = {
+    get: async key => ({ [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async key => { delete sessionData[key]; }
+  };
+  await assert.rejects(
+    () => googleAuth.withAuthRetry(async () => {
+      ac2.abort();
+      const err = new Error('HTTP 401');
+      err.status = 401;
+      throw err;
+    }, { signal: ac2.signal }),
+    err => err?.name === 'AbortError'
+  );
+  assert.equal(authCalls, 0);
+
+  // 2) Cancelling runSyncJob while loadSettings is in flight aborts before OAuth and writes cancelled terminal state
+  const localData = {};
+  let releaseSettings;
+  const settingsGate = new Promise(r => { releaseSettings = r; });
+  mockChrome.storage.local = {
+    get: async key => {
+      if (key === 'settings') await settingsGate;
+      return { [key]: localData[key] };
+    },
+    set: async obj => {
+      // Make 'running' writes slower than terminal writes to verify serialization prevents stale overwrites!
+      if (obj.syncJob?.state === 'running' || obj.syncStatus?.state === 'running') {
+        await new Promise(r => setTimeout(r, 30));
+      }
+      Object.assign(localData, obj);
+    },
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  localData.settings = { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', upcomingOnly: false, language: 'en' };
+  const ac3 = new AbortController();
+  const jobPromise = bg.runSyncJob('cancel-before-oauth', {
+    kind: 'classWeek',
+    range: { from: '2026-11-09', to: '2026-11-16' },
+    events: [{
+      key: '501042|PPLT|G1|2026-11-09T06:50:00|2026-11-09T09:20:00',
+      subjectKey: '501042|PPLT|G1',
+      body: { summary: 'PPLT', colorId: '1', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+    }]
+  }, ac3.signal);
+  ac3.abort();
+  releaseSettings();
+  const cancelledRes = await jobPromise;
+  assert.equal(cancelledRes.cancelled, true);
+  assert.equal(authCalls, 0);
+  assert.equal(localData.syncJob.state, 'cancelled');
+  assert.equal(localData.syncJob.leaseUntil, 0);
+  assert.equal(localData.syncStatus.state, 'cancelled');
+
+  // 3) Serialized write chain prevents slow 'running' write from overwriting terminal 'done'
+  sessionData.cachedAuth = {
+    token: 'fast_tok',
+    expiresAt: Date.now() + 600_000,
+    clientId: '12345-test.apps.googleusercontent.com',
+    scopes: [config.SCOPE]
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opts) => {
+    if (opts.method === 'GET') return { ok: true, status: 200, headers: new Map(), json: async () => ({ items: [] }) };
+    return { ok: true, status: 200, headers: new Map(), json: async () => ({ id: 'g_1' }) };
+  };
+  try {
+    const res = await bg.runSyncJob('serialize-done', {
+      kind: 'classWeek',
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      events: [{
+        key: '501042|PPLT|G1|2026-11-09T06:50:00|2026-11-09T09:20:00',
+        subjectKey: '501042|PPLT|G1',
+        body: { summary: 'PPLT', colorId: '1', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+      }]
+    });
+    assert.equal(res.created, 1);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(localData.syncJob.state, 'done');
+    assert.equal(localData.syncJob.leaseUntil, 0);
+    assert.equal(localData.syncStatus.state, 'done');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // 4) onStartup / onInstalled clears leftover running syncJob to error with leaseUntil: 0
+  localData.syncJob = { jobId: 'orphaned', kind: 'classes', state: 'running', leaseUntil: Date.now() + 60_000 };
+  localData.syncStatus = { state: 'running', msg: 'Checking...' };
+  getListeners().startupListener();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(localData.syncJob.state, 'error');
+  assert.equal(localData.syncJob.leaseUntil, 0);
+  assert.equal(localData.syncStatus.state, 'error');
+});
+
+test('runSilentRecheck preserves changes alert & "!" badge against storage.onChanged, and preserves exam-tomorrow "!" on 0 changes & notif click', async () => {
+  const { bg, shared } = await modPromise;
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const scrapers = await import('../../lib/scrapers.mjs');
+  const dates = await import('../../lib/dates.mjs');
+
+  const todayIso = shared.vietnamDate();
+  const tomorrowIso = shared.offsetCalendarDate(todayIso, 1);
+  const mondayIso = dates.mondayOfIso(todayIso);
+  const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+
+  let scrapedRoom = 'C201';
+  const localData = {
+    settings: { autoPortalLogin: false, autoRecheckHours: 6, autoRecheckNotify: false, weeksToCollect: 1, freshnessDays: 7, language: 'en' },
+    cachedSchedule: {
+      updatedAt: Date.now() - 3600_000,
+      classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      exams: [{ key: '136|final|502044||1', name: 'Algo Final', code: '502044', start: `${tomorrowIso}T08:00:00`, end: `${tomorrowIso}T09:30:00`, examKind: 'final' }]
+    }
+  };
+  const sessionData = {};
+
+  mockChrome.storage.local = {
+    get: async keys => Object.fromEntries([keys].flat().map(k => [k, localData[k]])),
+    set: async obj => {
+      Object.assign(localData, obj);
+      if (obj.cachedSchedule) {
+        getListeners().storageChangeListener?.({ cachedSchedule: { newValue: obj.cachedSchedule } }, 'local');
+      }
+    },
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async key => (key === null ? { ...sessionData } : { [key]: sessionData[key] }),
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  const schedTab = { id: 301, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+  mockChrome.tabs = {
+    query: async () => [],
+    create: async () => schedTab,
+    get: async () => schedTab,
+    update: async () => schedTab,
+    remove: async () => {}
+  };
+  mockChrome.scripting = {
+    executeScript: async ({ func }) => {
+      if (func === scrapers.scrapeWeeklyCalendar) {
+        return [{
+          result: {
+            from: mondayIso,
+            last: sundayIso,
+            classes: [{ name: 'PPLT', engName: 'Programming', code: '501042', room: scrapedRoom, group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+          }
+        }];
+      }
+      if (func === scrapers.scrapePortalOptions) {
+        return [{ result: { terms: [{ value: '136', label: 'HK1/2026-2027', selected: true }] } }];
+      }
+      return [{ result: null }];
+    }
+  };
+
+  // 1) Room change detected via background recheck:now -> storage.onChanged during saveCachedSchedule must NOT wipe changes alert or '!' badge
+  setBadgeText('');
+  const changeRes = await new Promise(resolve => {
+    getListeners().messageListener({ type: 'recheck:now' }, { id: 'ext1', url: 'chrome-extension://ext1/options.html' }, resolve);
+  });
+  assert.equal(changeRes.status, 'ok');
+  assert.equal(changeRes.changesCount, 1);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(localData.scheduleAlert?.kind, 'changes');
+  assert.equal(getBadgeText(), '!');
+
+  // 2) Notification click when exam-tomorrow is active removes 'changes' alert WITHOUT wiping '!' badge
+  await bgRecheck.clearScheduleAlert({ allowedKinds: ['changes'], clearUnstoredChangesBadge: true });
+  assert.equal(localData.scheduleAlert, undefined);
+  assert.equal(getBadgeText(), '!');
+
+  // 3) Zero-change direct runSilentRecheck with prior 'changes' alert + active exam-tomorrow preserves '!' badge
+  localData.scheduleAlert = { kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() };
+  setBadgeText('!');
+  const zeroDirect = await bgRecheck.runSilentRecheck({ force: true });
+  assert.equal(zeroDirect.changesCount, 0);
+  assert.equal(localData.scheduleAlert, undefined);
+  assert.equal(getBadgeText(), '!');
+
+  // 4) Zero-change background recheck:now restores exam-tomorrow scheduleAlert and keeps '!' badge
+  localData.scheduleAlert = { kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() };
+  const zeroBg = await new Promise(resolve => {
+    getListeners().messageListener({ type: 'recheck:now' }, { id: 'ext1', url: 'chrome-extension://ext1/options.html' }, resolve);
+  });
+  assert.equal(zeroBg.changesCount, 0);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(localData.scheduleAlert?.kind, 'exam-tomorrow');
+  assert.equal(getBadgeText(), '!');
+
+  // 5) Overlapping checkScheduleFreshness() calls serialize cleanly
+  localData.cachedSchedule.exams = [];
+  localData.cachedSchedule.classesUpdatedAt = Date.now();
+  localData.scheduleAlert = { kind: 'stale', daysOld: 8, ts: Date.now() };
+  setBadgeText('•');
+  const [f1, f2] = await Promise.all([bg.checkScheduleFreshness(), bg.checkScheduleFreshness()]);
+  assert.equal(f1.stale, false);
+  assert.equal(f2.stale, false);
+  assert.equal(getBadgeText(), '');
+});
+
+test('bg-recheck persists & sweeps recheckTabIds, alarm yields to collectionTab:*, and background tracks/cleans collectionTab:*', async () => {
+  const { bg } = await modPromise;
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const scrapers = await import('../../lib/scrapers.mjs');
+  const dates = await import('../../lib/dates.mjs');
+
+  const sessionData = {};
+  const removedTabs = [];
+  const createdTabs = [];
+  let nextTabId = 400;
+  let ownerExists = true;
+  let tabCreateCalls = 0;
+
+  mockChrome.storage.local = {
+    get: async () => ({
+      settings: { autoPortalLogin: false, autoRecheckHours: 6, weeksToCollect: 1, language: 'en' }
+    }),
+    set: async () => {},
+    remove: async () => {}
+  };
+  mockChrome.storage.session = {
+    get: async key => {
+      if (key === null) return { ...sessionData };
+      return { [key]: sessionData[key] };
+    },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  mockChrome.tabs = {
+    query: async () => [],
+    create: async opts => {
+      tabCreateCalls++;
+      const tab = { id: ++nextTabId, windowId: opts.windowId || 1, url: opts.url, status: 'complete' };
+      createdTabs.push(tab);
+      return tab;
+    },
+    get: async id => {
+      if (id === 90 && !ownerExists) throw new Error('No tab');
+      return createdTabs.find(t => t.id === id) || { id, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+    },
+    update: async id => ({ id }),
+    remove: async id => { removedTabs.push(id); }
+  };
+
+  // 1) Stale recheckTabIds swept on onStartup
+  sessionData.recheckTabIds = [701, 702];
+  getListeners().startupListener();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(removedTabs, [701, 702]);
+  assert.equal('recheckTabIds' in sessionData, false);
+
+  // 2) Active recheckTabIds persisted during runSilentRecheck and cleared on finish
+  const mondayIso = dates.mondayOfIso((await import('../../lib/shared.mjs')).vietnamDate());
+  const sundayIso = (await import('../../lib/shared.mjs')).offsetCalendarDate(mondayIso, 6);
+  let seenDuringScrape = null;
+  mockChrome.scripting = {
+    executeScript: async ({ func }) => {
+      if (func === scrapers.scrapeWeeklyCalendar) {
+        await new Promise(r => setTimeout(r, 15));
+        seenDuringScrape = Array.isArray(sessionData.recheckTabIds) ? [...sessionData.recheckTabIds] : [];
+        return [{ result: { from: mondayIso, last: sundayIso, classes: [] } }];
+      }
+      if (func === scrapers.scrapePortalOptions) {
+        return [{ result: { terms: [{ value: '136', label: 'HK1/2026-2027', selected: true }] } }];
+      }
+      return [{ result: null }];
+    }
+  };
+  const runRes = await bgRecheck.runSilentRecheck({ force: true });
+  assert.equal(runRes.status, 'ok');
+  assert.deepEqual(seenDuringScrape, [401]);
+  assert.equal('recheckTabIds' in sessionData, false);
+
+  // 3) collection:open-tab validation, descendant tracking, owner-close cleanup, and alarm yield
+  assert.equal(
+    getListeners().messageListener(
+      { type: 'collection:open-tab', url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx' },
+      { id: 'ext1', url: 'chrome-extension://ext1/popup.html', tab: { id: 90, windowId: 1 } },
+      () => {}
+    ),
+    false
+  );
+  assert.equal(
+    getListeners().messageListener(
+      { type: 'collection:open-tab', url: 'https://evil.example/' },
+      { id: 'ext1', url: 'chrome-extension://ext1/collection.html', tab: { id: 90, windowId: 1 } },
+      () => {}
+    ),
+    false
+  );
+
+  const openRes = await new Promise(resolve => {
+    const ret = getListeners().messageListener(
+      { type: 'collection:open-tab', url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx' },
+      { id: 'ext1', url: 'chrome-extension://ext1/collection.html', tab: { id: 90, windowId: 1 } },
+      resolve
+    );
+    assert.equal(ret, true);
+  });
+  const childId = openRes.tab.id;
+  assert.equal(sessionData['collectionTab:' + childId], 90);
+
+  // Alarm yields while collectionTab:* exists in session storage
+  const beforeAlarmCalls = tabCreateCalls;
+  getListeners().alarmListener({ name: bgRecheck.AUTO_RECHECK_ALARM_NAME });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(tabCreateCalls, beforeAlarmCalls);
+
+  // Descendant tab created with openerTabId = childId inherits owner 90
+  assert.equal(typeof tabCreatedListener, 'function');
+  assert.equal(typeof tabRemovedListener, 'function');
+  await tabCreatedListener({ id: 505, openerTabId: childId });
+  assert.equal(sessionData['collectionTab:505'], 90);
+
+  // Closing owner tab 90 removes both childId and 505 and clears session keys
+  removedTabs.length = 0;
+  await tabRemovedListener(90);
+  assert.equal(removedTabs.includes(childId), true);
+  assert.equal(removedTabs.includes(505), true);
+  assert.equal('collectionTab:' + childId in sessionData, false);
+  assert.equal('collectionTab:505' in sessionData, false);
+
+  // If owner disappeared while descendant is created, descendant tab is removed
+  sessionData['collectionTab:600'] = 90;
+  ownerExists = false;
+  removedTabs.length = 0;
+  await tabCreatedListener({ id: 601, openerTabId: 600 });
+  assert.equal(removedTabs.includes(601), true);
+});
+

@@ -1,5 +1,5 @@
 /* styles/collection.css — dedicated full-tab Automatic Timetable & Exam Collection workspace */
-.collection-page{width:100%;min-height:100dvh;color:var(--ink);display:flex;flex-direction:column;background-color:var(--bg-canvas);background-image:radial-gradient(ellipse at 0% 0%,#22626566 0%,transparent 52%),radial-gradient(ellipse at 100% 85%,#73365524 0%,transparent 46%),linear-gradient(135deg,#102e32 0%,#0d2228 70%);background-repeat:no-repeat;overflow-x:hidden}
+.collection-page{width:100%;min-height:100vh;min-height:100dvh;color:var(--ink);display:flex;flex-direction:column;background-color:var(--bg-canvas);background-image:radial-gradient(ellipse at 0% 0%,#22626566 0%,transparent 52%),radial-gradient(ellipse at 100% 85%,#73365524 0%,transparent 46%),linear-gradient(135deg,#102e32 0%,#0d2228 70%);background-repeat:no-repeat;overflow-x:hidden}
 .collection-page:before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;background-image:radial-gradient(#71d9cf38 1px,transparent 1px);background-size:14px 14px;-webkit-mask-image:radial-gradient(ellipse 46% 65% at 100% 0%,#000 0%,transparent 85%);mask-image:radial-gradient(ellipse 46% 65% at 100% 0%,#000 0%,transparent 85%)}
 .collection-page .app-header,.collection-page .content{position:relative;z-index:1}
 .collection-page .ambient-notes{opacity:.3}
@@ -87,7 +87,6 @@
 .review-week-pill .ui-icon{width:12px;height:12px}
 
 .review-cutoff{margin:0;padding-top:14px;border-top:1px solid var(--border-subtle);display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.55;color:var(--ink-muted)}
-.review-cutoff .ui-icon{width:15px;height:15px;margin-top:2px;color:var(--accent)}
 .review-last-synced{margin:0;padding-top:12px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;gap:7px;font-size:12px;line-height:1.5;color:var(--ink-muted)}
 .review-cutoff:not([hidden]) + .review-last-synced{padding-top:0;border-top:0}
 .review-last-synced .ui-icon{width:14px;height:14px;color:var(--accent);flex:none}
@@ -287,7 +286,7 @@ button.week-day[aria-pressed=true] .week-day-dot{background:var(--accent-ink)}
 .grid-block-meta .badge.room{background:var(--bg-surface);border:1px solid var(--border-subtle);color:var(--ink);font-weight:600}
 
 /* Floating Grid Block Inspector Popover */
-.grid-inspect-popover{position:fixed;z-index:29;width:min(340px,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:14px 15px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);color:var(--ink);box-shadow:var(--shadow-popover);display:flex;flex-direction:column;gap:10px}
+.grid-inspect-popover{position:fixed;z-index:29;width:min(340px,calc(100vw - 20px));max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);overflow:auto;padding:14px 15px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);color:var(--ink);box-shadow:var(--shadow-popover);display:flex;flex-direction:column;gap:10px}
 .grid-inspect-head{display:flex;align-items:flex-start;gap:10px}
 .grid-inspect-dot{width:10px;height:10px;border-radius:50%;margin-top:4px;flex:none;background:var(--subject-color,var(--accent))}
 .grid-inspect-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -297,6 +296,7 @@ button.week-day[aria-pressed=true] .week-day-dot{background:var(--accent-ink)}
 .grid-inspect-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .grid-inspect-row .ui-icon{width:14px;height:14px;color:var(--accent);flex:none}
 .grid-inspect-badges{display:flex;flex-wrap:wrap;gap:6px}
+.grid-inspect-badges .badge{white-space:normal}
 .grid-inspect-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}
 .collection-page .grid-inspect-btn{flex:1 1 130px;min-height:36px;padding:7px 10px;font-size:12px}
 .collection-page .grid-inspect-btn .ui-icon{width:14px;height:14px}
@@ -344,7 +344,7 @@ button.week-day[aria-pressed=true] .week-day-dot{background:var(--accent-ink)}
   .agenda-time-col{flex-direction:row;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
   .class-meta,.agenda-status-col{padding-left:31px}
   .agenda-status-col{grid-column:1;justify-content:flex-start}
-  .badge.conflict{white-space:normal}
+  .badge.conflict,.badge.exam-clash,.badge.diff-updated{white-space:normal}
 }
 
 /* Light theme overrides for Collection Workspace */

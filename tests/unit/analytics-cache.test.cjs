@@ -1,19 +1,35 @@
 // tests/unit/analytics-cache.test.cjs — Up Next, workload/free slots, exam countdown, grid blocks, formatScheduleDiffDetails, schedule cache serialization & diffs.
-const { test } = require('node:test');
+const { afterEach, beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { mockChrome, getListeners } = installChromeMock();
+const { mockChrome, getListeners, reset } = installChromeMock();
 
 const modPromise = (async () => {
   const config = await import('../../lib/config.mjs');
   const settings = await import('../../lib/settings.mjs');
+  const shared = await import('../../lib/shared.mjs');
   const i18n = await import('../../lib/i18n.mjs');
   const analytics = await import('../../lib/analytics.mjs');
+  const googleAuth = await import('../../lib/google-auth.mjs');
   const png = await import('../../lib/timetable-png.mjs');
   const bg = await import('../../background.js');
-  return { config, settings, i18n, analytics, png, bg };
+  return { config, settings, shared, i18n, analytics, googleAuth, png, bg };
 })();
+
+beforeEach(async () => {
+  const { shared, googleAuth } = await modPromise;
+  reset();
+  shared.applyRawSettings(null);
+  await googleAuth.clearCachedToken();
+});
+
+afterEach(async () => {
+  const { shared, googleAuth } = await modPromise;
+  reset();
+  shared.applyRawSettings(null);
+  await googleAuth.clearCachedToken();
+});
 
 test('v4: analytics Up Next, weekly workload summary, and exam-vs-class overlap detection', async () => {
   const { analytics } = await modPromise;
@@ -352,6 +368,12 @@ test('a failed cache read leaves the stored snapshot intact and the queue can re
 
 test('cache coverage distinguishes empty days from weeks that were never collected', async () => {
   const { analytics } = await modPromise;
+  const localData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
   const now = new Date('2026-11-09T07:00:00+07:00');
   const replaceRanges = [{ from: '2026-11-09', to: '2026-11-16' }];
   const lesson = { name: 'Algorithms', code: '502044', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' };

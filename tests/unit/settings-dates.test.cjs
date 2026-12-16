@@ -1,9 +1,9 @@
 // tests/unit/settings-dates.test.cjs — Schema migration/sanitization, JSON backup, lib/dates.mjs, filters, skip keys, lib/templates.mjs, appearance helpers.
-const { test } = require('node:test');
+const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-installChromeMock();
+const mockApi = installChromeMock();
 
 const modPromise = (async () => {
   const config = await import('../../lib/config.mjs');
@@ -13,6 +13,18 @@ const modPromise = (async () => {
   const scheduleUi = await import('../../lib/schedule-ui.mjs');
   return { config, settings, shared, exp, scheduleUi };
 })();
+
+beforeEach(async () => {
+  mockApi.reset();
+  const { shared } = await modPromise;
+  shared.applyRawSettings(null);
+});
+
+afterEach(async () => {
+  mockApi.reset();
+  const { shared } = await modPromise;
+  shared.applyRawSettings(null);
+});
 
 test('diagnostics bounds concurrent writes and records only approved fields', async t => {
   const { readDiagnostics, recordDiagnostic } = await import('../../lib/diagnostics.mjs');

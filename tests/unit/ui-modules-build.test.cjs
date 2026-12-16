@@ -1,9 +1,10 @@
 // tests/unit/ui-modules-build.test.cjs — lib/icons.mjs, lib/schedule-ui.mjs, lib/color-popover.mjs, build.js all --zip.
-const { test } = require('node:test');
+const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { mockChrome } = installChromeMock();
+const mockApi = installChromeMock();
+const { mockChrome } = mockApi;
 
 const modPromise = (async () => {
   const icons = await import('../../lib/icons.mjs');
@@ -11,10 +12,25 @@ const modPromise = (async () => {
   const colorPopover = await import('../../lib/color-popover.mjs');
   const i18n = await import('../../lib/i18n.mjs');
   const settings = await import('../../lib/settings.mjs');
-  return { icons, scheduleUi, colorPopover, i18n, settings };
+  const popupSync = await import('../../lib/popup-sync.mjs');
+  return { icons, scheduleUi, colorPopover, i18n, settings, popupSync };
 })();
 
-test('Task 4: lib/icons.mjs exports createMascotSvg, hydrateMascot, and 8 new 1.7px icons', async () => {
+beforeEach(async () => {
+  mockApi.reset();
+  const { i18n, settings } = await modPromise;
+  settings.applyRawSettings(null);
+  i18n.setCurrentLanguage('en');
+});
+
+afterEach(async () => {
+  mockApi.reset();
+  const { i18n, settings } = await modPromise;
+  settings.applyRawSettings(null);
+  i18n.setCurrentLanguage('en');
+});
+
+test('Task 4: lib/icons.mjs exports createMascotSvg, hydrateMascot, and 7 active 1.7px icons', async () => {
   const { icons } = await modPromise;
   assert.equal(typeof icons.createMascotSvg, 'function');
   assert.equal(typeof icons.hydrateMascot, 'function');
@@ -53,7 +69,7 @@ test('Task 4: lib/icons.mjs exports createMascotSvg, hydrateMascot, and 8 new 1.
   };
 
   try {
-    for (const name of ['settings', 'eye', 'eyeOff', 'search', 'sun', 'moon', 'lock', 'shield']) {
+    for (const name of ['settings', 'eye', 'eyeOff', 'search', 'sun', 'moon', 'lock']) {
       const svg = icons.uiIcon(name);
       assert.equal(svg.tagName, 'svg');
       assert.equal(svg.attrs.class, 'ui-icon');
@@ -440,69 +456,98 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
   }
 });
 
-test('Chrome and Firefox ZIP archives use the manifest version and forward-slash paths', () => {
+test('Chrome and Firefox ZIP archives use the manifest version, forward-slash paths, and valid CRC32 for every entry', () => {
   const { execFileSync } = require('node:child_process');
   const fs = require('node:fs');
+  const os = require('node:os');
   const path = require('node:path');
   const zlib = require('node:zlib');
   const root = path.resolve(__dirname, '..', '..');
   const { version } = require('../../manifest.json');
   assert.equal(require('../../package.json').version, version);
 
-  execFileSync(process.execPath, [path.join(root, 'build.js'), 'all', '--zip'], { cwd: root, stdio: 'pipe' });
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = buf => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
 
-  for (const target of ['chrome', 'firefox']) {
-    const zipPath = path.join(root, 'dist', `tdtu-schedule-exporter-v${version}-${target}.zip`);
-    assert(fs.existsSync(zipPath), `Expected zip archive at ${zipPath}`);
-    const buf = fs.readFileSync(zipPath);
-    assert.equal(buf.readUInt32LE(0), 0x04034b50, 'ZIP must start with local file header');
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-build-test-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, 'build.js'), 'all', '--zip'], {
+      cwd: root,
+      env: { ...process.env, TDTU_DIST_DIR: tmpDist },
+      stdio: 'pipe'
+    });
 
-    // Locate EOCD signature 0x06054b50
-    let eocdOffset = -1;
-    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 1024); i--) {
-      if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
-    }
-    assert(eocdOffset >= 0, 'ZIP must end with EOCD record');
-    const entryCount = buf.readUInt16LE(eocdOffset + 10);
-    const cdOffset = buf.readUInt32LE(eocdOffset + 16);
-    assert(entryCount >= 30, `Expected >= 30 entries in ${target} zip, got ${entryCount}`);
+    for (const target of ['chrome', 'firefox']) {
+      const zipPath = path.join(tmpDist, `tdtu-schedule-exporter-v${version}-${target}.zip`);
+      assert(fs.existsSync(zipPath), `Expected zip archive at ${zipPath}`);
+      const buf = fs.readFileSync(zipPath);
+      assert.equal(buf.readUInt32LE(0), 0x04034b50, 'ZIP must start with local file header');
 
-    // Walk central directory and verify forward-slash paths + inflate manifest.json
-    const names = [];
-    let manifestJson = null;
-    let ptr = cdOffset;
-    for (let i = 0; i < entryCount; i++) {
-      assert.equal(buf.readUInt32LE(ptr), 0x02014b50, 'Invalid central directory header');
-      const method = buf.readUInt16LE(ptr + 10);
-      const compSize = buf.readUInt32LE(ptr + 20);
-      const nameLen = buf.readUInt16LE(ptr + 28);
-      const extraLen = buf.readUInt16LE(ptr + 30);
-      const commentLen = buf.readUInt16LE(ptr + 32);
-      const localOffset = buf.readUInt32LE(ptr + 42);
-      const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
-      assert(!name.includes('\\'), `ZIP entry must use forward slashes only: ${name}`);
-      names.push(name);
+      // Locate EOCD signature 0x06054b50
+      let eocdOffset = -1;
+      for (let i = buf.length - 22; i >= Math.max(0, buf.length - 1024); i--) {
+        if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
+      }
+      assert(eocdOffset >= 0, 'ZIP must end with EOCD record');
+      const entryCount = buf.readUInt16LE(eocdOffset + 10);
+      const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+      assert(entryCount >= 30, `Expected >= 30 entries in ${target} zip, got ${entryCount}`);
 
-      if (name === 'manifest.json') {
+      // Walk central directory and verify forward-slash paths, full inflation, and CRC32 for ALL entries
+      const names = [];
+      let manifestJson = null;
+      let ptr = cdOffset;
+      for (let i = 0; i < entryCount; i++) {
+        assert.equal(buf.readUInt32LE(ptr), 0x02014b50, 'Invalid central directory header');
+        const method = buf.readUInt16LE(ptr + 10);
+        const expectedCrc = buf.readUInt32LE(ptr + 16);
+        const compSize = buf.readUInt32LE(ptr + 20);
+        const uncompSize = buf.readUInt32LE(ptr + 24);
+        const nameLen = buf.readUInt16LE(ptr + 28);
+        const extraLen = buf.readUInt16LE(ptr + 30);
+        const commentLen = buf.readUInt16LE(ptr + 32);
+        const localOffset = buf.readUInt32LE(ptr + 42);
+        const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+        assert(!name.includes('\\'), `ZIP entry must use forward slashes only: ${name}`);
+        names.push(name);
+
+        assert.equal(buf.readUInt32LE(localOffset), 0x04034b50, `Invalid local header for ${name}`);
         const lNameLen = buf.readUInt16LE(localOffset + 26);
         const lExtraLen = buf.readUInt16LE(localOffset + 28);
         const dataStart = localOffset + 30 + lNameLen + lExtraLen;
         const compressed = buf.subarray(dataStart, dataStart + compSize);
+        assert(method === 0 || method === 8, `Unsupported compression method ${method} for ${name}`);
         const raw = method === 8 ? zlib.inflateRawSync(compressed) : compressed;
-        manifestJson = JSON.parse(raw.toString('utf8'));
-      }
-      ptr += 46 + nameLen + extraLen + commentLen;
-    }
+        assert.equal(raw.length, uncompSize, `Size mismatch for ${name}`);
+        assert.equal(crc32(raw), expectedCrc, `CRC32 mismatch for ${name}`);
 
-    assert(names.includes('manifest.json'), `${target} zip missing manifest.json`);
-    assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
-    assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
-    assert.equal(manifestJson.version, version);
-    if (target === 'chrome') {
-      assert.equal(manifestJson.background.service_worker, 'background.js');
-    } else {
-      assert.equal(manifestJson.browser_specific_settings?.gecko?.id !== undefined, true);
+        if (name === 'manifest.json') {
+          manifestJson = JSON.parse(raw.toString('utf8'));
+        }
+        ptr += 46 + nameLen + extraLen + commentLen;
+      }
+
+      assert(names.includes('manifest.json'), `${target} zip missing manifest.json`);
+      assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
+      assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
+      assert.equal(manifestJson.version, version);
+      if (target === 'chrome') {
+        assert.equal(manifestJson.background.service_worker, 'background.js');
+      } else {
+        assert.equal(manifestJson.browser_specific_settings?.gecko?.id !== undefined, true);
+      }
     }
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });
 
@@ -641,4 +686,146 @@ test('v8 Task 2: recoverExpiredSyncJob returns boolean, collection-scope resets 
   settingsObj.weeksToCollect = 8;
   scopeCtrl.syncWeeksFromSettings();
   assert.equal(scopeWeeksInput.value, '8');
+});
+
+test('popup-sync handles undefined sendMessage, busy started:false, cancel, and storage status transitions without soft-locking', async () => {
+  const { popupSync, settings, i18n } = await modPromise;
+  const prevDoc = globalThis.document;
+
+  function makeEl(tag) {
+    const listeners = Object.create(null);
+    return {
+      tagName: tag,
+      dataset: {},
+      className: '',
+      classList: { toggle() {} },
+      attrs: Object.create(null),
+      children: [],
+      disabled: false,
+      hidden: false,
+      textContent: '',
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) {
+        this.children = [...items];
+        this.textContent = items.map(c => c?.textContent ?? '').join('');
+      },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      async click() {
+        for (const fn of listeners.click || []) await fn({ target: this });
+      }
+    };
+  }
+
+  globalThis.document = {
+    documentElement: { lang: 'en' },
+    body: { classList: { toggle() {} } },
+    querySelectorAll: () => [],
+    createElement: tag => makeEl(tag),
+    createTextNode: text => ({ textContent: String(text) })
+  };
+
+  try {
+    const storedSettings = {
+      schemaVersion: 6,
+      language: 'en',
+      clientId: '123456-demo.apps.googleusercontent.com',
+      animateMascot: false
+    };
+    settings.applyRawSettings(storedSettings);
+    mockChrome.storage.local.get = async key => {
+      if (key === 'settings') return { settings: storedSettings };
+      if (key === 'syncJob') return { syncJob: { jobId: 'active-job-1', state: 'running', ts: Date.now() } };
+      return {};
+    };
+
+    const els = {
+      syncStatusEl: makeEl('div'),
+      syncGoogleBtn: makeEl('button'),
+      cancelSyncBtn: makeEl('button'),
+      fetchBtn: makeEl('button'),
+      staleCacheRefreshBtn: makeEl('button'),
+      exportBtns: makeEl('div')
+    };
+    els.syncStatusEl.hidden = true;
+    els.cancelSyncBtn.hidden = true;
+    els.exportBtns.hidden = false;
+
+    const statusEvents = [];
+    const runningTransitions = [];
+    const sampleClass = {
+      name: 'Algorithms', code: '502044', room: 'F307', group: 'Nhóm 1',
+      dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2099-11-09'
+    };
+
+    const ctrl = popupSync.createPopupSyncController({
+      els,
+      getState: () => ({
+        examSchedule: null,
+        scheduleData: [sampleClass],
+        scheduleRange: { from: '2099-11-09', to: '2099-11-16' },
+        visibleData: () => [sampleClass],
+        visibleExams: () => [],
+        settings: settings.SETTINGS
+      }),
+      onSyncRunningChange: running => runningTransitions.push(running),
+      setStatus: (type, msg) => statusEvents.push({ type, msg })
+    });
+
+    // 1. sendMessage returning undefined must set error UI and re-enable #syncGoogle
+    let calls = 0;
+    mockChrome.runtime.sendMessage = async () => { calls++; return undefined; };
+    await els.syncGoogleBtn.click();
+    assert.equal(calls, 1);
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'error');
+    assert.match(els.syncStatusEl.textContent, new RegExp(i18n.tr('sync.cannotStart').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(els.syncGoogleBtn.disabled, false);
+    assert.equal(els.cancelSyncBtn.hidden, true);
+
+    // 2. started: false without reason:'busy' also sets error UI cleanly
+    mockChrome.runtime.sendMessage = async () => { calls++; return { started: false, reason: 'other' }; };
+    await els.syncGoogleBtn.click();
+    assert.equal(calls, 2);
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'error');
+    assert.equal(els.syncGoogleBtn.disabled, false);
+
+    // 3. started: false with reason:'busy' adopts active jobId and shows running UI; cancel sends active jobId
+    const sentMessages = [];
+    mockChrome.runtime.sendMessage = async msg => {
+      sentMessages.push(msg);
+      if (msg.type === 'sync:start') return { started: false, reason: 'busy' };
+      return { cancelled: true };
+    };
+    await els.syncGoogleBtn.click();
+    assert.equal(ctrl.isRunning(), true);
+    assert.match(els.syncStatusEl.textContent, new RegExp(i18n.tr('sync.alreadyRunning').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(els.cancelSyncBtn.hidden, false);
+    await els.cancelSyncBtn.click();
+    assert.deepEqual(sentMessages.at(-1), { type: 'sync:cancel', jobId: 'active-job-1' });
+
+    // 4. storage.onChanged transitions running -> done / cancelled / error
+    ctrl.handleStorageChange({
+      syncJob: { newValue: { jobId: 'active-job-1', state: 'done', ts: Date.now(), summary: 'Done ✓ Created 1, updated 0, deleted 0 events' } }
+    });
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'done');
+    assert.equal(els.syncGoogleBtn.disabled, false);
+    assert.equal(els.cancelSyncBtn.hidden, true);
+
+    ctrl.handleStorageChange({
+      syncJob: { newValue: { jobId: 'active-job-2', state: 'running', ts: Date.now(), leaseUntil: Date.now() + 60000, msg: 'Syncing 1/2…' } }
+    });
+    assert.equal(ctrl.isRunning(), true);
+    ctrl.handleStorageChange({
+      syncJob: { newValue: { jobId: 'active-job-2', state: 'cancelled', ts: Date.now() } }
+    });
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'cancelled');
+    assert.equal(runningTransitions.at(-1), false);
+    assert.equal(statusEvents.length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
