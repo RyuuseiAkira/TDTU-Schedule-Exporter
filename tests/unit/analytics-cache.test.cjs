@@ -452,3 +452,106 @@ test('v8 Task 2: formatScheduleDiffDetails in analytics.mjs formats room, period
   assert.match(partialSummary, /1 removed/);
   assert.equal(analytics.formatScheduleDiffDetails({ totalChanges: 0 }, i18n.tr), '');
 });
+
+test('Round 2 #72-4 & #71-3: summarizeCollectedWeeksDiff and collection-runner switchMode status refresh', async () => {
+  const { analytics, i18n } = await modPromise;
+  const { createCollectionRunner } = await import('../../lib/collection-runner.mjs');
+  i18n.setCurrentLanguage('en');
+
+  // 1) summarizeCollectedWeeksDiff handles verified vs incomplete weeks cleanly
+  const prevCache = {
+    classes: [
+      { name: 'PPLT', code: '501042', room: 'F301', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' },
+      { name: 'Algo', code: '502044', room: 'B204', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }
+    ],
+    classRanges: [
+      { from: '2026-11-09', to: '2026-11-16' },
+      { from: '2026-11-16', to: '2026-11-23' }
+    ]
+  };
+  const weeks = [
+    {
+      complete: true,
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      classes: [{ name: 'PPLT', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }]
+    },
+    {
+      complete: false,
+      range: { from: '2026-11-16', to: '2026-11-23' },
+      classes: [{ name: 'Partial', code: '502044', room: 'B999', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' }]
+    }
+  ];
+  const summarized = analytics.summarizeCollectedWeeksDiff(prevCache, weeks, i18n.tr);
+  assert.equal(summarized.nextClasses.length, 2);
+  assert.equal(summarized.verifiedWeeks.length, 1);
+  assert.deepEqual(summarized.replaceRanges, [{ from: '2026-11-09', to: '2026-11-16' }]);
+  assert.equal(summarized.total, 1);
+  assert.match(summarized.summary, /1 room change/);
+
+  // 2) switchMode always updates status for target mode so a lingering exam error never persists in classes mode
+  let mode = 'exams';
+  let statuses = [];
+  let weeksList = [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [] }];
+  let examTabsList = [{ complete: false, exams: [] }];
+  let syncedWeek = false;
+  let syncedExam = false;
+  const dummyEl = () => ({ hidden: false, replaceChildren() {} });
+  const runner = createCollectionRunner({
+    els: { agendaEl: dummyEl(), retryBtn: dummyEl(), returnToSurveyBtn: null },
+    getMode: () => mode,
+    setMode: m => { mode = m; },
+    getSettings: () => ({ upcomingOnly: false }),
+    setCachedSchedule: () => {},
+    getWeeks: () => weeksList,
+    setWeeks: w => { weeksList = w; },
+    getPreviews: () => [{ body: 'w0' }],
+    setPreviews: () => {},
+    getExamTabs: () => examTabsList,
+    setExamTabs: t => { examTabsList = t; },
+    getExamPreviews: () => [{ body: 'e0' }],
+    setExamPreviews: () => {},
+    setActiveIndex: () => {},
+    clearPreviewDiffMap: () => {},
+    scopeCtrl: {},
+    syncCtrl: {
+      isBusy: () => false,
+      isWeekSynced: () => syncedWeek,
+      isExamTabSynced: () => syncedExam
+    },
+    vaultDialog: {},
+    viewCtx: {},
+    setStatus: (type, msg) => statuses.push({ type, msg }),
+    setCollectProgress: () => {},
+    closeFloatingPopovers: () => {},
+    resetFilter: () => {},
+    recomputeCrossOverlaps: () => {},
+    refreshCurrentPreviews: () => {},
+    render: () => {}
+  });
+
+  runner.markRestored();
+  await runner.switchMode('classes');
+  assert.equal(mode, 'classes');
+  assert.deepEqual(statuses.at(-1), { type: 'success', msg: i18n.tr('collection.readyStatus') });
+
+  syncedWeek = true;
+  mode = 'exams';
+  await runner.switchMode('classes');
+  assert.deepEqual(statuses.at(-1), { type: 'success', msg: i18n.tr('collection.allSynced') });
+
+  // Switching back to incomplete exams restores exam.partialRead error status
+  await runner.switchMode('exams');
+  assert.deepEqual(statuses.at(-1), { type: 'error', msg: i18n.tr('exam.partialRead') });
+
+  // Complete + synced exams show exam.synced; complete + unsynced show exam.statusReady
+  examTabsList = [{ complete: true, exams: [] }];
+  syncedExam = true;
+  mode = 'classes';
+  await runner.switchMode('exams');
+  assert.deepEqual(statuses.at(-1), { type: 'success', msg: i18n.tr('exam.synced') });
+
+  syncedExam = false;
+  mode = 'classes';
+  await runner.switchMode('exams');
+  assert.deepEqual(statuses.at(-1), { type: 'success', msg: i18n.tr('exam.statusReady') });
+});

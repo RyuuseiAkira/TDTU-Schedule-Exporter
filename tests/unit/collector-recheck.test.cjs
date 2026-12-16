@@ -1868,3 +1868,304 @@ test('waitForCollection aborts immediately when tab closes and readTerm caps emp
   );
   assert(elapsed < 10000, `Expected <10s grace cap, got ${elapsed}ms`);
 });
+
+test('mid-collection portal tab close propagates PORTAL_CLOSED in collectWeeks and collectAllExamTabs', async t => {
+  const { collector, scrapers } = await modPromise;
+  const removedListeners = new Set();
+  mockChrome.tabs.onRemoved = {
+    addListener: fn => removedListeners.add(fn),
+    removeListener: fn => removedListeners.delete(fn)
+  };
+  t.after(() => {
+    mockChrome.tabs.onRemoved = { addListener() {}, removeListener() {} };
+  });
+
+  // 1) Mid-week close inside waitForWeek (during collectWeeks week 2 move) must throw PORTAL_CLOSED instead of returning partial 1-week result
+  const schedTab = { id: 901, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
+  let movedNext = false;
+  t.mock.method(mockChrome.tabs, 'query', async () => []);
+  t.mock.method(mockChrome.tabs, 'create', async () => schedTab);
+  t.mock.method(mockChrome.tabs, 'get', async () => schedTab);
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args = [] }) => {
+    if (func === scrapers.scrapePortalOptions) {
+      return [{ result: { terms: [{ value: '20261', label: 'HK1/2026-2027', selected: true }], weeks: [] } }];
+    }
+    if (func === scrapers.scrapeWeeklyCalendar) {
+      return [{
+        result: movedNext
+          ? null
+          : { from: '2026-11-09', last: '2026-11-15', classes: [{ name: 'PPLT', code: '501042', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] }
+      }];
+    }
+    if (func === scrapers.useTimetableControl && args[0] === 'next') {
+      movedNext = true;
+      setTimeout(() => { for (const fn of removedListeners) fn(schedTab.id); }, 10);
+      return [{ result: true }];
+    }
+    return [{ result: false }];
+  });
+  await assert.rejects(
+    () => collector.collectWeeks({
+      count: 2, startIso: '2026-11-09',
+      onProgress() {}, onStatus() {}, showSurvey() {}, createdTabIds: new Set()
+    }),
+    err => err && err.code === 'PORTAL_CLOSED' && /Student Portal tab was closed/i.test(err.message)
+  );
+
+  // 2) Mid-exam close after midterm tab finishes (during final tab wait in readTerm) must throw PORTAL_CLOSED instead of returning partial exams
+  const examTab = { id: 902, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+  let activeExamTabIdx = '0';
+  let closingFinal = false;
+  t.mock.method(mockChrome.tabs, 'create', async () => examTab);
+  t.mock.method(mockChrome.tabs, 'get', async () => examTab);
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args = [] }) => {
+    if (func === scrapers.scrapePortalOptions) {
+      return [{
+        result: {
+          terms: [
+            { value: '136', label: 'HK1/2026-2027', selected: true },
+            { value: '137', label: 'HK2/2026-2027', selected: false }
+          ],
+          weeks: []
+        }
+      }];
+    }
+    if (func === scrapers.scrapeExamSchedule) {
+      return [{
+        result: {
+          termId: '136',
+          termName: 'HK1/2026-2027',
+          kind: activeExamTabIdx === '0' ? 'midterm' : 'final',
+          availableTabs: ['0', '1'],
+          exams: activeExamTabIdx === '0'
+            ? [{ name: 'Algorithms', code: '502044', room: 'A707', group: 'N1', start: '2026-10-10T08:00:00', duration: 60 }]
+            : []
+        }
+      }];
+    }
+    if (func === scrapers.useExamTabControl) {
+      if (args[0] === '0') return [{ result: 'active' }];
+      if (args[0] === '1') {
+        if (!closingFinal) {
+          closingFinal = true;
+          setTimeout(() => { for (const fn of removedListeners) fn(examTab.id); }, 10);
+        }
+        return [{ result: 'clicked' }];
+      }
+    }
+    return [{ result: null }];
+  });
+  await assert.rejects(
+    () => collector.collectAllExamTabs({
+      onProgress() {}, onStatus() {}, showSurvey() {}, createdTabIds: new Set()
+    }),
+    err => err && err.code === 'PORTAL_CLOSED' && /Student Portal tab was closed/i.test(err.message)
+  );
+});
+
+test('readTerm enforces 2.5s emptyTabs grace cap when pendingTerm stays sticky after UpdatePanel commit', async t => {
+  const { collector, scrapers } = await modPromise;
+  const realNow = Date.now;
+  let elapsed = 0;
+  let activeTerm = '136';
+  let emptyPolls = 0;
+  t.mock.method(Date, 'now', () => realNow() + elapsed);
+
+  const examTab = { id: 903, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+  t.mock.method(mockChrome.tabs, 'query', async () => []);
+  t.mock.method(mockChrome.tabs, 'create', async () => examTab);
+  t.mock.method(mockChrome.tabs, 'get', async () => examTab);
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args = [] }) => {
+    if (func === scrapers.scrapePortalOptions) {
+      return [{
+        result: {
+          terms: [
+            { value: '136', label: 'HK1/2026-2027', selected: activeTerm === '136' },
+            { value: '137', label: 'HK2/2026-2027', selected: activeTerm === '137' }
+          ],
+          weeks: []
+        }
+      }];
+    }
+    if (func === scrapers.useExamTermControl) {
+      activeTerm = args[0];
+      return [{ result: 'changed' }];
+    }
+    if (func === scrapers.scrapeExamSchedule) {
+      if (activeTerm === '136') {
+        return [{
+          result: {
+            termId: '136',
+            termName: 'HK1/2026-2027',
+            pendingTerm: '',
+            kind: 'midterm',
+            availableTabs: ['0'],
+            exams: [{ name: 'Algorithms', code: '502044', room: 'A707', group: 'N1', start: '2026-10-10T08:00:00', duration: 60 }]
+          }
+        }];
+      }
+      // UpdatePanel committed empty neighbor DOM (sig changed vs '136'), while sticky pendingTerm === '137' remains
+      emptyPolls++;
+      if (emptyPolls >= 2) elapsed += 1500;
+      return [{
+        result: {
+          termId: '137',
+          termName: 'HK2/2026-2027',
+          pendingTerm: '137',
+          kind: 'midterm',
+          availableTabs: [],
+          exams: []
+        }
+      }];
+    }
+    return [{ result: null }];
+  });
+
+  await assert.rejects(
+    () => collector.collectAllExamTabs({
+      termId: '137', onProgress() {}, onStatus() {}, showSurvey() {}, createdTabIds: new Set()
+    }),
+    /complete exam schedule/i
+  );
+  assert(elapsed < 10000, `Expected <10s grace cap with sticky pendingTerm, got ${elapsed}ms`);
+});
+
+test('openTargetTab waits after signInLink click when signIn is false on root and cleans up orphan child tabs on cancel', async t => {
+  const { collector, scrapers, shared, vault } = await modPromise;
+  const localData = {};
+  const sessionData = {};
+  const keyMap = new Map();
+  t.mock.method(mockChrome.storage.local, 'get', async key => ({ [key]: localData[key] }));
+  t.mock.method(mockChrome.storage.local, 'set', async obj => Object.assign(localData, obj));
+  t.mock.method(mockChrome.storage.local, 'remove', async keys => { for (const k of [keys].flat()) delete localData[k]; });
+  t.mock.method(mockChrome.storage.session, 'get', async key => ({ [key]: sessionData[key] }));
+  t.mock.method(mockChrome.storage.session, 'set', async obj => Object.assign(sessionData, obj));
+  t.mock.method(mockChrome.storage.session, 'remove', async keys => { for (const k of [keys].flat()) delete sessionData[k]; });
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  t.after(() => {
+    vault.setVaultKeyStoreForTests(null);
+    shared.applyRawSettings({ autoPortalLogin: false });
+    mockChrome.tabs.onUpdated = { addListener() {}, removeListener() {} };
+  });
+
+  // 1) Root landing page with signIn=false and async signInLink redirect waits before opening exam fallback
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!', pin: '' });
+  shared.applyRawSettings({ autoPortalLogin: true, language: 'en' });
+  const portalTab = { id: 911, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+  const examTab = { id: 912, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
+  const updatedListeners = new Set();
+  mockChrome.tabs.onUpdated = {
+    addListener: fn => updatedListeners.add(fn),
+    removeListener: fn => updatedListeners.delete(fn)
+  };
+  let loggedIn = false;
+  let examCreatedCount = 0;
+  let fallbackBeforeLogin = false;
+  let fillCalls = 0;
+  let portalCreated = false;
+  t.mock.method(mockChrome.tabs, 'query', async () => [
+    ...(portalCreated ? [portalTab] : []),
+    ...(examCreatedCount > 0 ? [examTab] : [])
+  ]);
+  t.mock.method(mockChrome.tabs, 'create', async ({ url }) => {
+    if (url.includes('/xemlichthi.aspx')) {
+      if (!portalCreated) return null;
+      if (!loggedIn) fallbackBeforeLogin = true;
+      examCreatedCount++;
+      return examTab;
+    }
+    portalCreated = true;
+    return portalTab;
+  });
+  t.mock.method(mockChrome.tabs, 'get', async id => (id === portalTab.id ? portalTab : examTab));
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args = [] }) => {
+    if (func === scrapers.useTimetableControl) {
+      if (args[0] === 'signIn') return [{ result: portalTab.url.includes('/Login/') }];
+      if (args[0] === 'signInLink') {
+        // Async location.assign() fires after the immediate next loop poll starts waiting
+        setTimeout(() => {
+          portalTab.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
+          for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+        }, 15);
+        return [{ result: true }];
+      }
+      return [{ result: false }];
+    }
+    if (func === scrapers.fillAndSubmitPortalLogin) {
+      fillCalls++;
+      loggedIn = true;
+      portalTab.url = 'https://stdportal.tdtu.edu.vn/';
+      setTimeout(() => {
+        for (const fn of updatedListeners) fn(portalTab.id, { status: 'complete', url: portalTab.url });
+      }, 5);
+      return [{ result: { status: 'submitted' } }];
+    }
+    if (func === scrapers.scrapeExamSchedule) {
+      return [{ result: loggedIn ? { termId: '136', availableTabs: ['0'], exams: [] } : null }];
+    }
+    return [{ result: null }];
+  });
+
+  const landedExam = await collector.openTargetTab({
+    targetPath: '/xemlichthi.aspx',
+    targetPageKind: 'exam',
+    probeFn: scrapers.scrapeExamSchedule,
+    probeArgs: [],
+    onStatus() {},
+    showSurvey() {},
+    createdTabIds: new Set(),
+    signal: AbortSignal.timeout(2000)
+  });
+  assert.equal(landedExam.id, examTab.id);
+  assert.equal(fillCalls, 1);
+  assert.equal(examCreatedCount, 1);
+  assert.equal(fallbackBeforeLogin, false);
+
+  // 2) Child tab spawned right before abort is captured into createdTabIds by openTargetTab finally cleanup
+  shared.applyRawSettings({ autoPortalLogin: false, language: 'en' });
+  const portal2 = { id: 921, url: 'https://stdportal.tdtu.edu.vn/', status: 'complete' };
+  const orphanChild = { id: 922, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'loading', openerTabId: 921 };
+  let portal2Created = false;
+  let childSpawned = false;
+  const ac = new AbortController();
+  t.mock.method(mockChrome.tabs, 'query', async () => [
+    ...(portal2Created ? [portal2] : []),
+    ...(childSpawned ? [orphanChild] : [])
+  ]);
+  t.mock.method(mockChrome.tabs, 'create', async ({ url }) => {
+    if (url.includes('/tkb2.aspx')) return null;
+    portal2Created = true;
+    return portal2;
+  });
+  t.mock.method(mockChrome.tabs, 'get', async id => (id === portal2.id ? portal2 : orphanChild));
+  t.mock.method(mockChrome.scripting, 'executeScript', async ({ func, args = [] }) => {
+    if (func === scrapers.useTimetableControl && args[0] === 'signIn') return [{ result: false }];
+    if (func === scrapers.useTimetableControl && args[0] === 'portal') {
+      childSpawned = true;
+      setTimeout(() => ac.abort(), 15);
+      return [{ result: true }];
+    }
+    return [{ result: null }];
+  });
+
+  const createdTabIds = new Set();
+  await assert.rejects(
+    () => collector.openTargetTab({
+      targetPath: '/tkb2.aspx',
+      targetPageKind: 'schedule',
+      probeFn: scrapers.scrapeWeeklyCalendar,
+      probeArgs: [true],
+      onStatus() {},
+      showSurvey() {},
+      createdTabIds,
+      signal: ac.signal
+    }),
+    err => err && err.name === 'AbortError'
+  );
+  assert.equal(createdTabIds.has(portal2.id), true);
+  assert.equal(createdTabIds.has(orphanChild.id), true);
+});

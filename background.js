@@ -31,8 +31,15 @@ const DAY_MS = 86400000;
 const collectionTabPrefix = 'collectionTab:';
 
 async function trackCollectionTab(id, owner) {
-  await ext.storage.session.set({ [collectionTabPrefix + id]: owner });
+  const key = collectionTabPrefix + id;
   await ext.tabs.get(owner);
+  await ext.storage.session.set({ [key]: owner });
+  try {
+    await ext.tabs.get(owner);
+  } catch (err) {
+    await ext.storage.session.remove(key).catch(() => {});
+    throw err;
+  }
 }
 
 ext.tabs?.onCreated?.addListener(async tab => {
@@ -173,7 +180,7 @@ async function runCheckScheduleFreshness(now = Date.now()) {
     return { stale: true, ...alert };
   }
 
-  await clearScheduleAlert({ cached, now });
+  await clearScheduleAlert({ cached, now, isBusy: () => Boolean(activeJob) });
   return { stale: false };
 }
 

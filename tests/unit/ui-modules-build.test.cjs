@@ -825,7 +825,56 @@ test('popup-sync handles undefined sendMessage, busy started:false, cancel, and 
     assert.equal(els.syncStatusEl.dataset.syncState, 'cancelled');
     assert.equal(runningTransitions.at(-1), false);
     assert.equal(statusEvents.length, 0);
+
+    // 5. Stale 'busy' response when syncJob already finished ('done') must NOT trap popup in 'running'
+    mockChrome.storage.local.get = async key => {
+      if (key === 'settings') return { settings: storedSettings };
+      if (key === 'syncJob') {
+        return { syncJob: { jobId: 'active-job-3', state: 'done', ts: Date.now(), summary: 'Synced 3 events' } };
+      }
+      return {};
+    };
+    mockChrome.runtime.sendMessage = async () => ({ started: false, reason: 'busy' });
+    await els.syncGoogleBtn.click();
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'done');
+    assert.equal(els.syncStatusEl.textContent.includes('Synced 3 events'), true);
+    assert.equal(els.cancelSyncBtn.hidden, true);
+    assert.equal(els.syncGoogleBtn.disabled, false);
+
+    // 6. Stale 'busy' response when syncJob has an expired lease falls back to error ('sync.cannotStart')
+    mockChrome.storage.local.get = async key => {
+      if (key === 'settings') return { settings: storedSettings };
+      if (key === 'syncJob') {
+        return { syncJob: { jobId: 'active-job-4', state: 'running', ts: Date.now() - 1000, leaseUntil: Date.now() - 100 } };
+      }
+      return {};
+    };
+    await els.syncGoogleBtn.click();
+    assert.equal(ctrl.isRunning(), false);
+    assert.equal(els.syncStatusEl.dataset.syncState, 'error');
+    assert.match(els.syncStatusEl.textContent, new RegExp(i18n.tr('sync.cannotStart').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(els.cancelSyncBtn.hidden, true);
+    assert.equal(els.syncGoogleBtn.disabled, false);
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('schedule-ui createLocalSettingsSaver tracks snapshot and rolls back on write error', async () => {
+  const { scheduleUi, settings } = await modPromise;
+  settings.applyRawSettings({ language: 'en', automaticTimetable: false });
+  const saver = scheduleUi.createLocalSettingsSaver(settings.SETTINGS);
+  const initialSnap = saver.getSnapshot();
+  assert.equal(initialSnap, scheduleUi.snapshotSettings(settings.SETTINGS));
+
+  mockChrome.storage.local.set = async () => {};
+  await saver.save({ ...settings.SETTINGS, automaticTimetable: true });
+  assert.notEqual(saver.getSnapshot(), initialSnap);
+  assert.equal(JSON.parse(saver.getSnapshot()).automaticTimetable, true);
+
+  const afterSaveSnap = saver.getSnapshot();
+  mockChrome.storage.local.set = async () => { throw new Error('disk full'); };
+  await assert.rejects(() => saver.save({ ...settings.SETTINGS, automaticTimetable: false }), /disk full/);
+  assert.equal(saver.getSnapshot(), afterSaveSnap);
 });

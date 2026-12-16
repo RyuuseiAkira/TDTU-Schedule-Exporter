@@ -122,11 +122,26 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       assert(await page.locator('#scheduleContainer').evaluate(el => el.open));
       assert(await page.locator('#overlapWarn').isVisible());
       assert.equal(await page.locator('.week-day').first().locator('.week-day-dot').count(), 2);
-      // Test popup inline color popover
+      // Test popup inline color popover & ARIA labelledby
+      assert.equal(await page.locator('#colorPopover').getAttribute('aria-labelledby'), 'colorPopoverTitle');
       await page.locator('.popup-color-btn').first().click();
       await page.locator('#colorPopover').waitFor({ state: 'visible' });
       await page.locator('#colorPopoverGrid button[data-color="banana"]').click();
       assert.equal(await page.locator('.class-card').first().evaluate(el => el.style.getPropertyValue('--subject-color')), '#F6BF26');
+      if (language === 'en') {
+        await page.evaluate(() => {
+          const s = JSON.parse(localStorage.getItem('settings'));
+          s.language = 'vi';
+          return chrome.storage.local.set({ settings: s });
+        });
+        await page.waitForFunction(() => document.querySelector('#statusText')?.textContent?.includes('Có lớp trùng giờ'));
+        await page.evaluate(() => {
+          const s = JSON.parse(localStorage.getItem('settings'));
+          s.language = 'en';
+          return chrome.storage.local.set({ settings: s });
+        });
+        await page.waitForFunction(() => document.querySelector('#statusText')?.textContent?.includes('Time conflict'));
+      }
       checks++;
 
       await fetchClasses([base, { ...base, periodStart: 7, periodEnd: 9 }, { ...base, code: '502044', dayOfWeek: 2, exactDate: '2026-11-10' }]);

@@ -115,6 +115,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     );
     await page.locator('#restoreAllSkippedBtn').click();
     await page.waitForFunction(() => document.querySelector('#skippedSessionsBlock').hidden === true);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'upcomingOnly');
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).skippedSessions), []);
     checks++;
 
@@ -425,20 +426,32 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(prev => document.documentElement.dataset.theme !== prev, prevTheme);
     assert.equal(await page.locator('#wizardStep4').evaluate(el => el.classList.contains('is-done')), true, 'unrelated external settings update must preserve connectionVerified');
 
-    // External storage.onChanged during hasPendingSave() must not overwrite active input or steal focus
+    // External storage.onChanged during hasPendingSave() must not overwrite active input, steal focus,
+    // revert the external field on subsequent edits while focused, and must update DOM cleanly on blur.
     await page.locator('#titleFormat').selectOption('custom');
     const titleTemplateInput = page.locator('#titleTemplate');
     await titleTemplateInput.waitFor({ state: 'visible', timeout: 2500 });
+    const autoBeforeExternal = await page.locator('#automaticTimetable').isChecked();
     await titleTemplateInput.focus();
     await titleTemplateInput.fill('');
     await titleTemplateInput.type('Draft {name}');
-    await page.evaluate(async theme => {
+    await page.evaluate(async ({ theme, nextAuto }) => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
-      await chrome.storage.local.set({ settings: { ...s, uiTheme: theme } });
-    }, prevTheme);
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: theme, automaticTimetable: nextAuto } });
+    }, { theme: prevTheme, nextAuto: !autoBeforeExternal });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Draft {name}');
     assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
     assert.equal(await titleTemplateInput.inputValue(), 'Draft {name}');
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).automaticTimetable, !autoBeforeExternal);
+    assert.equal(await page.locator('#automaticTimetable').isChecked(), autoBeforeExternal, 'DOM must defer update while form control is focused');
+    await titleTemplateInput.type(' B');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Draft {name} B');
+    assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).automaticTimetable, !autoBeforeExternal, 'subsequent keystroke must not revert deferred external key');
+    await titleTemplateInput.blur();
+    await page.waitForFunction(expected => document.querySelector('#automaticTimetable')?.checked === expected, !autoBeforeExternal);
+    await page.locator('#automaticTimetable').setChecked(autoBeforeExternal);
+    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').automaticTimetable === expected, autoBeforeExternal);
     await titleTemplateInput.fill('');
     await page.locator('#titleFormat').selectOption('vi');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');

@@ -2082,11 +2082,235 @@ test('bg-recheck persists & sweeps recheckTabIds, alarm yields to collectionTab:
   assert.equal('collectionTab:' + childId in sessionData, false);
   assert.equal('collectionTab:505' in sessionData, false);
 
-  // If owner disappeared while descendant is created, descendant tab is removed
+  // If owner disappeared while descendant is created, descendant tab is removed and session key stays clean
   sessionData['collectionTab:600'] = 90;
   ownerExists = false;
   removedTabs.length = 0;
   await tabCreatedListener({ id: 601, openerTabId: 600 });
   assert.equal(removedTabs.includes(601), true);
+  assert.equal('collectionTab:601' in sessionData, false);
+
+  // If owner disappears concurrently during storage.session.set, collectionTab:<id> is still cleaned up
+  ownerExists = true;
+  const origSet = mockChrome.storage.session.set;
+  mockChrome.storage.session.set = async obj => {
+    await origSet(obj);
+    if ('collectionTab:602' in obj) ownerExists = false;
+  };
+  removedTabs.length = 0;
+  await tabCreatedListener({ id: 602, openerTabId: 600 });
+  assert.equal(removedTabs.includes(602), true);
+  assert.equal('collectionTab:602' in sessionData, false);
+});
+
+test('Round 2 #72-1, #72-3, #72-4, #72-5: Chrome 105 launchWebAuthFlowCompat, createDedicatedCalendar maxRetries=0, savedCache, and SW/badge races', async () => {
+  const { bg, config, googleAuth, shared, sync } = await modPromise;
+  const bgRecheck = await import('../../lib/bg-recheck.mjs');
+  const scrapers = await import('../../lib/scrapers.mjs');
+  const dates = await import('../../lib/dates.mjs');
+
+  const prevAuth = mockChrome.identity.launchWebAuthFlow;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const prevTabs = mockChrome.tabs;
+  const prevScripting = mockChrome.scripting;
+  const realFetch = globalThis.fetch;
+
+  try {
+    // 1) #72-1: launchWebAuthFlowCompat falls back to callback when 1-arg call throws TypeError (Chrome 105)
+    shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
+    const redirect = mockChrome.identity.getRedirectURL();
+    mockChrome.identity.launchWebAuthFlow = (details, cb) => {
+      if (typeof cb !== 'function') {
+        throw new TypeError('No matching signature');
+      }
+      const state = new URL(details.url).searchParams.get('state');
+      cb(`${redirect}#access_token=cb_tok&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`);
+    };
+    await googleAuth.clearCachedToken();
+    const cbTok = await googleAuth.getToken(true);
+    assert.equal(cbTok, 'cb_tok');
+
+    // Callback lastError rejects cleanly
+    mockChrome.identity.launchWebAuthFlow = (_details, cb) => {
+      if (typeof cb !== 'function') throw new TypeError('No matching signature');
+      mockChrome.runtime.lastError = { message: 'The user did not approve access.' };
+      try { cb(undefined); } finally { mockChrome.runtime.lastError = null; }
+    };
+    await assert.rejects(() => googleAuth.launchWebAuthFlowCompat({ url: 'https://accounts.google.com/', interactive: true }), /did not approve/i);
+
+    // Async Promise rejection must NOT double-invoke callback fallback
+    let promiseCalls = 0;
+    mockChrome.identity.launchWebAuthFlow = async () => {
+      promiseCalls++;
+      throw new Error('User cancelled');
+    };
+    await assert.rejects(() => googleAuth.launchWebAuthFlowCompat({ url: 'https://accounts.google.com/', interactive: true }), /User cancelled/);
+    assert.equal(promiseCalls, 1);
+
+    // 2) #72-3: createDedicatedCalendar passes maxRetries=0 so 5xx fails on first attempt without duplicate POSTs
+    const localData = {
+      settings: { clientId: '12345-test.apps.googleusercontent.com', language: 'en' },
+      cachedSchedule: { classes: [], exams: [] }
+    };
+    const sessionData = {
+      cachedAuth: {
+        token: 'cal_tok',
+        expiresAt: Date.now() + 600_000,
+        clientId: '12345-test.apps.googleusercontent.com',
+        scopes: [config.SCOPE, config.CALENDAR_MANAGE_SCOPE]
+      }
+    };
+    mockChrome.storage.local = {
+      get: async keys => (typeof keys === 'string' ? { [keys]: localData[keys] } : Object.fromEntries([keys].flat().map(k => [k, localData[k]]))),
+      set: async obj => Object.assign(localData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+    };
+    mockChrome.storage.session = {
+      get: async key => (key === null ? { ...sessionData } : { [key]: sessionData[key] }),
+      set: async obj => Object.assign(sessionData, obj),
+      remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+    };
+    let postAttempts = 0;
+    globalThis.fetch = async () => {
+      postAttempts++;
+      return { ok: false, status: 502, headers: new Map(), json: async () => ({ error: { message: 'Bad Gateway' } }) };
+    };
+    await assert.rejects(() => googleAuth.createDedicatedCalendar('TDTU Schedule'), /HTTP 502/);
+    assert.equal(postAttempts, 1);
+
+    let zeroOptAttempts = 0;
+    await assert.rejects(
+      () => sync.calendarRequest(async () => {
+        zeroOptAttempts++;
+        return { ok: false, status: 503, headers: new Map(), json: async () => ({}) };
+      }, 'primary', 'tok', 'POST', '', {}, undefined, 0),
+      /HTTP 503/
+    );
+    assert.equal(zeroOptAttempts, 1);
+
+    // 3) #72-5(a): checkScheduleFreshness passes isBusy so active sync error '!' badge is preserved when exam-tomorrow clears
+    localData.scheduleAlert = { kind: 'exam-tomorrow', name: 'Old Exam', daysUntil: 1, dateIso: '2026-01-01', ts: 1 };
+    localData.cachedSchedule = { updatedAt: Date.now(), classesUpdatedAt: Date.now(), classes: [], exams: [] };
+    localData.settings.freshnessDays = 7;
+    localData.settings.calendarId = 'primary';
+    localData.settings.upcomingOnly = false;
+    let releaseSyncFetch;
+    let fetchBlocked = false;
+    const syncGate = new Promise(r => { releaseSyncFetch = r; });
+    globalThis.fetch = async (_url, opts) => {
+      if (opts.method === 'GET') {
+        fetchBlocked = true;
+        await syncGate;
+        return { ok: false, status: 403, headers: new Map(), json: async () => ({ error: { message: 'Forbidden' } }) };
+      }
+      return { ok: true, status: 200, headers: new Map(), json: async () => ({}) };
+    };
+    const jobPromise = new Promise(resolve => {
+      getListeners().messageListener({
+        type: 'sync:start',
+        awaitResult: true,
+        kind: 'classWeek',
+        range: { from: '2026-11-09', to: '2026-11-16' },
+        events: [{
+          key: '501042|PPLT|G1|2026-11-09T06:50:00|2026-11-09T09:20:00',
+          subjectKey: '501042|PPLT|G1',
+          body: { summary: 'PPLT', colorId: '1', start: { dateTime: '2026-11-09T06:50:00' }, end: { dateTime: '2026-11-09T09:20:00' } }
+        }]
+      }, { id: 'ext1', url: 'chrome-extension://ext1/popup.html' }, resolve);
+    });
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(fetchBlocked, true);
+    setBadgeText('!');
+    await bg.checkScheduleFreshness();
+    assert.equal(getBadgeText(), '!');
+    releaseSyncFetch();
+    const jobRes = await jobPromise;
+    assert.match(jobRes.error || '', /403/);
+    assert.equal(getBadgeText(), '!');
+
+    // 4) #72-4 & #72-5(b): savedCache preserves concurrent urgent exam badge, and sweepStaleRecheckTabs serializes on recheckTabPersistQueue
+    const todayIso = shared.vietnamDate();
+    const tomorrowIso = shared.offsetCalendarDate(todayIso, 1);
+    const mondayIso = dates.mondayOfIso(todayIso);
+    const sundayIso = shared.offsetCalendarDate(mondayIso, 6);
+    localData.cachedSchedule = {
+      updatedAt: Date.now() - 3600_000,
+      classes: [{ name: 'PPLT', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }],
+      classRanges: [{ from: mondayIso, to: shared.offsetCalendarDate(mondayIso, 7) }],
+      exams: []
+    };
+    localData.scheduleAlert = { kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() };
+    setBadgeText('!');
+
+    sessionData.recheckTabIds = [901];
+    let releaseSweepRemove;
+    const sweepGate = new Promise(r => { releaseSweepRemove = r; });
+    const removedTabs = [];
+    const createdTabs = [];
+    let nextTabId = 950;
+    const origSessionRemove = mockChrome.storage.session.remove;
+    mockChrome.storage.session.remove = async keys => {
+      if (keys === 'recheckTabIds') await sweepGate;
+      return origSessionRemove(keys);
+    };
+    mockChrome.tabs = {
+      query: async () => [],
+      create: async opts => {
+        const tab = { id: ++nextTabId, url: opts.url, status: 'complete' };
+        createdTabs.push(tab);
+        return tab;
+      },
+      get: async id => createdTabs.find(t => t.id === id) || { id, status: 'complete' },
+      update: async id => ({ id }),
+      remove: async id => { removedTabs.push(id); }
+    };
+    let seenDuringScrape = null;
+    mockChrome.scripting = {
+      executeScript: async ({ func }) => {
+        if (func === scrapers.scrapeWeeklyCalendar) {
+          seenDuringScrape = Array.isArray(sessionData.recheckTabIds) ? [...sessionData.recheckTabIds] : [];
+          // Simulate concurrent exam save during collectWeeks (prevCache had exams: [])
+          localData.cachedSchedule.exams = [
+            { key: '136|final|502044||1', name: 'Algo Final', code: '502044', start: `${tomorrowIso}T08:00:00`, end: `${tomorrowIso}T09:30:00`, examKind: 'final' }
+          ];
+          return [{
+            result: {
+              from: mondayIso,
+              last: sundayIso,
+              classes: [{ name: 'PPLT', code: '501042', room: 'F307', group: 'Nhóm 1', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: mondayIso }]
+            }
+          }];
+        }
+        if (func === scrapers.scrapePortalOptions) {
+          return [{ result: { terms: [{ value: '136', label: 'HK1/2026-2027', selected: true }] } }];
+        }
+        return [{ result: null }];
+      }
+    };
+
+    const overlappingSweep = bgRecheck.sweepStaleRecheckTabs();
+    const recheckPromise = bgRecheck.runSilentRecheck({ force: true });
+    await new Promise(r => setTimeout(r, 15));
+    // Re-check must wait on recheckTabPersistQueue before creating tabs while sweep is still deleting stale key
+    assert.equal(createdTabs.length, 0);
+    releaseSweepRemove();
+    await overlappingSweep;
+    const recheckRes = await recheckPromise;
+    assert.equal(recheckRes.status, 'ok');
+    assert.equal(recheckRes.changesCount, 0);
+    assert.deepEqual(seenDuringScrape, [951]);
+    assert.equal(removedTabs.includes(901), true);
+    assert.equal('recheckTabIds' in sessionData, false);
+    // savedCache had the concurrently added tomorrow exam, so clearScheduleAlert preserved '!'
+    assert.equal(getBadgeText(), '!');
+  } finally {
+    mockChrome.identity.launchWebAuthFlow = prevAuth;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+    mockChrome.tabs = prevTabs;
+    mockChrome.scripting = prevScripting;
+    globalThis.fetch = realFetch;
+  }
 });
 

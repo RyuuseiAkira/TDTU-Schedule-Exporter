@@ -8,6 +8,7 @@ import { buildExportableSettings, parseImportedSettings } from './lib/settings.m
 import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
 import { applyLanguage, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
+import { snapshotSettings } from './lib/schedule-ui.mjs';
 import { downloadFile } from './lib/export.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 import { createSubjectsSectionController } from './lib/options-subjects.mjs';
@@ -26,11 +27,38 @@ let lastSavedSnapshot = '';
 let settingsLoaded = false;
 let resetting = false;
 let pendingExternalSettings = null;
+let savingInFlight = 0;
+const deferredExternalKeys = new Map();
+let focusoutArmed = false;
 let saveChain = Promise.resolve();
 let noticeTimer;
 
-function snapshotSettings(s) {
-  return JSON.stringify(toStorageSettings(s));
+function isFormControlFocused() {
+  return Boolean(document.activeElement?.closest?.('input, textarea, select'));
+}
+
+function scheduleDeferredUISync() {
+  if (focusoutArmed || !deferredExternalKeys.size) return;
+  focusoutArmed = true;
+  document.addEventListener('focusout', event => {
+    focusoutArmed = false;
+    if (!deferredExternalKeys.size) return;
+    if (event.relatedTarget?.closest?.('input, textarea, select')) {
+      scheduleDeferredUISync();
+      return;
+    }
+    queueMicrotask(() => {
+      if (!deferredExternalKeys.size) return;
+      if (isFormControlFocused()) {
+        scheduleDeferredUISync();
+        return;
+      }
+      if (!hasPendingSave() && savingInFlight === 0 && !resetting) {
+        deferredExternalKeys.clear();
+        loadIntoUI(SETTINGS);
+      }
+    });
+  }, { once: true });
 }
 
 function cancelPendingSave() {
@@ -158,45 +186,88 @@ function queueSettingsWrite(run) {
 function flushSave({ silent = false, imported } = {}) {
   if (resetting) return Promise.resolve(false);
   cancelPendingSave();
+  savingInFlight++;
   return queueSettingsWrite(async () => {
-    if (!settingsLoaded) {
-      showSettingsNotice(tr('settings.loadFailed'), true);
-      return false;
-    }
-    const prevSnapshot = lastSavedSnapshot;
+    let failed = false;
     try {
-      const current = imported ?? collectCurrentSettings();
-      let mergedExternal = false;
-      if (!imported && pendingExternalSettings) {
-        const baseline = prevSnapshot ? JSON.parse(prevSnapshot) : null;
-        const external = toStorageSettings(sanitizeSettings(pendingExternalSettings));
-        pendingExternalSettings = null;
-        if (baseline) {
-          for (const key of Object.keys(external)) {
-            if (JSON.stringify(current[key]) === JSON.stringify(baseline[key]) &&
-                JSON.stringify(external[key]) !== JSON.stringify(baseline[key])) {
-              current[key] = external[key];
-              mergedExternal = true;
+      if (!settingsLoaded) {
+        showSettingsNotice(tr('settings.loadFailed'), true);
+        return false;
+      }
+      const prevSnapshot = lastSavedSnapshot;
+      const prevDeferred = new Map(deferredExternalKeys);
+      try {
+        const current = imported ?? collectCurrentSettings();
+        let mergedExternal = false;
+        if (!imported) {
+          const baseline = prevSnapshot ? JSON.parse(prevSnapshot) : null;
+          if (baseline && deferredExternalKeys.size) {
+            for (const [key, domBaselineJson] of [...deferredExternalKeys.entries()]) {
+              if (JSON.stringify(current[key]) === domBaselineJson) {
+                current[key] = baseline[key];
+              } else {
+                deferredExternalKeys.delete(key);
+              }
             }
           }
+          if (pendingExternalSettings) {
+            const external = toStorageSettings(sanitizeSettings(pendingExternalSettings));
+            pendingExternalSettings = null;
+            if (baseline) {
+              for (const key of Object.keys(external)) {
+                const currentJson = JSON.stringify(current[key]);
+                const baselineJson = JSON.stringify(baseline[key]);
+                const externalJson = JSON.stringify(external[key]);
+                if (currentJson === baselineJson && externalJson !== baselineJson) {
+                  current[key] = external[key];
+                  mergedExternal = true;
+                  if (!deferredExternalKeys.has(key)) {
+                    deferredExternalKeys.set(key, baselineJson);
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          pendingExternalSettings = null;
+          deferredExternalKeys.clear();
         }
-      } else {
-        pendingExternalSettings = null;
+        // Update before storage.onChanged can refresh the active form.
+        lastSavedSnapshot = snapshotSettings(current);
+        const saved = await saveSettings(current);
+        lastSavedSnapshot = snapshotSettings(saved);
+        if (imported) {
+          deferredExternalKeys.clear();
+          loadIntoUI(SETTINGS);
+        } else if (mergedExternal || deferredExternalKeys.size > 0) {
+          if (!isFormControlFocused() && !hasPendingSave() && savingInFlight <= 1) {
+            deferredExternalKeys.clear();
+            loadIntoUI(SETTINGS);
+          } else {
+            scheduleDeferredUISync();
+          }
+        }
+      } catch {
+        failed = true;
+        lastSavedSnapshot = prevSnapshot;
+        deferredExternalKeys.clear();
+        for (const [k, v] of prevDeferred) deferredExternalKeys.set(k, v);
+        reportDiagnostic('settings.save-failed');
+        showSettingsNotice(tr('settings.saveFailed'), true);
+        return false;
       }
-      // Update before storage.onChanged can refresh the active form.
-      lastSavedSnapshot = snapshotSettings(current);
-      const saved = await saveSettings(current);
-      lastSavedSnapshot = snapshotSettings(saved);
-      if (imported) loadIntoUI(SETTINGS);
-      else if (mergedExternal && !document.activeElement?.closest?.('input, textarea, select')) loadIntoUI(SETTINGS);
-    } catch {
-      lastSavedSnapshot = prevSnapshot;
-      reportDiagnostic('settings.save-failed');
-      showSettingsNotice(tr('settings.saveFailed'), true);
-      return false;
+      if (!silent) showSettingsNotice(tr('settings.saved'));
+      return true;
+    } finally {
+      savingInFlight = Math.max(0, savingInFlight - 1);
+      if (!failed && pendingExternalSettings && !resetting && !hasPendingSave() && savingInFlight === 0) {
+        queueMicrotask(() => {
+          if (pendingExternalSettings && !resetting && !hasPendingSave() && savingInFlight === 0) {
+            flushSave({ silent: true });
+          }
+        });
+      }
     }
-    if (!silent) showSettingsNotice(tr('settings.saved'));
-    return true;
   });
 }
 
@@ -290,6 +361,7 @@ $('reset').addEventListener('click', async () => {
   if (resetting || !confirm(tr('settings.resetConfirm'))) return;
   resetting = true;
   pendingExternalSettings = null;
+  deferredExternalKeys.clear();
   const form = document.querySelector('.wrap');
   form.inert = true;
   cancelPendingSave();
@@ -389,17 +461,18 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
   ext.storage.onChanged.addListener(async (ch, area) => {
     if (area === 'local' && ch.settings) {
       if (resetting) return;
-      if (hasPendingSave()) {
+      const incomingSanitized = sanitizeSettings(ch.settings.newValue);
+      const incomingSnapshot = snapshotSettings(incomingSanitized);
+      if (incomingSnapshot === lastSavedSnapshot) return;
+      if (hasPendingSave() || savingInFlight > 0) {
         pendingExternalSettings = ch.settings.newValue;
         return;
       }
-      const incoming = applyRawSettings(ch.settings.newValue);
+      const incoming = applyRawSettings(incomingSanitized);
       settingsLoaded = true;
-      const incomingSnapshot = snapshotSettings(incoming);
-      if (incomingSnapshot !== lastSavedSnapshot) {
-        lastSavedSnapshot = incomingSnapshot;
-        loadIntoUI(incoming);
-      }
+      lastSavedSnapshot = incomingSnapshot;
+      deferredExternalKeys.clear();
+      loadIntoUI(incoming);
     }
     if (area === 'local' && ch.syncHistory) {
       calendarCtrl.setSyncHistory(Array.isArray(ch.syncHistory.newValue) ? ch.syncHistory.newValue : []);

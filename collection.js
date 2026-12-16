@@ -1,14 +1,15 @@
 // collection.js — dedicated full-tab Automatic Timetable & Exam Collection workspace coordinator.
 import {
   applyRawSettings, autoAssignSubjectColors, colorForClass, dateCutoff, ext, h,
-  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeSettings, saveSettings,
+  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeSettings,
   SETTINGS, toggleSkippedSession, toStorageSettings, vietnamDate
 } from './lib/shared.mjs';
 import { applyLanguage, examCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot, uiIcon } from './lib/icons.mjs';
 import {
-  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, formatAge,
-  hydrateVersionBadges, recoverExpiredSyncJob, wireExportDialog, wireSegmentedKeys
+  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, createLocalSettingsSaver,
+  formatAge, hydrateVersionBadges, recoverExpiredSyncJob, snapshotSettings,
+  wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { findExamClassOverlaps, indexExamClassOverlaps, loadCachedSchedule } from './lib/analytics.mjs';
@@ -78,20 +79,8 @@ async function startWorkspace() {
     return;
   }
   applyRawSettings(stored?.settings);
-  let lastSavedSnapshot = JSON.stringify(toStorageSettings(SETTINGS));
-  const snapshotSettings = s => JSON.stringify(toStorageSettings(s));
-  async function saveLocalSettings(next = SETTINGS) {
-    const prevSnapshot = lastSavedSnapshot;
-    lastSavedSnapshot = snapshotSettings(next);
-    try {
-      const saved = await saveSettings(next);
-      lastSavedSnapshot = snapshotSettings(saved);
-      return saved;
-    } catch (err) {
-      lastSavedSnapshot = prevSnapshot;
-      throw err;
-    }
-  }
+  const settingsSaver = createLocalSettingsSaver(SETTINGS);
+  const saveLocalSettings = next => settingsSaver.save(next);
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
@@ -646,8 +635,8 @@ async function startWorkspace() {
       }
       if (ch.settings) {
         const incomingSnapshot = snapshotSettings(sanitizeSettings(ch.settings.newValue));
-        if (incomingSnapshot === lastSavedSnapshot) return;
-        lastSavedSnapshot = incomingSnapshot;
+        if (incomingSnapshot === settingsSaver.getSnapshot()) return;
+        settingsSaver.setSnapshot(incomingSnapshot);
         if (syncCtrl.isSyncing()) {
           const nextAppearance = sanitizeSettings(ch.settings.newValue);
           SETTINGS.uiTheme = nextAppearance.uiTheme;
@@ -661,7 +650,7 @@ async function startWorkspace() {
         const prevWeeksToCollect = SETTINGS.weeksToCollect;
         previewDiffMap = Object.create(null);
         loadSettings().then(() => {
-          lastSavedSnapshot = snapshotSettings(SETTINGS);
+          settingsSaver.setSnapshot(SETTINGS);
           if (SETTINGS.defaultViewMode !== prevDefaultView) {
             viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
           }

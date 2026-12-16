@@ -2,8 +2,8 @@
 import { PORTAL_URL } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded, isValidIsoDate,
-  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings, saveSettings,
-  schedulePage, SETTINGS, toStorageSettings
+  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings,
+  schedulePage, SETTINGS
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
@@ -11,7 +11,8 @@ import { sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar } from '
 import { buildGoogleEvents, weekRange } from './lib/export.mjs';
 import {
   applyAppearancePrefs, bindExportActions, bindSystemThemeListener, clearActionBadgeIf,
-  fmtShortIso, hydrateVersionBadges, wireExportDialog, wireSegmentedKeys
+  createLocalSettingsSaver, fmtShortIso, hydrateVersionBadges, snapshotSettings,
+  wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule } from './lib/analytics.mjs';
@@ -38,24 +39,8 @@ let isSavingMode = false;
 let selectedDayKey = null;
 let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
-let lastSavedSnapshot = '';
-
-function snapshotSettings(s) {
-  return JSON.stringify(toStorageSettings(s));
-}
-
-async function saveLocalSettings(next = SETTINGS) {
-  const prevSnapshot = lastSavedSnapshot;
-  lastSavedSnapshot = snapshotSettings(next);
-  try {
-    const saved = await saveSettings(next);
-    lastSavedSnapshot = snapshotSettings(saved);
-    return saved;
-  } catch (err) {
-    lastSavedSnapshot = prevSnapshot;
-    throw err;
-  }
-}
+const settingsSaver = createLocalSettingsSaver();
+const saveLocalSettings = next => settingsSaver.save(next);
 
 function visibleData() { return scheduleData.filter(c => !isExcluded(c, null, SETTINGS)); }
 
@@ -322,7 +307,8 @@ function updateWorkflow(stage, { preserveStatus = false } = {}) {
       els.syncGoogleBtn.disabled = !examSchedule.complete || !hasExams || isReadingSchedule || syncCtrl.isRunning();
     } else if (!preserveStatus) {
       if (!scheduleRange) setStatus('error', tr('popup.partialWeek'));
-      else if (!lastOverlapCount) setStatus('success', tr('popup.statusReady'));
+      else if (lastOverlapCount) setStatus('error', tr('popup.conflictStatus'));
+      else setStatus('success', tr('popup.statusReady'));
     }
     els.syncGoogleBtn.textContent = SETTINGS.clientId ? tr('popup.syncGoogleBtn') : tr('popup.connectGoogleBtn');
     $('syncCaption').textContent = SETTINGS.clientId ? tr('popup.syncCaptionConnected') : tr('popup.syncCaptionMissing');
@@ -531,10 +517,10 @@ ext.storage.onChanged.addListener((ch, area) => {
   }
   if (ch.settings) {
     const incomingSnapshot = snapshotSettings(sanitizeSettings(ch.settings.newValue));
-    if (incomingSnapshot === lastSavedSnapshot) return;
-    lastSavedSnapshot = incomingSnapshot;
+    if (incomingSnapshot === settingsSaver.getSnapshot()) return;
+    settingsSaver.setSnapshot(incomingSnapshot);
     loadSettings().then(() => {
-      lastSavedSnapshot = snapshotSettings(SETTINGS);
+      settingsSaver.setSnapshot(SETTINGS);
       applyAppearancePrefs(SETTINGS);
       applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
       renderUpNext();
@@ -575,7 +561,7 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   cachedSchedule = cache;
   scheduleAlert = stored?.scheduleAlert || null;
   applyRawSettings(stored?.settings);
-  lastSavedSnapshot = snapshotSettings(SETTINGS);
+  settingsSaver.setSnapshot(SETTINGS);
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
