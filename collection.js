@@ -604,7 +604,7 @@ async function startWorkspace() {
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (runner.isCollecting() || els.exportDialog.open || els.vaultUnlockDialog?.open) return;
-    if (!els.colorPopover.hidden || !els.gridInspectPopover.hidden) return;
+    if (colorPopover.isOpen() || gridInspector.isOpen()) return;
     const target = event.target;
     if (target?.closest?.('input, textarea, select, [contenteditable], dialog, [role="dialog"]')) return;
     if (event.key === '[') {

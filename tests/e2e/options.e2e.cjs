@@ -222,11 +222,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     checks++;
 
     // 9. Two-step Manage synced events (Scan -> Remove synced events)
-    page.once('dialog', d => d.accept());
     await page.locator('#scanPurgeBtn').click();
     await page.locator('#executePurgeBtn').waitFor({ state: 'visible' });
     assert.match(await page.locator('#executePurgeBtn').innerText(), /Remove 4 synced events/);
     await page.locator('#executePurgeBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#confirmDialogConfirmBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
     await page.locator('#purgeStatus').filter({ hasText: 'Removed 4 synced event(s)' }).waitFor();
     assert.equal(await page.locator('#executePurgeBtn').isVisible(), false);
     checks++;
@@ -302,8 +305,17 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     }
     await page.locator('#lockPortalVaultBtn').click();
     await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
-    page.once('dialog', d => d.accept());
     await page.locator('#clearPortalLoginBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
+    assert.notEqual(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    await page.locator('#clearPortalLoginBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#confirmDialogConfirmBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
     await page.locator('#calendarId').fill('tdtu-race@group.calendar.google.com');
@@ -338,8 +350,17 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'true');
     await page.locator('#togglePortalPassword').click();
     assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'text');
-    page.once('dialog', d => d.accept());
     await page.locator('#reset').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
+    assert.notEqual(await page.evaluate(() => localStorage.getItem('portalVault')), null);
+    await page.locator('#reset').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#confirmDialogConfirmBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
     assert.equal(await page.locator('#autoPortalLogin').isChecked(), false);
@@ -560,8 +581,11 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
         return remove(key);
       };
     });
-    page.once('dialog', dialog => dialog.accept());
     await page.locator('#reset').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'visible' });
+    assert(await page.locator('#confirmDialogCancelBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#confirmDialogConfirmBtn').click();
+    await page.locator('#confirmDialog').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => Boolean(window.finishSettingsReset));
     assert.equal(await page.locator('.wrap').evaluate(form => form.inert), true);
     await page.evaluate(() => {

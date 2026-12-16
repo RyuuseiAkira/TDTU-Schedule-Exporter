@@ -211,27 +211,21 @@ test('Task 4: schedule-ui formatters, color dot, export binder, version badges, 
     });
     assert.equal(noCodeBtn.disabled, true);
 
-    // wireExportDialog Tab trap skips [hidden] buttons
+    // wireExportDialog opens modal, focuses primaryBtn, and restores trigger focus on close
     const triggerBtn = makeEl('button');
     const icsBtn = makeEl('button');
     const csvBtn = makeEl('button');
     const pngBtn = makeEl('button');
     pngBtn.hidden = true; // exam mode hides PNG even without disabled
-    const queriedSelectors = [];
     const dialog = makeEl('dialog');
     dialog.showModal = () => {};
     dialog.close = () => { dialog.dispatch('close'); };
-    dialog.querySelectorAll = sel => {
-      queriedSelectors.push(sel);
-      return sel === 'button:not(:disabled):not([hidden])' ? [icsBtn, csvBtn] : [icsBtn, csvBtn, pngBtn];
-    };
+    dialog.getBoundingClientRect = () => ({ left: 100, right: 300, top: 100, bottom: 300 });
     const modal = scheduleUi.wireExportDialog({ dialog, trigger: triggerBtn, primaryBtn: icsBtn });
     modal.open();
-    doc.activeElement = csvBtn;
-    const tabEvt = dialog.dispatch('keydown', { key: 'Tab', shiftKey: false });
-    assert.equal(tabEvt.defaultPrevented, true);
     assert.equal(doc.activeElement, icsBtn);
-    assert.equal(queriedSelectors.includes('button:not(:disabled):not([hidden])'), true);
+    dialog.close();
+    assert.equal(doc.activeElement, triggerBtn);
 
     // bindExportActions
     const statusCalls = [];
@@ -307,7 +301,7 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
       tagName: tag,
       attrs: Object.create(null),
       children: [],
-      style: {},
+      style: { setProperty(k, v) { this[k] = String(v); } },
       hidden: false,
       isConnected: true,
       offsetWidth: 260,
@@ -341,7 +335,12 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
       },
       getBoundingClientRect: () => ({ left: 40, top: 40, right: 60, bottom: 60 }),
       focus() { doc.activeElement = this; },
-      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        (listeners[type] ||= []).push(fn);
+        if (signal) signal.addEventListener('abort', () => { listeners[type] = (listeners[type] || []).filter(f => f !== fn); }, { once: true });
+      },
       removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter(f => f !== fn); },
       dispatch(type, evt = {}) {
         const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...evt };
@@ -361,9 +360,17 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
   const doc = {
     activeElement: null,
     createElement: tag => makeMockNode(tag),
-    addEventListener(type, fn, capture) { (docListeners[type] ||= []).push({ fn, capture: Boolean(capture) }); },
-    removeEventListener(type, fn, capture) {
-      docListeners[type] = (docListeners[type] || []).filter(entry => entry.fn !== fn || entry.capture !== Boolean(capture));
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const signal = typeof opts === 'object' ? opts?.signal : undefined;
+      if (signal?.aborted) return;
+      const entry = { fn, capture };
+      (docListeners[type] ||= []).push(entry);
+      if (signal) signal.addEventListener('abort', () => { docListeners[type] = (docListeners[type] || []).filter(e => e !== entry); }, { once: true });
+    },
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      docListeners[type] = (docListeners[type] || []).filter(entry => entry.fn !== fn || entry.capture !== capture);
     },
     dispatch(type, evt = {}) {
       for (const entry of [...(docListeners[type] || [])]) entry.fn(evt);
@@ -372,7 +379,12 @@ test('Task 4: color-popover preserves focus on DOM rebuild, auto-closes on scrol
   const win = {
     innerWidth: 800,
     innerHeight: 600,
-    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    addEventListener(type, fn, opts) {
+      const signal = typeof opts === 'object' ? opts?.signal : undefined;
+      if (signal?.aborted) return;
+      (winListeners[type] ||= []).push(fn);
+      if (signal) signal.addEventListener('abort', () => { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn); }, { once: true });
+    },
     removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn); },
     dispatch(type, evt = {}) {
       for (const fn of [...(winListeners[type] || [])]) fn(evt);
@@ -567,9 +579,17 @@ test('v8 Task 2: attachFloatingPopover clamps bottom viewport (top + height <= v
   const docListeners = {};
   const winListeners = {};
   globalThis.document = {
-    addEventListener(type, fn, capture) { (docListeners[type] ||= []).push({ fn, capture: Boolean(capture) }); },
-    removeEventListener(type, fn, capture) {
-      docListeners[type] = (docListeners[type] || []).filter(e => e.fn !== fn || e.capture !== Boolean(capture));
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const signal = typeof opts === 'object' ? opts?.signal : undefined;
+      if (signal?.aborted) return;
+      const entry = { fn, capture };
+      (docListeners[type] ||= []).push(entry);
+      if (signal) signal.addEventListener('abort', () => { docListeners[type] = (docListeners[type] || []).filter(e => e !== entry); }, { once: true });
+    },
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      docListeners[type] = (docListeners[type] || []).filter(e => e.fn !== fn || e.capture !== capture);
     }
   };
   globalThis.window = {
@@ -577,7 +597,12 @@ test('v8 Task 2: attachFloatingPopover clamps bottom viewport (top + height <= v
     innerHeight: 500,
     scrollX: 0,
     scrollY: 0,
-    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    addEventListener(type, fn, opts) {
+      const signal = typeof opts === 'object' ? opts?.signal : undefined;
+      if (signal?.aborted) return;
+      (winListeners[type] ||= []).push(fn);
+      if (signal) signal.addEventListener('abort', () => { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn); }, { once: true });
+    },
     removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn); }
   };
 
@@ -877,4 +902,245 @@ test('schedule-ui createLocalSettingsSaver tracks snapshot and rolls back on wri
   mockChrome.storage.local.set = async () => { throw new Error('disk full'); };
   await assert.rejects(() => saver.save({ ...settings.SETTINGS, automaticTimetable: false }), /disk full/);
   assert.equal(saver.getSnapshot(), afterSaveSnap);
+});
+
+test('v9 Task 2: wireExportDialog uses drag-safe light dismiss fallback and removes manual Tab trap', async () => {
+  const { scheduleUi } = await modPromise;
+  const prevDoc = globalThis.document;
+
+  function makeSignalTarget() {
+    const listeners = new Map();
+    return {
+      listeners,
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type, evt = {}) {
+        const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...evt };
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+        return event;
+      }
+    };
+  }
+
+  const doc = { activeElement: null };
+  globalThis.document = doc;
+  try {
+    const trigger = { disabled: false, hidden: false, focusCount: 0, focus() { this.focusCount++; doc.activeElement = this; } };
+    const primaryBtn = { focusCount: 0, focus() { this.focusCount++; doc.activeElement = this; } };
+    let closeCount = 0;
+    const dialog = Object.assign(makeSignalTarget(), {
+      open: false,
+      showModal() { this.open = true; },
+      close() { closeCount++; this.open = false; this.dispatch('close'); },
+      getBoundingClientRect: () => ({ left: 100, right: 300, top: 100, bottom: 300 })
+    });
+
+    const modal = scheduleUi.wireExportDialog({ dialog, trigger, primaryBtn });
+    modal.open();
+    assert.equal(dialog.open, true);
+    assert.equal(doc.activeElement, primaryBtn);
+
+    // Drag-out protection: pointerdown inside -> pointerup outside -> click outside must NOT close
+    dialog.dispatch('pointerdown', { target: dialog, clientX: 150, clientY: 150 });
+    dialog.dispatch('pointerup', { target: dialog, clientX: 20, clientY: 150 });
+    dialog.dispatch('click', { target: dialog, clientX: 20, clientY: 150 });
+    assert.equal(closeCount, 0, 'drag-out from inside dialog to backdrop must not close');
+    assert.equal(dialog.open, true);
+
+    // True outside pointerdown + outside pointerup MUST close and restore focus to trigger
+    dialog.dispatch('pointerdown', { target: dialog, clientX: 20, clientY: 150 });
+    dialog.dispatch('pointerup', { target: dialog, clientX: 20, clientY: 150 });
+    assert.equal(closeCount, 1, 'backdrop click (pointerdown + pointerup outside) must close dialog');
+    assert.equal(dialog.open, false);
+    assert.equal(trigger.focusCount, 1);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('v9 Task 2: createConfirmDialog resolves confirm/cancel/Escape, resets returnValue, and focuses Cancel', async () => {
+  const { scheduleUi } = await modPromise;
+  assert.equal(typeof scheduleUi.createConfirmDialog, 'function', 'schedule-ui.mjs must export createConfirmDialog');
+
+  const prevDoc = globalThis.document;
+  const doc = { activeElement: null };
+  globalThis.document = doc;
+
+  function makeDialog() {
+    const listeners = new Map();
+    return {
+      open: false,
+      returnValue: '',
+      listeners,
+      showModal() { this.open = true; },
+      close(val) {
+        if (val !== undefined) this.returnValue = String(val);
+        this.open = false;
+        this.dispatch('close');
+      },
+      getBoundingClientRect: () => ({ left: 100, right: 300, top: 100, bottom: 300 }),
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
+      },
+      dispatch(type, evt = {}) {
+        const event = { target: this, ...evt };
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+        return event;
+      }
+    };
+  }
+
+  try {
+    const dialog = makeDialog();
+    const titleEl = { textContent: '' };
+    const messageEl = { textContent: '' };
+    const confirmClasses = new Set();
+    const confirmBtn = {
+      textContent: '',
+      classList: {
+        toggle(cls, force) { if (force) confirmClasses.add(cls); else confirmClasses.delete(cls); }
+      }
+    };
+    const cancelBtn = { focusCount: 0, focus() { this.focusCount++; doc.activeElement = this; } };
+
+    const modal = scheduleUi.createConfirmDialog({ dialog, titleEl, messageEl, confirmBtn, cancelBtn });
+
+    // 1) Confirm resolves true and resets returnValue
+    const p1 = modal.confirm({ title: 'Reset', message: 'Reset all?', confirmLabel: 'Restore defaults' });
+    assert.equal(dialog.open, true);
+    assert.equal(titleEl.textContent, 'Reset');
+    assert.equal(messageEl.textContent, 'Reset all?');
+    assert.equal(confirmBtn.textContent, 'Restore defaults');
+    assert.equal(doc.activeElement, cancelBtn);
+    dialog.returnValue = 'confirm';
+    dialog.close();
+    assert.equal(await p1, true);
+    assert.equal(dialog.returnValue, '');
+
+    // 2) Cancel resolves false and resets returnValue
+    const p2 = modal.confirm({ title: 'Delete', message: 'Delete login?' });
+    assert.equal(doc.activeElement, cancelBtn);
+    dialog.returnValue = 'cancel';
+    dialog.close();
+    assert.equal(await p2, false);
+    assert.equal(dialog.returnValue, '');
+
+    // 3) Escape (empty returnValue) resolves false
+    const p3 = modal.confirm({ title: 'Purge', message: 'Delete events?' });
+    dialog.dispatch('cancel');
+    dialog.returnValue = '';
+    dialog.close();
+    assert.equal(await p3, false);
+    assert.equal(dialog.returnValue, '');
+    assert.equal(dialog.listeners.get('close')?.size || 0, 0, 'AbortController must remove listeners after close');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('v9 Task 2: attachFloatingPopover drives native Popover API and cleans up scroll/resize via AbortController', async () => {
+  const { scheduleUi } = await modPromise;
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+
+  const docListeners = new Map();
+  const winListeners = new Map();
+  function bindWithSignal(map, type, fn, opts) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const signal = typeof opts === 'object' ? opts?.signal : undefined;
+    if (signal?.aborted) return;
+    const entry = { fn, capture };
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(entry);
+    if (signal) signal.addEventListener('abort', () => map.get(type)?.delete(entry), { once: true });
+  }
+
+  globalThis.document = {
+    addEventListener(type, fn, opts) { bindWithSignal(docListeners, type, fn, opts); },
+    removeEventListener(type, fn) {
+      for (const e of docListeners.get(type) || []) if (e.fn === fn) docListeners.get(type).delete(e);
+    }
+  };
+  globalThis.window = {
+    innerWidth: 800,
+    innerHeight: 600,
+    scrollX: 0,
+    scrollY: 0,
+    addEventListener(type, fn, opts) { bindWithSignal(winListeners, type, fn, opts); },
+    removeEventListener(type, fn) {
+      for (const e of winListeners.get(type) || []) if (e.fn === fn) winListeners.get(type).delete(e);
+    }
+  };
+
+  try {
+    let popoverOpen = false;
+    let showCalls = 0;
+    let hideCalls = 0;
+    const popListeners = new Map();
+    const popover = {
+      offsetWidth: 260,
+      offsetHeight: 110,
+      style: { left: '', top: '' },
+      showPopover() { showCalls++; popoverOpen = true; },
+      hidePopover() { hideCalls++; popoverOpen = false; },
+      matches(sel) { return sel === ':popover-open' ? popoverOpen : false; },
+      contains: () => false,
+      addEventListener(type, fn, opts) { bindWithSignal(popListeners, type, fn, opts); },
+      dispatch(type, evt = {}) {
+        for (const e of [...(popListeners.get(type) || [])]) e.fn(evt);
+      }
+    };
+
+    const closeArgs = [];
+    const fp = scheduleUi.attachFloatingPopover({
+      popover,
+      onClose: restoreFocus => closeArgs.push(restoreFocus)
+    });
+    assert.equal(typeof fp.open, 'function', 'attachFloatingPopover must return open()');
+    assert.equal(typeof fp.close, 'function', 'attachFloatingPopover must return close()');
+    assert.equal(typeof fp.isOpen, 'function', 'attachFloatingPopover must return isOpen()');
+
+    const anchor = { getBoundingClientRect: () => ({ left: 40, top: 40, right: 80, bottom: 70 }) };
+    fp.open(anchor);
+    assert.equal(showCalls, 1);
+    assert.equal(fp.isOpen(), true);
+    assert.equal(docListeners.get('click')?.size || 0, 0, 'native popover must not attach document click listener');
+    assert.equal(docListeners.get('scroll')?.size || 0, 1);
+    assert.equal(winListeners.get('resize')?.size || 0, 1);
+
+    // Native toggle close (e.g. Escape) invokes onClose(true) and aborts scroll/resize listeners
+    for (const e of [...(docListeners.get('keydown') || [])]) e.fn({ key: 'Escape', defaultPrevented: false });
+    popoverOpen = false;
+    popover.dispatch('toggle', { oldState: 'open', newState: 'closed' });
+    assert.deepEqual(closeArgs, [true]);
+    assert.equal(fp.isOpen(), false);
+    assert.equal(docListeners.get('scroll')?.size || 0, 0, 'scroll listener must be removed on toggle close');
+    assert.equal(winListeners.get('resize')?.size || 0, 0, 'resize listener must be removed on toggle close');
+
+    // Programmatic open -> close calls hidePopover() and ignores subsequent queued toggle event
+    fp.open(anchor);
+    assert.equal(showCalls, 2);
+    fp.close();
+    assert.equal(hideCalls, 1);
+    popover.dispatch('toggle', { oldState: 'open', newState: 'closed' });
+    assert.equal(closeArgs.length, 1, 'programmatic close must not re-fire onClose on queued toggle');
+
+    fp.destroy();
+    assert.equal(popListeners.get('toggle')?.size || 0, 0, 'destroy must remove toggle listener');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

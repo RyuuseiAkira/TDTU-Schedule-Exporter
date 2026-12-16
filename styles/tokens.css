@@ -140,13 +140,13 @@ html{scrollbar-width:thin;scrollbar-color:var(--border-strong) var(--bg-canvas)}
 html:has(.format-dialog[open]){overflow:hidden}
 
 /* Shared inline subject color picker popover */
-.color-popover{position:fixed;z-index:30;padding:12px 14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);box-shadow:var(--shadow-popover);width:min(272px,calc(100vw - 24px))}
+.color-popover{position:fixed;inset:auto;margin:0;padding:12px 14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);color:var(--ink);box-shadow:var(--shadow-popover);width:min(272px,calc(100vw - 24px))}
 .color-popover-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:12px;font-weight:600;color:var(--ink)}
 .color-popover-close{width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--ink-muted);display:grid;place-items:center}
 .color-popover-close:hover{background:var(--bg-elevated);color:var(--ink)}
 .color-popover-close .ui-icon{width:15px;height:15px}
 .color-popover-grid{display:flex;flex-wrap:wrap;gap:8px}
-.color-swatch{width:26px;height:26px;padding:0;border:2px solid transparent;border-radius:50%;transition:transform 120ms,border-color 120ms}
+.color-swatch{width:26px;height:26px;padding:0;border:2px solid transparent;border-radius:50%;background:var(--swatch-color);transition:transform 120ms,border-color 120ms}
 .color-swatch:hover{transform:scale(1.12)}
 .color-swatch[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 3px var(--bg-surface) inset,0 0 0 1px var(--focus-ring)}
 

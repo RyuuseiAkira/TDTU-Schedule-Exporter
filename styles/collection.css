@@ -286,7 +286,8 @@ button.week-day[aria-pressed=true] .week-day-dot{background:var(--accent-ink)}
 .grid-block-meta .badge.room{background:var(--bg-surface);border:1px solid var(--border-subtle);color:var(--ink);font-weight:600}
 
 /* Floating Grid Block Inspector Popover */
-.grid-inspect-popover{position:fixed;z-index:29;width:min(340px,calc(100vw - 20px));max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);overflow:auto;padding:14px 15px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);color:var(--ink);box-shadow:var(--shadow-popover);display:flex;flex-direction:column;gap:10px}
+.grid-inspect-popover{position:fixed;inset:auto;margin:0;width:min(340px,calc(100vw - 20px));max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);overflow:auto;padding:14px 15px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-surface);color:var(--ink);box-shadow:var(--shadow-popover);flex-direction:column;gap:10px}
+.grid-inspect-popover:popover-open{display:flex}
 .grid-inspect-head{display:flex;align-items:flex-start;gap:10px}
 .grid-inspect-dot{width:10px;height:10px;border-radius:50%;margin-top:4px;flex:none;background:var(--subject-color,var(--accent))}
 .grid-inspect-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}

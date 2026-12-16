@@ -390,7 +390,15 @@
   </section>
 </div>
 <footer class="settings-ambience"><span>Miku Helper</span><a href="https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter" target="_blank" rel="noopener noreferrer">GitHub →</a></footer>
-<div id="saved" role="status" aria-live="polite"><span data-i18n="settings.saved">Saved ✓</span></div>
+<div id="saved" class="saved" popover="manual" role="status" aria-live="polite"></div>
+<dialog id="confirmDialog" class="format-dialog confirm-dialog" closedby="any" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMsg">
+  <h2 id="confirmDialogTitle"></h2>
+  <p id="confirmDialogMsg"></p>
+  <form method="dialog" class="confirm-dialog-actions">
+    <button type="submit" id="confirmDialogCancelBtn" class="format-cancel" value="cancel" autofocus data-i18n="common.cancel">Cancel</button>
+    <button type="submit" id="confirmDialogConfirmBtn" class="btn btn-danger" value="confirm" data-i18n="common.confirm">Confirm</button>
+  </form>
+</dialog>
 <script type="module" src="options.js"></script>
 </body>
 </html>

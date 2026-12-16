@@ -8,7 +8,7 @@ import { buildExportableSettings, parseImportedSettings } from './lib/settings.m
 import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
 import { applyLanguage, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
-import { snapshotSettings } from './lib/schedule-ui.mjs';
+import { createConfirmDialog, snapshotSettings } from './lib/schedule-ui.mjs';
 import { downloadFile } from './lib/export.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 import { createSubjectsSectionController } from './lib/options-subjects.mjs';
@@ -103,13 +103,30 @@ function hasPendingSave() {
 }
 
 function showSettingsNotice(message, error = false) {
+  const el = $('saved');
   clearTimeout(noticeTimer);
-  $('saved').textContent = message;
-  $('saved').classList.toggle('error', error);
-  $('saved').classList.add('show');
-  markUIFeedback($('saved'));
-  noticeTimer = setTimeout(() => $('saved').classList.remove('show'), error ? 6000 : 1600);
+  el.textContent = message;
+  el.classList.toggle('error', error);
+  if (typeof el.showPopover === 'function' && !el.matches?.(':popover-open')) {
+    try { el.showPopover(); } catch {}
+  }
+  el.classList.add('show');
+  markUIFeedback(el);
+  noticeTimer = setTimeout(() => {
+    el.classList.remove('show');
+    if (typeof el.hidePopover === 'function' && el.matches?.(':popover-open')) {
+      try { el.hidePopover(); } catch {}
+    }
+  }, error ? 6000 : 1600);
 }
+
+const confirmDialog = createConfirmDialog({
+  dialog: $('confirmDialog'),
+  titleEl: $('confirmDialogTitle'),
+  messageEl: $('confirmDialogMsg'),
+  confirmBtn: $('confirmDialogConfirmBtn'),
+  cancelBtn: $('confirmDialogCancelBtn')
+});
 
 const clientIdReveal = bindSecretReveal({
   input: $('clientId'),
@@ -147,13 +164,15 @@ const portalCtrl = createPortalSectionController({
   cancelPendingSave,
   hasPendingSave,
   showNotice: showSettingsNotice,
-  passwordReveal: portalPassReveal
+  passwordReveal: portalPassReveal,
+  confirmAction: confirmDialog.confirm
 });
 
 const calendarCtrl = createCalendarSectionController({
   scheduleSave: save,
   flushSave,
-  showNotice: showSettingsNotice
+  showNotice: showSettingsNotice,
+  confirmAction: confirmDialog.confirm
 });
 
 const appearanceCtrl = createAppearanceSectionController({
@@ -388,7 +407,13 @@ $('importSettingsFile').addEventListener('change', async event => {
 });
 
 $('reset').addEventListener('click', async () => {
-  if (resetting || !confirm(tr('settings.resetConfirm'))) return;
+  if (resetting) return;
+  const confirmed = await confirmDialog.confirm({
+    title: tr('settings.resetTitle'),
+    message: tr('settings.resetConfirm'),
+    confirmLabel: tr('settings.resetBtn')
+  });
+  if (!confirmed || resetting) return;
   resetting = true;
   pendingExternalSettings = null;
   deferredExternalKeys.clear();

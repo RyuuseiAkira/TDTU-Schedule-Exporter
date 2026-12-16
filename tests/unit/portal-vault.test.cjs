@@ -311,9 +311,12 @@ test('createVaultUnlockDialog handles empty PIN, non-PIN error, backdrop click, 
     const listeners = new Map();
     return {
       listeners,
-      addEventListener(type, fn) {
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
         if (!listeners.has(type)) listeners.set(type, new Set());
         listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
       },
       removeEventListener(type, fn) {
         listeners.get(type)?.delete(fn);
@@ -376,15 +379,16 @@ test('createVaultUnlockDialog handles empty PIN, non-PIN error, backdrop click, 
       assert.equal(env.submitBtn.disabled, false);
       assert.equal(env.dialog.open, true);
 
-      // Click inside rect does NOT close
-      await env.dialog.emit('click', { target: env.dialog, clientX: 150, clientY: 150 });
+      // Pointer inside rect does NOT close
+      await env.dialog.emit('pointerdown', { target: env.dialog, clientX: 150, clientY: 150 });
+      await env.dialog.emit('pointerup', { target: env.dialog, clientX: 150, clientY: 150 });
       assert.equal(env.dialog.open, true);
 
-      // Backdrop click outside rect resolves false and restores focus
-      await env.dialog.emit('click', { target: env.dialog, clientX: 20, clientY: 150 });
+      // Backdrop pointerdown + pointerup outside rect resolves false and closes dialog
+      await env.dialog.emit('pointerdown', { target: env.dialog, clientX: 20, clientY: 150 });
+      await env.dialog.emit('pointerup', { target: env.dialog, clientX: 20, clientY: 150 });
       assert.equal(await pending, false);
       assert.equal(env.dialog.open, false);
-      assert.equal(env.prevFocusTarget.focusCalls, 1);
     } finally {
       env.restore();
     }
@@ -429,4 +433,79 @@ test('createVaultUnlockDialog handles empty PIN, non-PIN error, backdrop click, 
       env.restore();
     }
   }
+});
+
+test('v9 Task 2: createVaultUnlockDialog cleans up all listeners via AbortController and ignores drag-out clicks', async () => {
+  const { dialog: dialogMod } = await modPromise;
+
+  function makeSignalTarget(extra = {}) {
+    const listeners = new Map();
+    return {
+      listeners,
+      listenerCount() {
+        let total = 0;
+        for (const set of listeners.values()) total += set.size;
+        return total;
+      },
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      async emit(type, event = {}) {
+        for (const fn of [...(listeners.get(type) || [])]) {
+          await fn(event);
+        }
+      },
+      ...extra
+    };
+  }
+
+  const input = makeSignalTarget({ value: '', disabled: false, hidden: false, focus() {} });
+  const submitBtn = makeSignalTarget({ disabled: false, hidden: false });
+  const manualBtn = makeSignalTarget({ disabled: false, hidden: false });
+  const form = makeSignalTarget();
+  const errorEl = { textContent: '', hidden: true };
+  const dialog = makeSignalTarget({
+    open: false,
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    getBoundingClientRect: () => ({ left: 100, right: 300, top: 100, bottom: 300 })
+  });
+
+  const ctl = dialogMod.createVaultUnlockDialog({ dialog, form, input, errorEl, submitBtn, manualBtn });
+
+  // 1) Drag-out from inside dialog to backdrop must NOT dismiss; outside pointerdown + pointerup DOES dismiss and cleans all listeners
+  const ac1 = new AbortController();
+  const p1 = ctl.requestUnlock(ac1.signal);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.listeners.get('keydown')?.size || 0, 0, 'manual Tab keydown trap must be removed');
+
+  await dialog.emit('pointerdown', { target: dialog, clientX: 150, clientY: 150 });
+  await dialog.emit('pointerup', { target: dialog, clientX: 20, clientY: 150 });
+  await dialog.emit('click', { target: dialog, clientX: 20, clientY: 150 });
+  assert.equal(dialog.open, true, 'drag-out must not close vault unlock dialog');
+
+  await dialog.emit('pointerdown', { target: dialog, clientX: 20, clientY: 150 });
+  await dialog.emit('pointerup', { target: dialog, clientX: 20, clientY: 150 });
+  assert.equal(await p1, false);
+  assert.equal(dialog.open, false);
+  assert.equal(form.listenerCount(), 0);
+  assert.equal(manualBtn.listenerCount(), 0);
+  assert.equal(dialog.listenerCount(), 0);
+
+  // 2) External AbortSignal cleans up all listeners via internal AbortController
+  const ac2 = new AbortController();
+  const p2 = ctl.requestUnlock(ac2.signal);
+  assert.equal(dialog.open, true);
+  ac2.abort();
+  assert.equal(await p2, false);
+  assert.equal(form.listenerCount(), 0);
+  assert.equal(manualBtn.listenerCount(), 0);
+  assert.equal(dialog.listenerCount(), 0);
 });

@@ -90,19 +90,19 @@
   </div>
 </main>
 
-<div id="colorPopover" class="color-popover" role="dialog" aria-modal="false" aria-labelledby="colorPopoverTitle" hidden>
+<dialog id="colorPopover" class="color-popover" popover="auto" aria-labelledby="colorPopoverTitle">
   <div class="color-popover-head">
     <span id="colorPopoverTitle" data-i18n="collection.chooseColor">Choose a color</span>
     <button type="button" id="colorPopoverClose" class="color-popover-close" data-i18n-aria-label="common.cancel" aria-label="Cancel"><span data-icon="close" aria-hidden="true"></span></button>
   </div>
   <div id="colorPopoverGrid" class="color-popover-grid" role="group" data-i18n-aria-label="collection.chooseColor" aria-label="Choose a color"></div>
-</div>
+</dialog>
 
-<dialog id="exportDialog" class="format-dialog" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
+<dialog id="exportDialog" class="format-dialog" closedby="any" aria-labelledby="exportDialogTitle" aria-describedby="exportDialogHint">
   <h2 id="exportDialogTitle" data-i18n="dialog.title">Choose a download format</h2>
   <p id="exportDialogHint" data-i18n="dialog.hintWeek">Includes all eligible classes for the week, not just the day you are viewing.</p>
   <div class="format-options">
-    <button type="button" id="exportICS" class="format-option"><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
+    <button type="button" id="exportICS" class="format-option" autofocus><span class="format-badge">ICS</span><span><strong data-i18n="dialog.icsTitle">Calendar file</strong><small>Google Calendar, Apple, Outlook</small></span><span aria-hidden="true">↓</span></button>
     <button type="button" id="exportExcel" class="format-option"><span class="format-badge csv">CSV</span><span><strong data-i18n="dialog.csvTitle">Spreadsheet</strong><small>Excel, Google Sheets</small></span><span aria-hidden="true">↓</span></button>
     <button type="button" id="exportPNG" class="format-option"><span class="format-badge png">PNG</span><span><strong data-i18n="dialog.pngTitle">Timetable image</strong><small>2x PNG</small></span><span aria-hidden="true">↓</span></button>
   </div>

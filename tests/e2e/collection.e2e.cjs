@@ -116,12 +116,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.screenshot({ path: path.join(outDir, 'collection-grid-inspect-1100.png') });
     await page.keyboard.press('Escape');
     await page.locator('#gridInspectPopover').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.querySelectorAll('.review-week-body')[1]?.querySelector('.grid-block')?.contains(document.activeElement));
 
     await secondWeek.locator('.grid-block').first().click();
     await page.locator('#gridInspectColorBtn').click();
     await page.locator('#colorPopover').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     await page.locator('#colorPopover').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.querySelectorAll('.review-week-body')[1]?.querySelector('.grid-block .agenda-color-btn') === document.activeElement);
     await secondWeek.locator('.grid-block').first().click();
     await page.locator('#gridInspectSkipBtn').click();
     await page.locator('#skippedSessionsBar').waitFor({ state: 'visible' });
@@ -269,7 +271,16 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.keyboard.press('Tab');
     assert(await page.locator('#exportDialog .format-cancel').evaluate(el => el === document.activeElement));
     await page.keyboard.press('Tab');
-    assert(await page.locator('#exportICS').evaluate(el => el === document.activeElement));
+    assert(await page.evaluate(() => {
+      const dlg = document.querySelector('#exportDialog');
+      return document.activeElement === document.body || dlg.contains(document.activeElement);
+    }), 'Native modal <dialog> must keep background inert on Tab past last control');
+    // Backdrop click light-dismisses #exportDialog and restores focus to #downloadAllBtn
+    await page.mouse.click(5, 5);
+    await page.locator('#exportDialog').waitFor({ state: 'hidden' });
+    assert(await page.locator('#downloadAllBtn').evaluate(el => el === document.activeElement));
+    await page.locator('#downloadAllBtn').click();
+    await page.locator('#exportDialog').waitFor({ state: 'visible' });
     const colExamIcsWait = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('#exportICS').click();
     const colExamIcs = await colExamIcsWait;
@@ -346,10 +357,12 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.keyboard.press('Tab');
     assert(await page.locator('#vaultUnlockManual').evaluate(el => el === document.activeElement));
     await page.keyboard.press('Tab');
-    assert(await page.locator('#vaultUnlockPin').evaluate(el => el === document.activeElement));
+    assert(await page.evaluate(() => {
+      const dlg = document.querySelector('#vaultUnlockDialog');
+      return document.activeElement === document.body || dlg.contains(document.activeElement);
+    }), 'Native modal <dialog> must keep background inert on Tab past last control');
     await page.keyboard.press('Shift+Tab');
     assert(await page.locator('#vaultUnlockManual').evaluate(el => el === document.activeElement));
-    await page.keyboard.press('Tab');
     await noOverflow();
     await page.screenshot({ path: path.join(outDir, 'collection-vault-unlock-1100.png'), fullPage: true });
     await page.locator('#vaultUnlockPin').fill('0000');
