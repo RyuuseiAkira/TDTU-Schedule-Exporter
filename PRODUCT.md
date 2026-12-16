@@ -16,7 +16,7 @@ Read TDTU weekly timetables and exam schedules locally from live portal pages, l
 
 ## Positioning
 
-A zero-server, strictly local MV3 extension (`v2.1.5`, Schema v6) built specifically for TDTU's portal quirks: it automates 1–20 week class collection (with semester & arbitrary start-week selection) and multi-tab exam collection across Student Portal SSO sign-in (with an optional local AES-GCM-256 vault), teaching-quality survey redirects, rowspan timetable grids, and New Year rollovers, then runs a two-phase (`plan` -> `apply`) non-destructive `PATCH` Google Calendar sync with `extendedProperties.private` ownership, same-week reschedule preservation, Vietnam-timezone (`UTC+7`) upcoming cutoffs, and safe range-/term-bounded stale cleanup.
+A zero-server, strictly local MV3 extension (`v2.1.6`, Schema v6) built specifically for TDTU's portal quirks: it automates 1–20 week class collection (with semester & arbitrary start-week selection) and multi-tab exam collection across Student Portal SSO sign-in (with an optional local AES-GCM-256 vault), teaching-quality survey redirects, rowspan timetable grids, and New Year rollovers, then runs a two-phase (`plan` -> `apply`) non-destructive `PATCH` Google Calendar sync with `extendedProperties.private` ownership, same-week reschedule preservation, Vietnam-timezone (`UTC+7`) upcoming cutoffs, and safe range-/term-bounded stale cleanup.
 
 ## Operating Context
 

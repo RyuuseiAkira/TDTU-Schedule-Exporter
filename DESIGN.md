@@ -1,4 +1,4 @@
-# Miku Helper interface (`v2.1.5`)
+# Miku Helper interface (`v2.1.6`)
 
 This browser extension reads TDTU weekly timetables and exam schedules, lets students review sessions and conflicts, recolor subjects inline, preview Google Calendar diffs, and sync or export `.ics`/`.csv`/`.png` files. Built with vanilla HTML, CSS, and native ES modules (`lib/*.mjs`, `styles/*.css`), local assets only, and strict MV3 CSP. English is the default; Vietnamese (`vi`) shares the exact same component tree, layout, and semantic i18n key set. Event identities remain independent of UI language.
 
@@ -16,7 +16,7 @@ A unified WCAG AA working surface across all three extension surfaces (`popup.ht
 ## Surfaces & Components
 
 ### 1. Toolbar Popup (`popup.html`, `styles/popup.css`, 320px)
-- **Header & Mode Toggle:** Miku Helper title, compact subtitle, pink version capsule (`v2.1.5`), settings icon button, and **Auto / Manual** segmented toggle (`#popupModeSwitch`, `Alt+Shift+S` shortcut for Collection).
+- **Header & Mode Toggle:** Miku Helper title, compact subtitle, pink version capsule (`v2.1.6`), settings icon button, and **Auto / Manual** segmented toggle (`#popupModeSwitch`, `Alt+Shift+S` shortcut for Collection).
 - **Quick Insights & Alerts:** **Up Next** card with expandable **Today's remaining classes**, next exam `D-N` countdown line, and D-1 exam (`!`) / stale cache (`•`) / background changes (`is-changes-alert`) banners.
 - **Workflow & Week Strip:** contextual instruction before fetch; selected date range and quiet refresh control once loaded. Seven native date buttons with active-day dots, `aria-pressed`, and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation.
 - **Class & Exam Review:** collapsible `<details>` list with bounded scroll area, clickable inline subject color dot opening the shared 11-color popover, personal subject note badges, exam–class clash badges, and visible overlap/filter notices.

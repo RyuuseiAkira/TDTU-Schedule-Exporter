@@ -1,6 +1,6 @@
 {
   "name": "tdtu-schedule-exporter",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "type": "module",
   "private": true,
   "description": "Tải lịch học TDTU dưới dạng ICS hoặc CSV, hoặc đồng bộ lịch học và lịch thi với Google Calendar",

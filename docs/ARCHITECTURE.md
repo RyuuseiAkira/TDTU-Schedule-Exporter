@@ -1,6 +1,6 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.1.5 / Schema v6)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.6 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.5`)**.
+This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.6`)**.
 
 > **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'`), cross-browser compatibility for Chrome/Edge 105+ and Firefox 140+.
 
@@ -10,7 +10,7 @@ This document describes the internal architecture, module dependency layers, Sch
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.1.5 (Chrome base; transformed by build.js for Firefox)
+├── manifest.json                 # MV3 manifest v2.1.6 (Chrome base; transformed by build.js for Firefox)
 ├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
 ├── background.js                 # MV3 ES-module service worker / event page (Jobs, Alarms, Commands)
