@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.6**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
+A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.7**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
@@ -36,7 +36,7 @@ Example with sample timetable data. Switch to Vietnamese in Settings.
 
 Download the browser ZIP from [GitHub Releases](https://github.com/RyuuseiAkira/TDTU-Schedule-Exporter/releases/latest) and extract it to a folder you can keep.
 
-### Chrome / Edge
+### Chrome / Edge 123+
 
 1. Download the **chrome.zip** package, then open `chrome://extensions` or `edge://extensions`.
 2. Enable **Developer mode**.
@@ -270,7 +270,7 @@ Run `node build.js` from a source checkout to build and statically verify `dist/
 
 For internal architecture, Schema v6 storage, sync engine mechanics, vault security design, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json`, `package.json`, the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), and current version references in `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, and `docs/ARCHITECTURE.md` (verified by `npm test`), then push a matching annotated tag such as `v2.1.6` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json`, `package.json`, the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), and current version references in `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, and `docs/ARCHITECTURE.md` (verified by `npm test`), then push a matching annotated tag such as `v2.1.7` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 

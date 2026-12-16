@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Ton Duc Thang University (TDTU) students using Chrome, Edge, or Firefox (140+) who want to pull their weekly class timetables and exam schedules out of the TDTU Student Portal and keep Google Calendar up to date without manual entry. Used primarily on desktop browser tabs and narrow split-screen windows (down to 320px).
+Ton Duc Thang University (TDTU) students using Chrome/Edge (123+) or Firefox (140+, Android 142+) who want to pull their weekly class timetables and exam schedules out of the TDTU Student Portal and keep Google Calendar up to date without manual entry. Used primarily on desktop browser tabs and narrow split-screen windows (down to 320px).
 
 ## Product Purpose
 
@@ -16,7 +16,7 @@ Read TDTU weekly timetables and exam schedules locally from live portal pages, l
 
 ## Positioning
 
-A zero-server, strictly local MV3 extension (`v2.1.6`, Schema v6) built specifically for TDTU's portal quirks: it automates 1–20 week class collection (with semester & arbitrary start-week selection) and multi-tab exam collection across Student Portal SSO sign-in (with an optional local AES-GCM-256 vault), teaching-quality survey redirects, rowspan timetable grids, and New Year rollovers, then runs a two-phase (`plan` -> `apply`) non-destructive `PATCH` Google Calendar sync with `extendedProperties.private` ownership, same-week reschedule preservation, Vietnam-timezone (`UTC+7`) upcoming cutoffs, and safe range-/term-bounded stale cleanup.
+A zero-server, strictly local MV3 extension (`v2.1.7`, Schema v6) targeting Chrome/Edge `123+` and Firefox `140+` (`142+` Android), built specifically for TDTU's portal quirks: it automates 1–20 week class collection (with semester & arbitrary start-week selection) and multi-tab exam collection across Student Portal SSO sign-in (with an optional local AES-GCM-256 vault), teaching-quality survey redirects, rowspan timetable grids, and New Year rollovers, then runs a two-phase (`plan` -> `apply`) non-destructive `PATCH` Google Calendar sync with `extendedProperties.private` ownership, same-week reschedule preservation, Vietnam-timezone (`UTC+7`) upcoming cutoffs, and safe range-/term-bounded stale cleanup.
 
 ## Operating Context
 
@@ -28,7 +28,7 @@ A zero-server, strictly local MV3 extension (`v2.1.6`, Schema v6) built specific
 
 ## Capabilities and Constraints
 
-- Vanilla HTML, CSS, and native ES modules (`lib/*.mjs`, `styles/*.css`) with zero bundler and zero runtime dependencies; built, CSP-verified, and optionally zipped into Chrome and Firefox store packages (`dist/chrome`, `dist/firefox`, `dist/*.zip`) by `build.js`.
+- Vanilla HTML, CSS, and native ES modules (`lib/*.mjs`, `styles/*.css`) with zero bundler and zero runtime dependencies; adopts Baseline Chrome `123+` web platform primitives natively (`light-dark()`, `@layer`, `@container`, CSS nesting, `content-visibility: auto`, native Popover API `#colorPopover`/`#gridInspectPopover`/`#saved`, shared native `<dialog id="confirmDialog">` replacing `window.confirm()`, native `<progress id="collectProgressBar">`, `IntersectionObserver` scrollspy, strict `URL` OAuth redirect origin/pathname validation, `AbortSignal.any`/`AbortSignal.timeout`, and `OffscreenCanvas` PNG rendering); built, CSP-verified, and optionally zipped into Chrome and Firefox store packages (`dist/chrome`, `dist/firefox`, `dist/*.zip`) by `build.js`.
 - Strict MV3 `extension_pages` CSP (`default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://www.googleapis.com;`) — no external CDNs, remote fonts, or external imagery.
 - Settings live in `storage.local` (Schema v6 normalized `subjects` registry with automatic v1–v5 migration, UI theme, minimal mode, custom title/description templates, silent auto-recheck cadence, skipped sessions, and JSON backup/restore excluding `clientId` and forcing `autoPortalLogin: false`). Google OAuth access tokens, temporary collection session snapshots, and unlocked PIN vault keys live only in RAM (`chrome.storage.session`).
 - Automated collection supports 1–20 consecutive weeks, semester & arbitrary start-week selection, all exam tabs (Midterms, Finals, Second finals), event-driven tab watching, session-first background probing, optional AES-GCM-256 portal auto sign-in (PIN or Device non-extractable key + anti-lockout fuse), silent background auto-recheck with room/cancel/makeup diff alerts, Agenda & Visual Grid views with click-to-inspect popover, Quick Search/Conflicts/Today filters, weekly workload & free-slot summaries, D-1 exam alarms, guided 4-step OAuth setup wizard with live connection test, custom event templates with live preview, and Dark/Light/System + Minimal UI themes.
@@ -38,7 +38,7 @@ A zero-server, strictly local MV3 extension (`v2.1.6`, Schema v6) built specific
 
 - Product name: **TDTU Schedule Exporter**; companion identity: **Miku The Helper** (`ヘルパー`).
 - Local inline SVG Miku head mascot (`assets/miku-avatar.svg`) and optional ambient music notes, controllable via Animations, OS reduced-motion preference, and Minimal mode (clean academic layout).
-- Dark Miku teal/aqua/pink and WCAG AA Light daylight visual systems documented in `DESIGN.md` and split cleanly across `styles/tokens.css`, `styles/popup.css`, `styles/collection.css`, and `styles/options.css`.
+- Dark Miku teal/aqua/pink and WCAG AA Light daylight visual systems powered by `light-dark()` tokens, `@layer`, `@container`, and `content-visibility: auto`, documented in `DESIGN.md` and split cleanly across `styles/tokens.css`, `styles/popup.css`, `styles/collection.css`, and `styles/options.css`.
 
 ## Evidence on Hand
 
