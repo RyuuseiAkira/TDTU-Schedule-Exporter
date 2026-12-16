@@ -358,12 +358,28 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.emulateMedia({ reducedMotion: null });
     await page.locator('#animateMascot').uncheck();
     await page.waitForFunction(() => document.body.classList.contains('motion-off') && JSON.parse(localStorage.getItem('settings') || '{}').animateMascot === false);
-    const motionOffState = await page.evaluate(() => ({
-      notesDisplay: getComputedStyle(document.querySelector('.ambient-notes')).display,
-      eyesAnim: getComputedStyle(document.querySelector('.mascot-eyes')).animationName
-    }));
+    const motionOffState = await page.evaluate(() => {
+      const dialog = document.querySelector('.format-dialog');
+      dialog.showModal();
+      const dialogStyle = getComputedStyle(dialog);
+      const backdropStyle = getComputedStyle(dialog, '::backdrop');
+      const result = {
+        notesDisplay: getComputedStyle(document.querySelector('.ambient-notes')).display,
+        eyesAnim: getComputedStyle(document.querySelector('.mascot-eyes')).animationName,
+        dialogTransition: dialogStyle.transitionProperty,
+        dialogDuration: dialogStyle.transitionDuration,
+        backdropTransition: backdropStyle.transitionProperty,
+        backdropDuration: backdropStyle.transitionDuration
+      };
+      dialog.close();
+      return result;
+    });
     assert.equal(motionOffState.notesDisplay, 'none');
     assert.equal(motionOffState.eyesAnim, 'none');
+    assert.equal(motionOffState.dialogTransition, 'none', `Expected .motion-off .format-dialog transitionProperty === 'none', got ${motionOffState.dialogTransition}`);
+    assert.equal(motionOffState.dialogDuration, '0s', `Expected .motion-off .format-dialog transitionDuration === '0s', got ${motionOffState.dialogDuration}`);
+    assert.equal(motionOffState.backdropTransition, 'none', `Expected .motion-off .format-dialog::backdrop transitionProperty === 'none', got ${motionOffState.backdropTransition}`);
+    assert.equal(motionOffState.backdropDuration, '0s', `Expected .motion-off .format-dialog::backdrop transitionDuration === '0s', got ${motionOffState.backdropDuration}`);
     await page.locator('#animateMascot').check();
     await page.waitForFunction(() => !document.body.classList.contains('motion-off') && JSON.parse(localStorage.getItem('settings') || '{}').animateMascot === true);
     checks++;

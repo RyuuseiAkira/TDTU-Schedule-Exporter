@@ -626,7 +626,7 @@
       }
     }
 
-    @supports (interpolate-size: allow-keywords) {
+    @supports (interpolate-size: allow-keywords) and selector(::details-content) {
       details {
         interpolate-size: allow-keywords;
       }
@@ -676,7 +676,12 @@
       animation: none;
     }
 
-    & :is(.format-dialog, .format-dialog::backdrop, details::details-content) {
+    & .format-dialog,
+    & .format-dialog::backdrop {
+      transition: none;
+    }
+
+    & details::details-content {
       transition: none;
     }
   }
