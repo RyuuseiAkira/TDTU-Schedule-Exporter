@@ -456,6 +456,47 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#titleFormat').selectOption('vi');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');
 
+    // Clicking a rebuilt button while deferredExternalKeys is pending must not swallow the click
+    await page.locator('#titleFormat').selectOption('custom');
+    await titleTemplateInput.waitFor({ state: 'visible', timeout: 2500 });
+    const autoBeforeClick = await page.locator('#automaticTimetable').isChecked();
+    await titleTemplateInput.focus();
+    await titleTemplateInput.fill('');
+    await titleTemplateInput.type('Keep {code}');
+    await page.evaluate(async nextAuto => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      await chrome.storage.local.set({ settings: { ...s, automaticTimetable: nextAuto } });
+    }, !autoBeforeClick);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Keep {code}');
+    assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.locator('#automaticTimetable').isChecked(), autoBeforeClick);
+
+    const targetRowIndex = await page.locator('#subjects .row input.code').evaluateAll(els => els.findIndex(el => el.value === '501042'));
+    assert(targetRowIndex >= 0);
+    const bananaDot = page.locator('#subjects .row').nth(targetRowIndex).locator('button.dot[data-color="banana"]');
+    await bananaDot.click();
+    await page.waitForFunction(({ expectedAuto }) => {
+      const s = JSON.parse(localStorage.getItem('settings') || '{}');
+      return s.subjects?.['501042']?.color === 'banana'
+        && document.querySelector('#automaticTimetable')?.checked === expectedAuto;
+    }, { expectedAuto: !autoBeforeClick }, { timeout: 5000 });
+    const afterBananaClick = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
+    assert.equal(afterBananaClick.titleTemplate, 'Keep {code}');
+    assert.equal(afterBananaClick.subjects?.['501042']?.color, 'banana');
+    assert.equal(afterBananaClick.automaticTimetable, !autoBeforeClick);
+    assert.equal(await page.locator('#automaticTimetable').isChecked(), !autoBeforeClick);
+    assert.equal(await titleTemplateInput.inputValue(), 'Keep {code}');
+    assert.equal(
+      await page.locator('#subjects .row').nth(targetRowIndex).locator('button.dot[data-color="banana"]').getAttribute('aria-pressed'),
+      'true'
+    );
+
+    await page.locator('#automaticTimetable').setChecked(autoBeforeClick);
+    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').automaticTimetable === expected, autoBeforeClick);
+    await titleTemplateInput.fill('');
+    await page.locator('#titleFormat').selectOption('vi');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');
+
     // Denied notifications permission unchecks #autoRecheckNotify without overwriting notice with Saved
     await page.evaluate(() => {
       chrome.permissions = { ...chrome.permissions, request: async () => false };

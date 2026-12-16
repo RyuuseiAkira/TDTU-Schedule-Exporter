@@ -30,12 +30,49 @@ let pendingExternalSettings = null;
 let savingInFlight = 0;
 const deferredExternalKeys = new Map();
 let focusoutArmed = false;
+let pointerDown = false;
+let deferredPointerSyncTimer = null;
 let saveChain = Promise.resolve();
 let noticeTimer;
 
 function isFormControlFocused() {
   return Boolean(document.activeElement?.closest?.('input, textarea, select'));
 }
+
+function syncDeferredUIAfterInteraction() {
+  if (pointerDown || !deferredExternalKeys.size) return;
+  if (isFormControlFocused()) {
+    scheduleDeferredUISync();
+    return;
+  }
+  if (!hasPendingSave() && savingInFlight === 0 && !resetting) {
+    deferredExternalKeys.clear();
+    loadIntoUI(SETTINGS);
+  }
+}
+
+document.addEventListener('pointerdown', () => {
+  pointerDown = true;
+  if (deferredPointerSyncTimer) {
+    clearTimeout(deferredPointerSyncTimer);
+    deferredPointerSyncTimer = null;
+  }
+}, { capture: true });
+
+function handlePointerEnd() {
+  if (!pointerDown) return;
+  pointerDown = false;
+  if (!deferredExternalKeys.size) return;
+  if (deferredPointerSyncTimer) clearTimeout(deferredPointerSyncTimer);
+  deferredPointerSyncTimer = setTimeout(() => {
+    deferredPointerSyncTimer = null;
+    syncDeferredUIAfterInteraction();
+  }, 0);
+}
+
+document.addEventListener('pointerup', handlePointerEnd, { capture: true });
+document.addEventListener('pointercancel', handlePointerEnd, { capture: true });
+window.addEventListener('blur', handlePointerEnd);
 
 function scheduleDeferredUISync() {
   if (focusoutArmed || !deferredExternalKeys.size) return;
@@ -47,16 +84,9 @@ function scheduleDeferredUISync() {
       scheduleDeferredUISync();
       return;
     }
+    if (pointerDown) return;
     queueMicrotask(() => {
-      if (!deferredExternalKeys.size) return;
-      if (isFormControlFocused()) {
-        scheduleDeferredUISync();
-        return;
-      }
-      if (!hasPendingSave() && savingInFlight === 0 && !resetting) {
-        deferredExternalKeys.clear();
-        loadIntoUI(SETTINGS);
-      }
+      syncDeferredUIAfterInteraction();
     });
   }, { once: true });
 }
@@ -240,7 +270,7 @@ function flushSave({ silent = false, imported } = {}) {
           deferredExternalKeys.clear();
           loadIntoUI(SETTINGS);
         } else if (mergedExternal || deferredExternalKeys.size > 0) {
-          if (!isFormControlFocused() && !hasPendingSave() && savingInFlight <= 1) {
+          if (!isFormControlFocused() && !hasPendingSave() && savingInFlight <= 1 && !pointerDown) {
             deferredExternalKeys.clear();
             loadIntoUI(SETTINGS);
           } else {
@@ -362,6 +392,10 @@ $('reset').addEventListener('click', async () => {
   resetting = true;
   pendingExternalSettings = null;
   deferredExternalKeys.clear();
+  if (deferredPointerSyncTimer) {
+    clearTimeout(deferredPointerSyncTimer);
+    deferredPointerSyncTimer = null;
+  }
   const form = document.querySelector('.wrap');
   form.inert = true;
   cancelPendingSave();
