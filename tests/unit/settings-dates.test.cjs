@@ -67,6 +67,49 @@ test('diagnostics bounds concurrent writes and records only approved fields', as
   assert.equal(fallbackEntries.at(-1).event, 'collection.cache-unavailable');
 });
 
+test('diagnostics records numeric-only collection.api-parse-summary metadata and strips PII/non-integers', async t => {
+  const { readDiagnostics, recordDiagnostic, reportDiagnostic } = await import('../../lib/diagnostics.mjs');
+  const data = {};
+  t.mock.method(globalThis.chrome.storage.local, 'get', async key => ({ [key]: data[key] }));
+  t.mock.method(globalThis.chrome.storage.local, 'set', async values => { Object.assign(data, values); });
+  t.mock.method(globalThis.chrome.storage.session, 'get', async () => ({}));
+
+  assert.equal(await recordDiagnostic('collection.api-parse-summary', 2, {
+    rawCount: 5, parsedCount: 12, weekCount: 2,
+    mssv: '52200123', token: 'secret', rawCountNeg: -1, badStr: 'oops'
+  }), true);
+  assert.equal(await recordDiagnostic('collection.api-parse-summary', 1, {
+    rawCount: -3, parsedCount: '99', weekCount: 1.5
+  }), true);
+  const entries = await readDiagnostics();
+  assert.equal(entries.length, 2);
+  assert.deepEqual(Object.keys(entries[0]).sort(), ['count', 'event', 'parsedCount', 'rawCount', 'ts', 'weekCount']);
+  assert.equal(entries[0].rawCount, 5);
+  assert.equal(entries[0].parsedCount, 12);
+  assert.equal(entries[0].weekCount, 2);
+  assert.deepEqual(Object.keys(entries[1]).sort(), ['count', 'event', 'ts']);
+
+  const sent = [];
+  const prevSendMessage = globalThis.chrome.runtime.sendMessage;
+  globalThis.chrome.runtime.sendMessage = async msg => { sent.push(msg); };
+  t.mock.method(console, 'info', () => {});
+  try {
+    await reportDiagnostic('collection.api-parse-summary', 3, {
+      rawCount: 7, parsedCount: 14, weekCount: 0, mssv: '52200123', token: 'secret'
+    });
+  } finally {
+    globalThis.chrome.runtime.sendMessage = prevSendMessage;
+  }
+  assert.deepEqual(sent, [{
+    type: 'diagnostics:record',
+    event: 'collection.api-parse-summary',
+    count: 3,
+    rawCount: 7,
+    parsedCount: 14,
+    weekCount: 0
+  }]);
+});
+
 test('Schema v6 migrates legacy subjectColors/subjectNames cleanly and rejects prototype pollution', async () => {
   const { config, settings } = await modPromise;
   for (const key of ['constructor', '__proto__', 'toString']) {

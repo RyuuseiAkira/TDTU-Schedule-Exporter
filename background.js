@@ -226,7 +226,11 @@ function defaultVaultStatus() {
 ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   if (message?.type === 'diagnostics:record') {
     if (!isAllowedSender(sender, ['options.html', 'popup.html', 'collection.html'])) return false;
-    recordDiagnostic(message.event, message.count).then(saved => sendResponse({ saved }));
+    recordDiagnostic(message.event, message.count, {
+      rawCount: message.rawCount,
+      parsedCount: message.parsedCount,
+      weekCount: message.weekCount
+    }).then(saved => sendResponse({ saved }));
     return true;
   }
 

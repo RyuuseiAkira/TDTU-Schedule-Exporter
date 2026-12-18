@@ -565,3 +565,51 @@ test('Final Review Fixes: apiLogout clears immediately and sessionEpoch prevents
   assert.equal(recSession.tdtuApiSession, undefined, 'stale runVaultRecovery must not resurrect session after apiLogout');
   assert.equal((await vault.getPortalVaultStatus()).failed, false, 'logout race must not trip vault failure fuse');
 });
+
+test('rawPost unwraps double-encoded JSON strings, strips duplicate Bearer prefix, and apiLogin accepts access_token fallback', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const { sessionData } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-dbl-1' },
+    {}
+  );
+
+  const authHeaders = [];
+  globalThis.fetch = async (url, init) => {
+    authHeaders.push(init.headers?.Authorization || '');
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, access_token: 'Bearer tok-prefixed', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify(JSON.stringify({ SinhVien: { MSSV: '52200123', HoTen: 'NGUYEN C' } })), { status: 200 });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      return new Response(JSON.stringify(JSON.stringify({ lstThoiKhoaBieu: [{ MaMH: '502044' }] })), { status: 200 });
+    }
+    if (url.endsWith('Login/RefeshValidateToken')) {
+      return new Response(JSON.stringify({ access_token: 'bearer  tok-rotated-2' }), { status: 200 });
+    }
+    if (url.endsWith('LichThi/GetListTerm')) {
+      return new Response(JSON.stringify(JSON.stringify([{ ID: 501 }])), { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const { session } = await api.apiLogin({ username: '52200123', password: 'SecretPassword!9' });
+  assert.equal(session.fullName, 'NGUYEN C');
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-prefixed');
+
+  const tt = await api.fetchTimetable({ termID: '136', year: '2026', cn: '1' });
+  assert.deepEqual(tt, { lstThoiKhoaBieu: [{ MaMH: '502044' }] });
+  assert.equal(authHeaders.at(-1), 'Bearer tok-prefixed');
+
+  // Stored session with accidental Bearer prefix is stripped on rawPost Authorization header
+  sessionData.tdtuApiSession.token = 'Bearer tok-stored-prefixed';
+  const terms = await api.fetchExamTerms();
+  assert.deepEqual(terms, [{ ID: 501 }]);
+  assert.equal(authHeaders.at(-1), 'Bearer tok-stored-prefixed');
+
+  // apiValidateToken accepts access_token fallback and strips Bearer prefix
+  const validated = await api.apiValidateToken();
+  assert.equal(validated.valid, true);
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-rotated-2');
+});
