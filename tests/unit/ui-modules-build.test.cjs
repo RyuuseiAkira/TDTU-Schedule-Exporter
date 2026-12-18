@@ -711,6 +711,18 @@ test('v8 Task 2: recoverExpiredSyncJob returns boolean, collection-scope resets 
   settingsObj.weeksToCollect = 8;
   scopeCtrl.syncWeeksFromSettings();
   assert.equal(scopeWeeksInput.value, '8');
+
+  // Sign-out hydrateSnapshot reset clears selectedTermId, selectedStartIso, and exam currentTermId
+  scopeCtrl.applyPortalOptions('exams', { terms: [{ value: '20261', label: 'HK1', selected: true }], currentTermId: '20261' });
+  scopeCtrl.hydrateSnapshot({
+    portalOptions: { classes: { terms: [], weeks: [] }, exams: { terms: [] } },
+    selectedTermId: { classes: '', exams: '' },
+    requestedExamTermId: '',
+    selectedStartIso: ''
+  });
+  assert.equal(scopeCtrl.getRequestScope('classes').termId, null);
+  assert.equal(scopeCtrl.getRequestScope('classes').startIso, null);
+  assert.equal(scopeCtrl.getRequestScope('exams').termId, null);
 });
 
 test('popup-sync handles undefined sendMessage, busy started:false, cancel, and storage status transitions without soft-locking', async () => {
@@ -1286,6 +1298,32 @@ test('createTdtuAuthDialog validates inputs/PIN, sends tdtu:login, wipes secrets
     assert.equal(passwordInput.value, '', 'password input must be wiped on submit');
     assert.equal(pinInput.value, '', 'PIN input must be wiped on submit');
 
+    // 2b) Vault bounds check rejects short MSSV when saveToVault is checked with auth.errInvalid
+    studentIdInput.value = 'ab';
+    passwordInput.value = 'secret-pass';
+    saveVaultCheckbox.checked = true;
+    pinInput.value = '';
+    await form.dispatch('submit');
+    assert.equal(sent.length, 0);
+    assert.equal(errorEl.textContent, i18n.tr('auth.errInvalid'));
+
+    // 2c) Undefined sendMessage response maps to auth.errNetwork and disables togglePasswordBtn while busy
+    let toggleDisabledDuringSend = null;
+    const prevSend = mockChrome.runtime.sendMessage;
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      toggleDisabledDuringSend = togglePasswordBtn.disabled;
+      return undefined;
+    };
+    studentIdInput.value = '52200123';
+    passwordInput.value = 'secret-pass';
+    saveVaultCheckbox.checked = false;
+    await form.dispatch('submit');
+    assert.equal(toggleDisabledDuringSend, true, 'togglePasswordBtn must be disabled while submitting');
+    assert.equal(togglePasswordBtn.disabled, false, 'togglePasswordBtn must re-enable after failure');
+    assert.equal(errorEl.textContent, i18n.tr('auth.errNetwork'));
+    mockChrome.runtime.sendMessage = prevSend;
+
     // 3) Server failure surfaces error message and keeps modal open
     nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' };
     studentIdInput.value = '52200123';
@@ -1574,6 +1612,76 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
     assert.equal(cancelMessages.length, 1);
     assert.deepEqual(cancelMessages[0], { type: 'tdtu:cancel', requestId: startedRequestId });
     assert.equal(tabRemoveCalls, 0, 'cancel() must never call chrome.tabs.remove');
+
+    // 4) Exams mode + VAULT_FAILED passes autoLoginFailed message to authDialog.requestSignIn()
+    const { i18n } = await modPromise;
+    let examAttempts = 0;
+    let authOptsSeen = null;
+    const sampleExamTabs = [{
+      complete: true,
+      termId: '20261',
+      termName: 'HK1',
+      kind: 'final',
+      exams: [{ name: 'Algorithms', code: '502044', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }]
+    }];
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'schedule:cache-save') return { saved: true, cache: { classes: [], exams: sampleExamTabs[0].exams } };
+      if (msg?.type === 'tdtu:collect-exams') {
+        examAttempts++;
+        if (examAttempts === 1) return { ok: false, code: 'VAULT_FAILED', error: 'Saved vault credentials failed' };
+        return { ok: true, examTabs: sampleExamTabs, portalOptions: { terms: [{ value: '20261', label: 'HK1', selected: true }] }, session: sampleSession };
+      }
+      return { ok: true };
+    };
+    const h4 = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { return false; } },
+      authDialog: {
+        async requestSignIn(_sig, opts) {
+          authOptsSeen = opts;
+          return { ok: true, session: sampleSession };
+        }
+      },
+      onSessionChange: () => {}
+    });
+    await h4.runner.switchMode('exams');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(examAttempts, 2);
+    assert.equal(authOptsSeen?.message, i18n.tr('collection.autoLoginFailed'));
+    assert.equal(h4.runner.hasError(), false);
+    assert.equal(h4.runner.getStep(), 2);
+
+    // 5) markSignedOut() aborts in-flight collect via tdtu:cancel and resets step to 0 without error
+    let signOutReqId = null;
+    const signOutCancels = [];
+    let releaseSignOutCollect = null;
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'tdtu:collect-weeks') {
+        signOutReqId = msg.requestId;
+        return new Promise(resolve => { releaseSignOutCollect = resolve; });
+      }
+      if (msg?.type === 'tdtu:cancel') {
+        signOutCancels.push(msg);
+        releaseSignOutCollect?.({ ok: false, code: 'ABORTED', error: 'Collection cancelled.' });
+        return { cancelled: true };
+      }
+      return { ok: true };
+    };
+    const h5 = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { return false; } },
+      authDialog: { async requestSignIn() { return { ok: false, session: null }; } },
+      onSessionChange: null
+    });
+    const pendingSignOutCollect = h5.runner.collect();
+    await new Promise(r => setTimeout(r, 10));
+    h5.runner.markSignedOut();
+    await pendingSignOutCollect;
+    assert.deepEqual(signOutCancels, [{ type: 'tdtu:cancel', requestId: signOutReqId }]);
+    assert.equal(h5.runner.isCollecting(), false);
+    assert.equal(h5.runner.hasError(), false);
+    assert.equal(h5.runner.getStep(), 0);
+    assert.equal(h5.els.retryBtn.hidden, false);
   } finally {
     globalThis.document = prevDoc;
   }

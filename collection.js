@@ -128,6 +128,7 @@ async function startWorkspace() {
   let examClassClashByExam = new Map();
   let isSavingSkip = false;
   let isAssigningColors = false;
+  let signingOut = false;
 
   const vaultDialog = createVaultUnlockDialog({
     dialog: els.vaultUnlockDialog,
@@ -423,8 +424,11 @@ async function startWorkspace() {
 
     els.modeClassesBtn.setAttribute('aria-pressed', String(mode === 'classes'));
     els.modeExamsBtn.setAttribute('aria-pressed', String(mode === 'exams'));
-    els.modeClassesBtn.disabled = busySync;
-    els.modeExamsBtn.disabled = busySync;
+    els.modeClassesBtn.disabled = busySync || signingOut;
+    els.modeExamsBtn.disabled = busySync || signingOut;
+    els.retryBtn.disabled = signingOut;
+    if (els.signInBtn) els.signInBtn.disabled = signingOut;
+    if (els.signOutBtn) els.signOutBtn.disabled = signingOut || busySync;
 
     els.progressStage.hidden = !collecting && !hasCollectError && activeList.length > 0;
     els.skeletonList.hidden = !collecting || hasCollectError;
@@ -622,39 +626,52 @@ async function startWorkspace() {
   els.pngThemeLightBtn.addEventListener('click', () => setPngTheme('light'));
   els.viewAgendaBtn.addEventListener('click', () => setViewMode('agenda'));
   els.viewGridBtn.addEventListener('click', () => setViewMode('grid'));
+  function clearWorkspaceForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
+    closeFloatingPopovers();
+    resetFilter();
+    runner.markSignedOut();
+    weeks = [];
+    previews = [];
+    examTabs = [];
+    examPreviews = [];
+    activeIndex = 0;
+    lastCrossOverlaps = [];
+    examClassClashByClass = new Map();
+    examClassClashByExam = new Map();
+    previewDiffMap = Object.create(null);
+    syncCtrl.clearSyncedPayloads('all');
+    scopeCtrl.hydrateSnapshot({
+      portalOptions: {
+        classes: { terms: [], weeks: [] },
+        exams: { terms: [] }
+      },
+      selectedTermId: { classes: '', exams: '' },
+      requestedExamTermId: '',
+      selectedStartIso: ''
+    });
+    scopeCtrl.syncWeeksFromSettings();
+    els.agendaEl.replaceChildren();
+    renderAccountPill(null);
+    setStatus('idle', statusMsg);
+    render();
+  }
+
   els.prevBtn.addEventListener('click', () => changeIndex(-1));
   els.nextBtn.addEventListener('click', () => changeIndex(1));
   els.signOutBtn?.addEventListener('click', async () => {
-    if (els.signOutBtn.disabled || syncCtrl.isBusy()) return;
-    els.signOutBtn.disabled = true;
+    if (signingOut || syncCtrl.isBusy()) return;
+    signingOut = true;
+    clearWorkspaceForSignOut();
     try {
-      closeFloatingPopovers();
-      resetFilter();
-      runner.markSignedOut();
       await ext.runtime.sendMessage({ type: 'tdtu:logout' }).catch(() => {});
       reportDiagnostic('auth.logout');
-      weeks = [];
-      previews = [];
-      examTabs = [];
-      examPreviews = [];
-      activeIndex = 0;
-      lastCrossOverlaps = [];
-      examClassClashByClass = new Map();
-      examClassClashByExam = new Map();
-      previewDiffMap = Object.create(null);
-      syncCtrl.clearSyncedPayloads('all');
-      scopeCtrl.applyPortalOptions('classes', { terms: [], weeks: [] });
-      scopeCtrl.applyPortalOptions('exams', { terms: [] });
-      els.agendaEl.replaceChildren();
-      renderAccountPill(null);
-      setStatus('idle', tr('account.signedOut'));
-      render();
     } finally {
-      els.signOutBtn.disabled = false;
+      signingOut = false;
+      render();
     }
   });
   els.signInBtn?.addEventListener('click', async () => {
-    if (runner.isCollecting() || syncCtrl.isBusy()) return;
+    if (signingOut || runner.isCollecting() || syncCtrl.isBusy()) return;
     const authRes = await authDialog.requestSignIn();
     if (authRes?.ok) {
       renderAccountPill(authRes.session);
@@ -663,11 +680,11 @@ async function startWorkspace() {
   });
   els.cancelCollectBtn.addEventListener('click', () => runner.cancel());
   els.cancelSyncBtn.addEventListener('click', () => syncCtrl.cancelSync());
-  els.retryBtn.addEventListener('click', () => runner.collect());
-  els.recollectBtn.addEventListener('click', () => runner.collect());
-  els.applyScopeBtn?.addEventListener('click', () => { if (!runner.isCollecting() && !syncCtrl.isBusy()) runner.collect(); });
-  els.modeClassesBtn.addEventListener('click', () => runner.switchMode('classes'));
-  els.modeExamsBtn.addEventListener('click', () => runner.switchMode('exams'));
+  els.retryBtn.addEventListener('click', () => { if (!signingOut) runner.collect(); });
+  els.recollectBtn.addEventListener('click', () => { if (!signingOut) runner.collect(); });
+  els.applyScopeBtn?.addEventListener('click', () => { if (!signingOut && !runner.isCollecting() && !syncCtrl.isBusy()) runner.collect(); });
+  els.modeClassesBtn.addEventListener('click', () => { if (!signingOut) runner.switchMode('classes'); });
+  els.modeExamsBtn.addEventListener('click', () => { if (!signingOut) runner.switchMode('exams'); });
   els.downloadAllBtn.addEventListener('click', () => {
     const items = mode === 'exams' ? allEligibleExams() : allEligibleClasses();
     if (!els.downloadAllBtn.disabled && items.length) exportModal.open();
@@ -722,23 +739,10 @@ async function startWorkspace() {
         if (ch[MOBILE_API_SESSION_KEY]) {
           const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
           const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
-          renderAccountPill(nextRaw || null);
-          if (!nextRaw && hadOld && !runner.isCollecting() && !syncCtrl.isBusy()) {
-            closeFloatingPopovers();
-            resetFilter();
-            weeks = [];
-            previews = [];
-            examTabs = [];
-            examPreviews = [];
-            activeIndex = 0;
-            previewDiffMap = Object.create(null);
-            syncCtrl.clearSyncedPayloads('all');
-            scopeCtrl.applyPortalOptions('classes', { terms: [], weeks: [] });
-            scopeCtrl.applyPortalOptions('exams', { terms: [] });
-            els.agendaEl.replaceChildren();
-            runner.markSignedOut();
-            setStatus('idle', tr('account.signedOut'));
-            render();
+          if (!nextRaw && hadOld && !signingOut && !syncCtrl.isBusy()) {
+            clearWorkspaceForSignOut();
+          } else if (!signingOut) {
+            renderAccountPill(nextRaw || null);
           }
         }
         return;
