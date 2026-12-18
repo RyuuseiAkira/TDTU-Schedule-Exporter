@@ -51,6 +51,43 @@ test('sentinel dates, ISO/dd-MM-yyyy parsing, Thu mapping, and formatGroupLabel 
   assert.deepEqual(dates.semesterPeriod('Học kỳ hè năm học 2025-2026'), { year: 25, part: 3 });
 });
 
+test('termSemesterOrder & hardened semesterPeriod enforce HK1 -> HK2 -> HK hè -> next year HK1 and exclude audit terms', async () => {
+  const dates = await import('../../lib/dates.mjs');
+
+  assert.equal(typeof dates.termSemesterOrder, 'function');
+  assert.equal(typeof dates.isAuditTermLabel, 'function');
+
+  // Hardened label parsing (NH prefix, diacritic-free he, hyphen/paren/4-digit-slash separators, single year, no 01/2025 false-positive)
+  assert.deepEqual(dates.semesterPeriod('HK1/NH2025-2026'), { year: 25, part: 1 });
+  assert.deepEqual(dates.semesterPeriod('HK1/2025/2026'), { year: 25, part: 1 });
+  assert.deepEqual(dates.semesterPeriod('HK 01/2025'), { year: 25, part: 1 });
+  assert.deepEqual(dates.semesterPeriod('HK he/2025-2026'), { year: 25, part: 3 });
+  assert.deepEqual(dates.semesterPeriod('HK hè-2025-2026'), { year: 25, part: 3 });
+  assert.deepEqual(dates.semesterPeriod('Học kỳ hè (2025-2026)'), { year: 25, part: 3 });
+  assert.deepEqual(dates.semesterPeriod('HK2 2025'), { year: 25, part: 2 });
+
+  // Consecutive +1 progression: HK1 -> HK2 -> HK hè -> next year HK1
+  const o1 = dates.termSemesterOrder('HK1/2025-2026');
+  const o2 = dates.termSemesterOrder('HK2/2025-2026');
+  const o3 = dates.termSemesterOrder('HK hè/2025-2026');
+  const o4 = dates.termSemesterOrder('HK1/2026-2027');
+  assert.deepEqual([o2 - o1, o3 - o2, o4 - o3], [1, 1, 1]);
+
+  // Structured fallback when DisplayName omits year or uses non-standard wording
+  assert.equal(dates.termSemesterOrder({ label: 'Summer Term', semester: '3', strYear: '2025-2026' }), o3);
+  assert.equal(dates.termSemesterOrder({ label: 'Học kỳ 2', semester: '2', year: '2025' }), o2);
+  assert.equal(dates.termSemesterOrder({ label: 'HK1', semester: '1', strYear: '2026' }), o4);
+
+  // Audit terms (with or without Vietnamese diacritics) are excluded even when structured fields exist
+  assert.equal(dates.isAuditTermLabel('HK dự thính 1/2025-2026'), true);
+  assert.equal(dates.isAuditTermLabel('HK du thinh 2/2025-2026'), true);
+  assert.equal(dates.regularSemesterOrder('HK du thinh 2/2025-2026'), null);
+  assert.equal(dates.termSemesterOrder({ label: 'HK dự thính 2/2025-2026', semester: '2', strYear: '2025-2026' }), null);
+  assert.equal(dates.termSemesterOrder({ label: 'HK du thinh 1/2026-2027', semester: '1', strYear: '2026' }), null);
+  assert.equal(dates.termSemesterOrder(null), null);
+  assert.equal(dates.termSemesterOrder({ label: 'Unknown' }), null);
+});
+
 test('Mobile API config constants exist and PERIOD_TIMES 1..16 remain unchanged', async () => {
   const cfg = await import('../../lib/config.mjs');
 
