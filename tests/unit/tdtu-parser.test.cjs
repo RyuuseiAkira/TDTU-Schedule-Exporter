@@ -317,7 +317,8 @@ test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, a
   assert.deepEqual(parser.normalizeExams({ termId: '', termName: 'X', items: [] }), []);
   assert.deepEqual(parser.normalizeExams({ termId: '20251', termName: 'HK1', items: null }), []);
 
-  const profileDual = parser.normalizeStudentProfile({
+  const sessionMod = await import('../../lib/tdtu-session.mjs');
+  const profileDual = sessionMod.normalizeStudentProfile({
     sinhVien: {
       MSSV: '52200123', HoTen: 'NGUYEN VAN A', Email: '52200123@student.tdtu.edu.vn',
       Lop: '22050201', Khoa: 'CNTT', Nganh: 'KTPM', LopCN2: '22060101'
@@ -334,7 +335,7 @@ test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, a
     secondMajorClass: '22060101'
   });
 
-  const profileSingle = parser.normalizeStudentProfile({ MSSV: '52200123', HoLot: 'NGUYEN VAN', Ten: 'A', LopCN2: '  ' });
+  const profileSingle = sessionMod.normalizeStudentProfile({ MSSV: '52200123', HoLot: 'NGUYEN VAN', Ten: 'A', LopCN2: '  ' });
   assert.equal(profileSingle.fullName, 'NGUYEN VAN A');
   assert.equal(profileSingle.hasSecondMajor, false);
   assert.equal(profileSingle.secondMajorClass, '');
@@ -400,7 +401,8 @@ test('empty and whitespace primary DTO keys fall through cleanly across normaliz
   assert.equal(exams[0].exams[0].room, 'A401');
   assert.equal(exams[0].exams[0].note, 'Ghi chú');
 
-  const profile = parser.normalizeStudentProfile({
+  const sessionMod = await import('../../lib/tdtu-session.mjs');
+  const profile = sessionMod.normalizeStudentProfile({
     MSSV: ' ', username: '52200123', HoTen: '', FullName: 'NGUYEN VAN B',
     Email: '', EmailCaNhan: 'b@example.com', Nganh: '  ', ChuyenNganh: 'KTPM',
     LopCN2: '', secondMajorClass: '22060101'
@@ -542,7 +544,8 @@ test('v2.1.9 libapp.so parity: 7-field Term, integer HocKy/NamHoc filter, BeginD
   assert.equal(parser.isSentinelDate('01-01-0001'), true);
   assert.equal(parser.isSentinelDate('0001/01/01'), true);
   assert.equal(parser.parseApiDate('01-01-0001'), null);
-  assert.equal(parser.normalizeStudentProfile({ SinhVien: { MSSV: '52200123', HoTen: 'TRAN B', LopCN2: '22CN2' } }).hasSecondMajor, true);
+  const sessionMod = await import('../../lib/tdtu-session.mjs');
+  assert.equal(sessionMod.normalizeStudentProfile({ SinhVien: { MSSV: '52200123', HoTen: 'TRAN B', LopCN2: '22CN2' } }).hasSecondMajor, true);
 
   // 6) Relaxed exam termId, hyphenated/dotted exam code, and flexible GioThi formats
   assert.deepEqual(parser.normalizeExams({ termId: 'bad|id', termName: 'X', items: [] }), []);
@@ -562,4 +565,165 @@ test('v2.1.9 libapp.so parity: 7-field Term, integer HocKy/NamHoc filter, BeginD
     flexExams.find(t => t.kind === 'final')?.exams.map(e => [e.code, e.start]),
     [['502_046.A', '2025-12-21T07:30:00'], ['502047', '2025-12-22T07:30:00']]
   );
+});
+
+test('v2.1.10 Task 1: Sunday BeginDate, ISO TZ offsets, C# 0 IDs, parser bounds/overflow, exam time prefixes, year-only weeks, and tdtu-session helpers', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+  const sessionMod = await import('../../lib/tdtu-session.mjs');
+  const cfg = await import('../../lib/config.mjs');
+
+  // Module boundary exports
+  assert.equal(typeof parser.stripDiacritics, 'function');
+  assert.equal(parser.stripDiacritics('Học kỳ hè ĐH'), 'hoc ky he dh');
+  assert.equal(parser.normalizeStudentProfile, undefined);
+  assert.equal(parser.mapExamKind, undefined);
+
+  // Mutation #1: Sunday BeginDate ('2026-01-11T00:00:00') with Thu: 2 ('2026-01-05') and Thu: 8 ('2026-01-11')
+  const sundayExpanded = parser.expandTimetableClasses({
+    weeksTable: [],
+    items: [
+      { MaMH: '503010', TenMonHoc: 'Monday Class', TietBatDau: 1, SoTiet: 2, Thu: 2, Tuan: '1', BeginDate: '2026-01-11T00:00:00' },
+      { MaMH: '503011', TenMonHoc: 'Sunday Class', TietBatDau: 4, SoTiet: 2, Thu: 8, Tuan: '1', BeginDate: '2026-01-11T00:00:00' }
+    ]
+  });
+  assert.equal(sundayExpanded.find(c => c.code === '503010')?.exactDate, '2026-01-05');
+  assert.equal(sundayExpanded.find(c => c.code === '503011')?.exactDate, '2026-01-11');
+
+  // ISO timezone offsets convert to Vietnam date; naive datetimes and date-only keep prefix
+  assert.equal(parser.parseApiDate('2025-08-17T17:00:00Z'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025-08-18T00:30:00+07:00'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025-08-18T00:00:00'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025-08-18Z'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025-02-31T17:00:00Z'), null);
+
+  // C# 0 default IDs do not collide on '0' or block fallback to TermID / intTermID
+  const zeroIdTerms = parser.normalizeTerms([
+    { ID: 0, TermID: 20251, intTermID: 0, Semester: 0, Year: 0, DisplayName: 'HK1' },
+    { ID: 0, TermID: 20252, intTermID: 172, Semester: 2, Year: 2025, DisplayName: 'HK2' },
+    { ID: -1, TermID: 20253, intTermID: -5, DisplayName: 'HK He' }
+  ]);
+  assert.equal(zeroIdTerms.length, 3);
+  assert.equal(zeroIdTerms[0].id, '20251');
+  assert.equal(zeroIdTerms[0].value, '20251');
+  assert.equal(zeroIdTerms[0].termId, '20251');
+  assert.equal(zeroIdTerms[0].intTermId, '20251');
+  assert.equal(zeroIdTerms[0].semester, '');
+  assert.equal(zeroIdTerms[0].strYear, '');
+  assert.equal(zeroIdTerms[1].id, '20252');
+  assert.equal(zeroIdTerms[1].termId, '20252');
+  assert.equal(zeroIdTerms[1].intTermId, '172');
+  assert.equal(zeroIdTerms[2].id, '20253');
+  assert.equal(zeroIdTerms[2].intTermId, '20253');
+
+  // MAX_TERMS (200) & MAX_WEEKS_TABLE (500) caps
+  const manyTerms = Array.from({ length: 250 }, (_, i) => ({ ID: i + 1, DisplayName: `HK ${i + 1}` }));
+  assert.equal(parser.normalizeTerms(manyTerms).length, 200);
+  const manyWeeks = Array.from({ length: 550 }, (_, i) => ({
+    ThuTuTheoNamHoc: i + 1,
+    NgayBatDau: '2025-08-18T00:00:00'
+  }));
+  assert.equal(parser.normalizeWeeksTable(manyWeeks).length, 500);
+
+  // Bounds & overflow: 100,000-char Tuan caps at <= 120 expanded classes; year > 9999 does not throw RangeError
+  const hugeTuanClasses = parser.expandTimetableClasses({
+    weeksTable: [],
+    items: [{
+      MaMH: '503099', TenMonHoc: 'Huge Tuan', TietBatDau: 1, SoTiet: 2, Thu: 2,
+      Tuan: '1'.repeat(100000), BeginDate: '2025-08-18T00:00:00'
+    }]
+  });
+  assert.ok(hugeTuanClasses.length > 0 && hugeTuanClasses.length <= 120, `Expected 1..120 classes, got ${hugeTuanClasses.length}`);
+
+  const overflowClasses = parser.expandTimetableClasses({
+    weeksTable: [],
+    items: [{
+      MaMH: '503098', TenMonHoc: 'Year 9999 Overflow', TietBatDau: 1, SoTiet: 2, Thu: 2,
+      Tuan: '12345', BeginDate: '9999-12-30T00:00:00'
+    }]
+  });
+  assert.ok(overflowClasses.every(c => /^\d{4}-\d{2}-\d{2}$/.test(c.exactDate)));
+  assert.equal(overflowClasses.length, 1);
+
+  // groupClassesIntoWeeks propagates complete: false and caps count at MAX_WEEKS_TO_COLLECT
+  const incompleteWeeks = parser.groupClassesIntoWeeks({
+    classes: [],
+    weeksTable: [],
+    startIso: '2025-08-18',
+    count: 2,
+    complete: false
+  });
+  assert.equal(incompleteWeeks.length, 2);
+  assert.equal(incompleteWeeks.every(w => w.complete === false), true);
+
+  const cappedCountWeeks = parser.groupClassesIntoWeeks({
+    classes: [],
+    weeksTable: [],
+    startIso: '2025-08-18',
+    count: 999
+  });
+  assert.equal(cappedCountWeeks.length, cfg.MAX_WEEKS_TO_COLLECT);
+
+  // EXAM_TIME_RE prefix & date disambiguation
+  assert.equal(parser.parseExamStartEnd('2025-12-20', 'Ca 1: 07:30', '90')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '15.10.2025 07:30', '90')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '15.10.25 07:30', '90')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '7h', '60')?.start, '2025-12-20T07:00:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '07g30', '60')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '07.30', '60')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', 'Ca 1 (07:30)', '60')?.start, '2025-12-20T07:30:00');
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '07:309', '60'), null);
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '7h309', '60'), null);
+
+  // filterWeeksForTerm matches year-only weeks (no hocKy metadata) even with allowYearFallback: false
+  const yearOnlyWeeks = parser.normalizeWeeksTable([
+    { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', NamHoc: '2025-2026' },
+    { ThuTuTheoNamHoc: 2, NgayBatDau: '2025-08-25T00:00:00', NamHoc: '2025-2026' },
+    { ThuTuTheoNamHoc: 3, NgayBatDau: '2024-08-19T00:00:00', NamHoc: '2024-2025' }
+  ]);
+  const matchedYearOnly = parser.filterWeeksForTerm(
+    yearOnlyWeeks,
+    { value: '20251', termId: '20251', semester: '1', strYear: '2025-2026', label: 'HK1/2025-2026' },
+    { allowYearFallback: false }
+  );
+  assert.deepEqual(matchedYearOnly.map(w => w.fromIso), ['2025-08-18', '2025-08-25']);
+
+  // lib/tdtu-session.mjs helpers
+  assert.equal(Object.isFrozen(sessionMod.AUTH_ERROR_CODES), true);
+  assert.deepEqual(sessionMod.AUTH_ERROR_CODES, [
+    'AUTH_REQUIRED', 'SILENT_AUTH_REQUIRED', 'VAULT_LOCKED',
+    'SILENT_VAULT_LOCKED', 'VAULT_FAILED', 'VAULT_KEY_MISSING'
+  ]);
+  assert.equal(sessionMod.isAuthFailureCode('AUTH_REQUIRED'), true);
+  assert.equal(sessionMod.isAuthFailureCode('SILENT_VAULT_LOCKED'), true);
+  assert.equal(sessionMod.isAuthFailureCode('NETWORK_ERROR'), false);
+  assert.equal(sessionMod.isAuthFailureCode(null), false);
+
+  assert.equal(sessionMod.stripControlChars('  ab\x00\x1fc\x7f  ', 10), 'abc');
+  assert.equal(sessionMod.stripControlChars('abcdef', 3), 'abc');
+  assert.equal(sessionMod.stripControlChars(123, 10), '');
+
+  assert.equal(sessionMod.toPublicSession(null), null);
+  assert.equal(sessionMod.toPublicSession({}), null);
+  assert.equal(sessionMod.toPublicSession({ token: 'secret', mssv: ' \x00 ', fullName: '\r\n' }), null);
+  const pub = sessionMod.toPublicSession({
+    token: 'secret',
+    mssv: '5'.repeat(40) + '\x00',
+    fullName: 'A\x07' + 'B'.repeat(150),
+    email: 'e\r\n' + 'x'.repeat(150),
+    hasSecondMajor: 1,
+    authenticatedAt: 1234
+  });
+  assert.equal('token' in pub, false);
+  assert.equal(pub.mssv.length, 32);
+  assert.equal(pub.fullName.length, 120);
+  assert.equal(pub.fullName.includes('\x07'), false);
+  assert.equal(pub.email.length, 120);
+  assert.equal(pub.email.includes('\r'), false);
+  assert.equal(pub.hasSecondMajor, true);
+  assert.equal(pub.authenticatedAt, 1234);
+
+  assert.equal(sessionMod.formatAccountLabel({ fullName: 'NGUYEN VAN A', mssv: '52200123' }), 'NGUYEN VAN A (52200123)');
+  assert.equal(sessionMod.formatAccountLabel({ fullName: 'NGUYEN VAN A', mssv: '' }), 'NGUYEN VAN A');
+  assert.equal(sessionMod.formatAccountLabel({ fullName: '', mssv: '52200123' }), '52200123');
+  assert.equal(sessionMod.formatAccountLabel(null), '');
 });

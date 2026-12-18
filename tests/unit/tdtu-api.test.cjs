@@ -329,20 +329,14 @@ test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, Abo
   assert.equal(err.status, 503);
   assert.equal(err.cause, cause);
 
-  // Endpoint wrappers send exact paths, Bearer token, and form parameters
+  // Endpoint wrappers send exact paths, Bearer token, and form parameters (unused fetchStudentInfo & clearApiSession removed)
+  assert.equal(api.fetchStudentInfo, undefined);
+  assert.equal(api.clearApiSession, undefined);
   const seen = [];
   globalThis.fetch = async (url, init) => {
     seen.push({ url, auth: init.headers.Authorization, body: Object.fromEntries(new URLSearchParams(init.body)) });
-    if (url.endsWith('StudentInfo/GetInfo')) {
-      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123', HoTen: 'LE VAN C', Email: 'c@tdtu.edu.vn', LopCN2: '22CN2' } }), { status: 200 });
-    }
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   };
-
-  const info = await api.fetchStudentInfo();
-  assert.equal(info.mssv, '52200123');
-  assert.equal(info.fullName, 'LE VAN C');
-  assert.equal(info.hasSecondMajor, true);
 
   await api.fetchTimetableTerms();
   await api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '2' });
@@ -350,7 +344,6 @@ test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, Abo
   await api.fetchExams({ termID: '20251' });
 
   assert.deepEqual(seen.map(s => s.url.replace('https://mobile-api.tdtu.edu.vn/TDT/', '')), [
-    'StudentInfo/GetInfo',
     'ThoiKhoaBieu/GetListTerm',
     'ThoiKhoaBieu/GetThoiKhoaBieuV2',
     'LichThi/GetListTerm',
@@ -360,8 +353,8 @@ test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, Abo
     assert.equal(s.auth, 'Bearer tok-live');
     assert.equal(s.body.deviceid, d1);
   }
-  assert.deepEqual(seen[2].body, { deviceid: d1, termID: '20251', year: '2025-2026', cn: '2' });
-  assert.deepEqual(seen[4].body, { deviceid: d1, termID: '20251' });
+  assert.deepEqual(seen[1].body, { deviceid: d1, termID: '20251', year: '2025-2026', cn: '2' });
+  assert.deepEqual(seen[3].body, { deviceid: d1, termID: '20251' });
 
   // Caller AbortSignal -> ABORTED
   const ac = new AbortController();
@@ -634,4 +627,108 @@ test('rawPost unwraps double-encoded JSON strings, strips duplicate Bearer prefi
     () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9' }),
     err => err.code === 'API_ERROR'
   );
+});
+
+test('v2.1.10 Task 1: cold-start immediate 401 no-retry, bare false validation, token/field sanitization, and 5 MB response cap', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  // 1) Mutation #2: cold-start apiPost (session === null, autoPortalLogin: true) -> vault login succeeds, immediate endpoint 401 -> no retry, clears session
+  const { sessionData: coldSession } = installMemoryStorage(
+    { settings: { schemaVersion: 6, autoPortalLogin: true } },
+    {}
+  );
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  let loginCalls = 0;
+  let endpointCalls = 0;
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      return new Response(JSON.stringify({ login: true, id_token: 'cold-tok-' + loginCalls, username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    }
+    endpointCalls++;
+    return new Response('', { status: 401 });
+  };
+  await assert.rejects(
+    () => api.fetchExamTerms(),
+    err => err.code === 'AUTH_REQUIRED' && err.status === 401
+  );
+  assert.equal(loginCalls, 1);
+  assert.equal(endpointCalls, 1);
+  assert.equal(coldSession.tdtuApiSession, undefined);
+
+  // 2) apiValidateToken with bare JSON false and "false" clears session and returns { valid: false, session: null }
+  const { sessionData: valSession } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-false-1' },
+    { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  globalThis.fetch = async () => new Response('false', { status: 200 });
+  assert.deepEqual(await api.apiValidateToken(), { valid: false, session: null });
+  assert.equal(valSession.tdtuApiSession, undefined);
+
+  valSession.tdtuApiSession = { token: 'tok-live-2', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 2 };
+  globalThis.fetch = async () => new Response(JSON.stringify(' False '), { status: 200 });
+  assert.deepEqual(await api.apiValidateToken(), { valid: false, session: null });
+  assert.equal(valSession.tdtuApiSession, undefined);
+
+  valSession.tdtuApiSession = { token: 'tok-live-3', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 3 };
+  globalThis.fetch = async () => new Response('False', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+  assert.deepEqual(await api.apiValidateToken(), { valid: false, session: null });
+  assert.equal(valSession.tdtuApiSession, undefined);
+
+  // 3) Oversized / control-char token rejected in apiLogin, apiValidateToken, and readApiSession; session fields stripped/capped
+  const { sessionData: sanSession } = installMemoryStorage({ tdtuDeviceId: 'dev-san-1' }, {});
+  for (const badToken of ['x'.repeat(8193), 'tok\r\nInjected: 1', 'tok\x00null']) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ login: true, id_token: badToken, username: '52200123' }), { status: 200 });
+    await assert.rejects(
+      () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9' }),
+      err => err.code === 'API_ERROR'
+    );
+    assert.equal(sanSession.tdtuApiSession, undefined);
+
+    sanSession.tdtuApiSession = { token: badToken, mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+    assert.equal(await api.readApiSession(), null);
+    delete sanSession.tdtuApiSession;
+  }
+
+  sanSession.tdtuApiSession = { token: 'tok-ok', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+  globalThis.fetch = async () => new Response(JSON.stringify({ id_token: 'bad\r\ntok' }), { status: 200 });
+  await assert.rejects(() => api.apiValidateToken(), err => err.code === 'API_ERROR');
+  assert.equal(sanSession.tdtuApiSession.token, 'tok-ok');
+
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({
+        login: true,
+        id_token: 'tok-clean',
+        username: '522\x00' + '9'.repeat(50),
+        fullName: 'Nguyen\r\n' + 'A'.repeat(200),
+        email: 'a\x07@' + 'b'.repeat(200)
+      }), { status: 200 });
+    }
+    return new Response('', { status: 500 });
+  };
+  const { session: cappedSess } = await api.apiLogin({ username: '52200123', password: 'SecretPassword!9' });
+  assert.equal(sanSession.tdtuApiSession.mssv.length, 32);
+  assert.equal(sanSession.tdtuApiSession.mssv.includes('\x00'), false);
+  assert.equal(sanSession.tdtuApiSession.fullName.length, 120);
+  assert.equal(sanSession.tdtuApiSession.fullName.includes('\r'), false);
+  assert.equal(sanSession.tdtuApiSession.email.length, 120);
+  assert.equal(sanSession.tdtuApiSession.email.includes('\x07'), false);
+  assert.equal(cappedSess.fullName.length, 120);
+
+  // 4) Oversized > 5 MB response rejected with API_ERROR (both Content-Length header and actual body)
+  globalThis.fetch = async () => new Response('ok', {
+    status: 200,
+    headers: { 'Content-Length': String(5 * 1024 * 1024 + 1) }
+  });
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR');
+
+  globalThis.fetch = async () => new Response('"' + 'a'.repeat(5 * 1024 * 1024 + 10) + '"', { status: 200 });
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR');
 });

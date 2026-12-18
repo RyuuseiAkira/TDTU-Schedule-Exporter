@@ -504,3 +504,86 @@ test('v9 Task 2: createVaultUnlockDialog cleans up all listeners via AbortContro
   assert.equal(manualBtn.listenerCount(), 0);
   assert.equal(dialog.listenerCount(), 0);
 });
+
+test('v2.1.10 Task 1: defaultVaultStatus returns fresh unconfigured shape and waitForPortalLogin coordinates with reservePortalLogin', async () => {
+  const { vault } = await modPromise;
+
+  const s1 = vault.defaultVaultStatus();
+  const s2 = vault.defaultVaultStatus();
+  assert.deepEqual(s1, {
+    configured: false,
+    mode: 'none',
+    unlocked: false,
+    studentIdMask: '',
+    failed: false,
+    updatedAt: 0
+  });
+  assert.notEqual(s1, s2, 'defaultVaultStatus must return a fresh object each call');
+
+  // When unconfigured, getPortalVaultStatus matches defaultVaultStatus
+  mockChrome.storage.local = {
+    get: async () => ({}),
+    set: async () => {},
+    remove: async () => {}
+  };
+  assert.deepEqual(await vault.getPortalVaultStatus(), vault.defaultVaultStatus());
+
+  // In-memory fallback: waitForPortalLogin resolves immediately when idle, and waits until release when reserved
+  await vault.waitForPortalLogin();
+  const release = await vault.reservePortalLogin();
+  assert.equal(typeof release, 'function');
+  assert.equal(await vault.reservePortalLogin(), null);
+
+  let waiterResolved = false;
+  const waiter = vault.waitForPortalLogin().then(() => { waiterResolved = true; });
+  await Promise.resolve();
+  assert.equal(waiterResolved, false);
+  release();
+  await waiter;
+  assert.equal(waiterResolved, true);
+
+  // Web Locks API path: waitForPortalLogin uses the same lock name as reservePortalLogin
+  const lockNames = [];
+  const prevNavigator = globalThis.navigator;
+  let held = false;
+  const pendingWaiters = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        async request(name, optsOrCb, maybeCb) {
+          lockNames.push(name);
+          const opts = typeof optsOrCb === 'function' ? {} : optsOrCb;
+          const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+          if (opts.ifAvailable && held) return cb(null);
+          if (held) await new Promise(r => pendingWaiters.push(r));
+          held = true;
+          try {
+            return await cb({ name });
+          } finally {
+            held = false;
+            while (pendingWaiters.length) pendingWaiters.shift()();
+          }
+        }
+      }
+    }
+  });
+  try {
+    const releaseLock = await vault.reservePortalLogin();
+    assert.equal(typeof releaseLock, 'function');
+    let lockWaiterDone = false;
+    const lockWaiter = vault.waitForPortalLogin().then(() => { lockWaiterDone = true; });
+    await Promise.resolve();
+    assert.equal(lockWaiterDone, false);
+    releaseLock();
+    await lockWaiter;
+    assert.equal(lockWaiterDone, true);
+    assert.equal(lockNames.length, 2);
+    assert.equal(lockNames[0], lockNames[1]);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: prevNavigator
+    });
+  }
+});
