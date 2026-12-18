@@ -74,11 +74,11 @@ afterEach(async () => {
   vault.setVaultKeyStoreForTests(null);
 });
 
-test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term lstTuanHoc & V2 override, emits canonical weeks + onPortalOptions', async t => {
+test('collectWeeks sends intTermID+strYear with unconditional cn=1 & cn=2, supports ID/TermID/intTermID lookup, uses multi-term lstTuanHoc & V2 override, and logs api-parse-summary', async t => {
   const { collector } = await modPromise;
   t.mock.method(Date, 'now', () => Date.parse('2026-08-26T09:00:00+07:00'));
 
-  installMemoryStorage(
+  const { localData } = installMemoryStorage(
     { tdtuDeviceId: 'dev-single-1' },
     { tdtuApiSession: makeSession({ hasSecondMajor: false }) }
   );
@@ -94,21 +94,24 @@ test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term l
     if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
       return jsonResponse({
         terms: [
-          { TermID: '20261', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' },
-          { TermID: '20262', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' }
+          { ID: 501, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136 },
+          { ID: 502, Semester: 2, Year: 2026, DisplayName: 'HK2/2026-2027', strYear: '2026', TermID: 20262, intTermID: 137 }
         ],
         lstTuanHoc: [
-          { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-08-17T00:00:00', NgayKetThuc: '2026-08-23T00:00:00', TuanStr: 'Tuần 1', HocKy: '1', NamHoc: '2026-2027' },
-          { ThuTuTheoNamHoc: 2, NgayBatDau: '2026-08-24T00:00:00', NgayKetThuc: '2026-08-30T00:00:00', TuanStr: 'Tuần 2', HocKy: '1', NamHoc: '2026-2027' },
-          { ThuTuTheoNamHoc: 3, NgayBatDau: '2026-08-31T00:00:00', NgayKetThuc: '2026-09-06T00:00:00', TuanStr: 'Tuần 3', HocKy: '1', NamHoc: '2026-2027' },
-          { ThuTuTheoNamHoc: 20, NgayBatDau: '2027-01-11T00:00:00', NgayKetThuc: '2027-01-17T00:00:00', TuanStr: 'Tuần 20', HocKy: '2', NamHoc: '2026-2027' },
-          { ThuTuTheoNamHoc: 21, NgayBatDau: '2027-01-18T00:00:00', NgayKetThuc: '2027-01-24T00:00:00', TuanStr: 'Tuần 21', HocKy: '2', NamHoc: '2026-2027' }
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-08-17T00:00:00', NgayKetThuc: '2026-08-23T00:00:00', TuanStr: 'Tuần 1', HocKy: 136, NamHoc: 2026 },
+          { ThuTuTheoNamHoc: 2, NgayBatDau: '2026-08-24T00:00:00', NgayKetThuc: '2026-08-30T00:00:00', TuanStr: 'Tuần 2', HocKy: 136, NamHoc: 2026 },
+          { ThuTuTheoNamHoc: 3, NgayBatDau: '2026-08-31T00:00:00', NgayKetThuc: '2026-09-06T00:00:00', TuanStr: 'Tuần 3', HocKy: 136, NamHoc: 2026 },
+          { ThuTuTheoNamHoc: 20, NgayBatDau: '2027-01-11T00:00:00', NgayKetThuc: '2027-01-17T00:00:00', TuanStr: 'Tuần 20', HocKy: 137, NamHoc: 2026 },
+          { ThuTuTheoNamHoc: 21, NgayBatDau: '2027-01-18T00:00:00', NgayKetThuc: '2027-01-24T00:00:00', TuanStr: 'Tuần 21', HocKy: 137, NamHoc: 2026 }
         ]
       });
     }
 
     if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
-      if (body.termID === '20261') {
+      if (body.cn === '2') {
+        return jsonResponse({ lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+      }
+      if (body.termID === '136' && body.year === '2026') {
         const resp = {
           lstThoiKhoaBieu: [
             {
@@ -121,13 +124,13 @@ test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term l
         };
         if (includeOverrideWeeks) {
           resp.lstTuanHoc = [
-            { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-08-17T00:00:00', NgayKetThuc: '2026-08-23T00:00:00', TuanStr: 'Tuần 1 (V2)', HocKy: '1', NamHoc: '2026-2027' },
-            { ThuTuTheoNamHoc: 2, NgayBatDau: '2026-08-24T00:00:00', NgayKetThuc: '2026-08-30T00:00:00', TuanStr: 'Tuần 2 (V2)', HocKy: '1', NamHoc: '2026-2027' }
+            { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-08-17T00:00:00', NgayKetThuc: '2026-08-23T00:00:00', TuanStr: 'Tuần 1 (V2)', HocKy: 136, NamHoc: 2026 },
+            { ThuTuTheoNamHoc: 2, NgayBatDau: '2026-08-24T00:00:00', NgayKetThuc: '2026-08-30T00:00:00', TuanStr: 'Tuần 2 (V2)', HocKy: 136, NamHoc: 2026 }
           ];
         }
         return jsonResponse(resp);
       }
-      if (body.termID === '20262') {
+      if (body.termID === '137' && body.year === '2026') {
         return jsonResponse({
           lstThoiKhoaBieu: [
             {
@@ -139,6 +142,7 @@ test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term l
           lstThoiKhoaBieuColor: []
         });
       }
+      return jsonResponse({ lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
     }
     throw new Error('Unexpected fetch URL: ' + url);
   };
@@ -154,11 +158,9 @@ test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term l
   });
 
   const ttCalls = calls.filter(c => c.url.endsWith('GetThoiKhoaBieuV2'));
-  assert.equal(ttCalls.length, 1);
-  assert.equal(ttCalls[0].body.cn, '1');
-  assert.equal(ttCalls[0].body.termID, '20261');
-  assert.equal(ttCalls[0].body.year, '2026-2027');
-  assert.equal(calls.some(c => c.body.cn === '2'), false, 'Single-major must never fetch cn=2');
+  assert.equal(ttCalls.length, 2);
+  assert.deepEqual(ttCalls.map(c => c.body.cn).sort(), ['1', '2']);
+  assert.equal(ttCalls.every(c => c.body.termID === '136' && c.body.year === '2026'), true);
 
   assert.equal(weeks.length, 2);
   assert.deepEqual(weeks[0].range, { from: '2026-08-24', to: '2026-08-31' });
@@ -170,30 +172,38 @@ test('single-major collectWeeks calls GetListTerm + cn=1 only, uses multi-term l
   assert.equal(weeks[1].classes[0].exactDate, '2026-08-31');
   assert.deepEqual(progress, [1, 2]);
 
-  assert.equal(portalOpts.currentTermId, '20261');
-  assert.equal(portalOpts.terms.find(x => x.selected)?.value, '20261');
+  assert.equal(portalOpts.currentTermId, '501');
+  assert.equal(portalOpts.terms.find(x => x.selected)?.value, '501');
   assert.equal(portalOpts.weeks.length, 3);
   assert.equal(portalOpts.weeks.find(w => w.selected)?.fromIso, '2026-08-24');
 
-  // 2) Switching to non-current term 20262 with startIso=null starts at term 20262 week 1 (2027-01-11)
-  let sem2Opts = null;
-  const sem2Weeks = await collector.collectWeeks({
-    count: 2,
-    termId: '20262',
-    startIso: null,
-    onPortalOptions: opts => { sem2Opts = opts; }
-  });
-  assert.deepEqual(sem2Weeks.map(w => w.range.from), ['2027-01-11', '2027-01-18']);
-  assert.equal(sem2Weeks[0].classes[0].exactDate, '2027-01-13'); // Thu=4 -> Wednesday
-  assert.equal(sem2Opts.currentTermId, '20261');
-  assert.equal(sem2Opts.terms.find(x => x.selected)?.value, '20262');
+  const summaryDiag = (localData.diagnosticLog || []).find(e => e.event === 'collection.api-parse-summary');
+  assert.ok(summaryDiag, 'Expected collection.api-parse-summary diagnostic entry');
+  assert.ok(summaryDiag.rawCount >= 1);
+  assert.ok(summaryDiag.parsedCount >= 1);
+  assert.equal(summaryDiag.weekCount, 2);
+
+  // 2) Switching to non-current term matches ID ('502'), TermID ('20262'), and intTermID ('137')
+  for (const lookupId of ['502', '20262', '137']) {
+    let sem2Opts = null;
+    const sem2Weeks = await collector.collectWeeks({
+      count: 2,
+      termId: lookupId,
+      startIso: null,
+      onPortalOptions: opts => { sem2Opts = opts; }
+    });
+    assert.deepEqual(sem2Weeks.map(w => w.range.from), ['2027-01-11', '2027-01-18']);
+    assert.equal(sem2Weeks[0].classes[0].exactDate, '2027-01-13'); // Thu=4 -> Wednesday
+    assert.equal(sem2Opts.currentTermId, '501');
+    assert.equal(sem2Opts.terms.find(x => x.selected)?.value, '502');
+  }
 
   // 3) Explicit startIso snaps to Monday and prefers non-empty GetThoiKhoaBieuV2.lstTuanHoc override
   includeOverrideWeeks = true;
   let overrideOpts = null;
   const snapped = await collector.collectWeeks({
     count: 1,
-    termId: '20261',
+    termId: '501',
     startIso: '2026-08-19', // Wednesday -> Monday 2026-08-17
     onPortalOptions: opts => { overrideOpts = opts; }
   });
@@ -736,4 +746,101 @@ test('auxiliary-term HTTP 500 errors preserve primary-term data in collectWeeks 
     () => collector.collectAllExamTabs(),
     err => err.code === 'AUTH_REQUIRED'
   );
+});
+
+test('v2.1.9 collector wire routing: cn=2 HTTP 500 tolerated while 401 propagates, terms[0] beats unpublished future term, LichThi sends Term.ID with preferredTerm & 2-step fallback, envelope unwrapping', async t => {
+  const { collector } = await modPromise;
+  t.mock.method(Date, 'now', () => Date.parse('2026-08-26T09:00:00+07:00'));
+
+  const { localData } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-wire-1' },
+    { tdtuApiSession: makeSession({ hasSecondMajor: false }) }
+  );
+
+  let cn2Status = 500;
+  const ttCalls = [];
+  const examCalls = [];
+
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          // terms[0] is current HK1/2026-2027; terms[1] is an unpublished future HK2/2026-2027
+          { ID: 501, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136 },
+          { ID: 502, Semester: 2, Year: 2026, DisplayName: 'HK2/2026-2027', strYear: '2026', TermID: 20262, intTermID: 137 }
+        ],
+        // Empty lstTuanHoc forces fallback to terms[0] (must NOT pick future HK2)
+        lstTuanHoc: []
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      ttCalls.push(body);
+      if (body.cn === '2') return new Response('err', { status: cn2Status });
+      if (body.termID !== '136' || body.year !== '2026') return jsonResponse({ LstThoiKhoaBieu: [] });
+      // Top-level PascalCase wrapper + leading-dash Tuan + BeginDate
+      return jsonResponse({
+        LstThoiKhoaBieu: [
+          {
+            MaMH: '502045', TenMonHoc: 'CNPM', Nhom: '01', ToTH: '0',
+            TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '----------12',
+            Phong: 'C403', ScheduldeType: 'P', BeginDate: '2026-08-24T00:00:00'
+          }
+        ]
+      });
+    }
+    if (url.endsWith('LichThi/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 903, Semester: 1, Year: 2027, DisplayName: 'HK1/2027-2028', strYear: '2027', TermID: 20271, intTermID: 141 },
+          { ID: 902, Semester: 3, Year: 2026, DisplayName: 'Học kỳ hè/2026-2027', strYear: '2026', TermID: 20263, intTermID: 138 },
+          { ID: 901, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136 }
+        ]
+      });
+    }
+    if (url.endsWith('LichThi/GetLichThi')) {
+      examCalls.push(body.termID);
+      if (body.termID === '901') {
+        return jsonResponse([
+          {
+            MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01',
+            NgayThi: '2026-09-05T00:00:00', GioThi: '07:30', ThoiLuong: 90,
+            Phong: 'A401', LoaiKyThi: 'CK', LoaiKyThiStr: 'Cuối kỳ'
+          }
+        ]);
+      }
+      return jsonResponse({ lstLichThi: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  // 1) Picks terms[0] (intTermID 136, NOT future 137), tolerates cn=2 HTTP 500, logs numeric api-parse-summary
+  const weeks = await collector.collectWeeks({ count: 1, startIso: '2026-08-24' });
+  assert.equal(ttCalls.filter(c => c.termID === '136' && c.year === '2026').length, 2);
+  assert.deepEqual(ttCalls.map(c => c.cn).sort(), ['1', '2']);
+  assert.equal(weeks[0].classes.length, 1);
+  assert.equal(weeks[0].classes[0].note, 'GV dạy bù');
+  const diag = (localData.diagnosticLog || []).find(e => e.event === 'collection.api-parse-summary');
+  assert.equal(diag?.rawCount, 1);
+  assert.equal(diag?.parsedCount, 2);
+  assert.equal(diag?.weekCount, 1);
+
+  // 2) 401 on cn=2 is NOT swallowed (must propagate AUTH_REQUIRED)
+  cn2Status = 401;
+  await assert.rejects(() => collector.collectWeeks({ count: 1 }), err => err.code === 'AUTH_REQUIRED');
+
+  // 3) Exam fallback traverses 2 adjacent empty terms (903 -> 902 -> 901) sending Term.ID and unwrapping top-level array
+  installMemoryStorage({ tdtuDeviceId: 'dev-wire-1' }, { tdtuApiSession: makeSession() });
+  const fallbackTabs = await collector.collectAllExamTabs();
+  assert.deepEqual(examCalls, ['903', '902', '901']);
+  assert.equal(fallbackTabs.length, 1);
+  assert.equal(fallbackTabs[0].termId, '901');
+
+  // 4) preferredTerm aligns directly to matching exam Term.ID ('901') in 1 call
+  examCalls.length = 0;
+  const alignedTabs = await collector.collectAllExamTabs({
+    preferredTerm: { id: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027' }
+  });
+  assert.deepEqual(examCalls, ['901']);
+  assert.equal(alignedTabs[0].termId, '901');
 });

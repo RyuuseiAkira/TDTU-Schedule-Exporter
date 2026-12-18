@@ -458,6 +458,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       let portalOptions = null;
       const examTabs = await collectAllExamTabs({
         termId: message.termId ?? null,
+        preferredTerm: message.preferredTerm ?? null,
         onPortalOptions: opts => { portalOptions = opts; },
         onProgress: () => {},
         onStatus: () => {},

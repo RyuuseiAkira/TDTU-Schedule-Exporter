@@ -735,7 +735,78 @@ test('v8 Task 2: recoverExpiredSyncJob returns boolean, collection-scope resets 
   scopeCtrl.syncWeeksFromSettings();
   assert.equal(scopeWeeksInput.value, '8');
 
-  // Sign-out hydrateSnapshot reset clears selectedTermId, selectedStartIso, and exam currentTermId
+  // preferredTerm derivation for exams: priority selectedTermId.classes -> selected -> currentTermId; null when explicit exam term chosen
+  scopeCtrl.hydrateSnapshot({
+    portalOptions: { classes: { terms: [], weeks: [] }, exams: { terms: [] } },
+    selectedTermId: { classes: '', exams: '' },
+    requestedExamTermId: '',
+    selectedStartIso: ''
+  });
+  scopeCtrl.applyPortalOptions('classes', {
+    terms: [
+      { value: '501', id: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027', selected: true },
+      { value: '502', id: '502', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027', selected: false }
+    ],
+    currentTermId: '501',
+    weeks: []
+  });
+  assert.deepEqual(scopeCtrl.getRequestScope('exams'), {
+    termId: null,
+    preferredTerm: { id: '501', value: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027' }
+  });
+
+  // selectedTermId.classes takes precedence over selected: true
+  termSelect.value = '502';
+  for (const l of (listeners.change || [])) {
+    if (l.target === termSelect) l.fn();
+  }
+  assert.deepEqual(scopeCtrl.getRequestScope('exams'), {
+    termId: null,
+    preferredTerm: { id: '502', value: '502', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027' }
+  });
+
+  // currentTermId fallback when neither selectedTermId.classes nor selected is set
+  scopeCtrl.hydrateSnapshot({
+    portalOptions: {
+      classes: {
+        terms: [
+          { value: '501', id: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027', selected: false },
+          { value: '502', id: '502', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027', selected: false }
+        ],
+        currentTermId: '502',
+        weeks: []
+      },
+      exams: { terms: [] }
+    },
+    selectedTermId: { classes: '', exams: '' },
+    requestedExamTermId: '',
+    selectedStartIso: ''
+  });
+  assert.deepEqual(scopeCtrl.getRequestScope('exams'), {
+    termId: null,
+    preferredTerm: { id: '502', value: '502', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027' }
+  });
+
+  // Explicit exam term returns preferredTerm: null
+  scopeCtrl.hydrateSnapshot({
+    portalOptions: {
+      classes: {
+        terms: [{ value: '501', id: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027', selected: true }],
+        currentTermId: '501',
+        weeks: []
+      },
+      exams: { terms: [{ value: '901', label: 'HK1/2026-2027', selected: true }], currentTermId: '901' }
+    },
+    selectedTermId: { classes: '501', exams: '901' },
+    requestedExamTermId: '901',
+    selectedStartIso: ''
+  });
+  assert.deepEqual(scopeCtrl.getRequestScope('exams'), {
+    termId: '901',
+    preferredTerm: null
+  });
+
+  // Sign-out hydrateSnapshot reset clears selectedTermId, selectedStartIso, exam currentTermId, and preferredTerm
   scopeCtrl.applyPortalOptions('exams', { terms: [{ value: '20261', label: 'HK1', selected: true }], currentTermId: '20261' });
   scopeCtrl.hydrateSnapshot({
     portalOptions: { classes: { terms: [], weeks: [] }, exams: { terms: [] } },
@@ -745,7 +816,7 @@ test('v8 Task 2: recoverExpiredSyncJob returns boolean, collection-scope resets 
   });
   assert.equal(scopeCtrl.getRequestScope('classes').termId, null);
   assert.equal(scopeCtrl.getRequestScope('classes').startIso, null);
-  assert.equal(scopeCtrl.getRequestScope('exams').termId, null);
+  assert.deepEqual(scopeCtrl.getRequestScope('exams'), { termId: null, preferredTerm: null });
 });
 
 test('popup-sync handles undefined sendMessage, busy started:false, cancel, and storage status transitions without soft-locking', async () => {
@@ -1450,7 +1521,7 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
     }];
     const sampleSession = { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false };
 
-    function makeRunnerHarness({ vaultDialog, authDialog, onSessionChange }) {
+    function makeRunnerHarness({ vaultDialog, authDialog, onSessionChange, examScope = null }) {
       let mode = 'classes';
       let weeks = [];
       let previews = [];
@@ -1483,7 +1554,9 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
         setActiveIndex: i => { activeIndex = i; },
         clearPreviewDiffMap: () => {},
         scopeCtrl: {
-          getRequestScope: () => ({ count: 2, termId: '20261', startIso: null }),
+          getRequestScope: reqMode => reqMode === 'exams' && examScope
+            ? examScope
+            : { count: 2, termId: '20261', startIso: null },
           applyPortalOptions: (m, opts) => portalOptsApplied.push({ m, opts })
         },
         syncCtrl: {
@@ -1636,10 +1709,12 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
     assert.deepEqual(cancelMessages[0], { type: 'tdtu:cancel', requestId: startedRequestId });
     assert.equal(tabRemoveCalls, 0, 'cancel() must never call chrome.tabs.remove');
 
-    // 4) Exams mode + VAULT_FAILED passes autoLoginFailed message to authDialog.requestSignIn()
+    // 4) Exams mode + VAULT_FAILED passes autoLoginFailed message to authDialog.requestSignIn() and forwards preferredTerm verbatim
     const { i18n } = await modPromise;
     let examAttempts = 0;
     let authOptsSeen = null;
+    const examPreferredTermsSeen = [];
+    const samplePreferredTerm = { id: '501', value: '501', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027' };
     const sampleExamTabs = [{
       complete: true,
       termId: '20261',
@@ -1652,6 +1727,7 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
       if (msg?.type === 'schedule:cache-save') return { saved: true, cache: { classes: [], exams: sampleExamTabs[0].exams } };
       if (msg?.type === 'tdtu:collect-exams') {
         examAttempts++;
+        examPreferredTermsSeen.push(msg.preferredTerm);
         if (examAttempts === 1) return { ok: false, code: 'VAULT_FAILED', error: 'Saved vault credentials failed' };
         return { ok: true, examTabs: sampleExamTabs, portalOptions: { terms: [{ value: '20261', label: 'HK1', selected: true }] }, session: sampleSession };
       }
@@ -1665,11 +1741,13 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
           return { ok: true, session: sampleSession };
         }
       },
-      onSessionChange: () => {}
+      onSessionChange: () => {},
+      examScope: { termId: null, preferredTerm: samplePreferredTerm }
     });
     await h4.runner.switchMode('exams');
     await new Promise(r => setTimeout(r, 20));
     assert.equal(examAttempts, 2);
+    assert.deepEqual(examPreferredTermsSeen, [samplePreferredTerm, samplePreferredTerm]);
     assert.equal(authOptsSeen?.message, i18n.tr('collection.autoLoginFailed'));
     assert.equal(h4.runner.hasError(), false);
     assert.equal(h4.runner.getStep(), 2);
