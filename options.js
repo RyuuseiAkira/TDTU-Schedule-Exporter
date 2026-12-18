@@ -5,15 +5,15 @@ import {
   saveSettings, SETTINGS, toStorageSettings
 } from './lib/shared.mjs';
 import { buildExportableSettings, parseImportedSettings } from './lib/settings.mjs';
-import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
+import { clearPortalCredentials, VAULT_FAILURE_PREFIX, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from './lib/portal-vault.mjs';
 import { applyLanguage, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
-import { createConfirmDialog, snapshotSettings } from './lib/schedule-ui.mjs';
+import { bindSecretReveal, createConfirmDialog, snapshotSettings } from './lib/schedule-ui.mjs';
 import { downloadFile } from './lib/export.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 import { createSubjectsSectionController } from './lib/options-subjects.mjs';
 import { createFiltersSectionController } from './lib/options-filters.mjs';
-import { createPortalSectionController, bindSecretReveal } from './lib/options-portal.mjs';
+import { createPortalSectionController } from './lib/options-portal.mjs';
 import { createTdtuAuthDialog } from './lib/tdtu-auth-dialog.mjs';
 import { createCalendarSectionController } from './lib/options-calendar.mjs';
 import { createAppearanceSectionController } from './lib/options-appearance.mjs';
@@ -611,7 +611,10 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     if (area === 'session' && ch[MOBILE_API_SESSION_KEY] && !portalCtrl.isSigningOut()) {
       portalCtrl.renderAccountStatus(ch[MOBILE_API_SESSION_KEY].newValue || null);
     }
-    if ((area === 'local' && (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX)))) || area === 'session') {
+    if (
+      (area === 'local' && (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX)))) ||
+      (area === 'session' && Object.keys(ch).some(key => key.startsWith(VAULT_SESSION_KEY)))
+    ) {
       portalCtrl.renderStatus();
     }
     if (area === 'local' && ch.lastAutoRecheck) {

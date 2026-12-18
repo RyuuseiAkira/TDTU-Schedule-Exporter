@@ -692,61 +692,35 @@
     font-size: 11.5px;
   }
 
-  /* Vault PIN unlock modal inside popup */
-  .vault-unlock-title {
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1.4;
-    margin: 0 0 6px;
-    color: var(--ink);
-  }
-
-  .vault-unlock-dialog {
-    & .vault-unlock-form {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin: 0;
+  /* Compact 320px popup overrides for shared vault PIN unlock modal */
+  .popup-page .vault-unlock-dialog {
+    & .vault-unlock-title {
+      font-size: 15px;
+      margin: 0 0 6px;
     }
 
     & .field-error {
-      margin: 2px 0 0;
       font-size: 11px;
-      line-height: 1.45;
     }
-  }
 
-  .vault-unlock-label {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--ink-muted);
-  }
-
-  .vault-unlock-input {
-    width: 100%;
-    min-height: 38px;
-    padding: 7px 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: 8px;
-    background: var(--bg-input);
-    color: var(--ink);
-    font-size: 12.5px;
-    line-height: 1.4;
-
-    &:focus-visible {
-      border-color: var(--accent);
+    & .vault-unlock-label {
+      font-size: 11.5px;
     }
-  }
 
-  .vault-unlock-actions {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-
-    & .btn {
+    & .vault-unlock-form .vault-unlock-input {
       min-height: 38px;
-      font-size: 12px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+    }
+
+    & .vault-unlock-actions {
+      margin-top: 6px;
+
+      & .btn {
+        min-height: 38px;
+        font-size: 12px;
+      }
     }
   }
 

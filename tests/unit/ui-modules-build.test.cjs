@@ -76,6 +76,7 @@ test('Task 4: lib/icons.mjs exports createMascotSvg, hydrateMascot, and 7 active
       assert.equal(svg.attrs.viewBox, '0 0 24 24');
       assert(svg.children.length >= 1, `Expected icon shapes for "${name}"`);
     }
+    assert.equal(icons.uiIcon('external').children.length, 0, 'unused external icon must be removed from ICON_DEFS');
 
     const mascot = icons.createMascotSvg();
     assert.equal(mascot.tagName, 'svg');
@@ -1785,5 +1786,200 @@ test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via
     assert.equal(h5.els.retryBtn.hidden, false);
   } finally {
     globalThis.document = prevDoc;
+  }
+});
+
+test('Task 3: submitTdtuLogin validates inputs/PIN, maps errors canonically, and returns { ok, session, vault }', async () => {
+  const authMod = await import('../../lib/tdtu-auth-dialog.mjs');
+  const { i18n } = await modPromise;
+  assert.equal(typeof authMod.submitTdtuLogin, 'function', 'tdtu-auth-dialog.mjs must export submitTdtuLogin');
+
+  const sent = [];
+  let nextResponse = { ok: true, session: { mssv: '52200123', fullName: 'Nguyen Van A' }, vault: { configured: true, mode: 'device', unlocked: true, studentIdMask: '522•••23', failed: false, updatedAt: 1 } };
+  let shouldThrow = false;
+  mockChrome.runtime.sendMessage = async msg => {
+    if (msg?.type === 'diagnostics:record') return { saved: true };
+    sent.push(msg);
+    if (shouldThrow) throw new Error('disconnected');
+    return nextResponse;
+  };
+
+  // 1) Empty fields fail without IPC
+  const emptyRes = await authMod.submitTdtuLogin({ username: '   ', password: '' });
+  assert.deepEqual(emptyRes, { ok: false, code: 'EMPTY_FIELDS', error: i18n.tr('auth.errEmpty') });
+  assert.equal(sent.length, 0);
+
+  // 2) saveToVault credential bounds fail without IPC
+  const shortUser = await authMod.submitTdtuLogin({ username: 'ab', password: 'secret', saveToVault: true });
+  assert.deepEqual(shortUser, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+  const ctrlPass = await authMod.submitTdtuLogin({ username: '52200123', password: 'bad\npass', saveToVault: true });
+  assert.deepEqual(ctrlPass, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+  assert.equal(sent.length, 0);
+
+  // 3) saveToVault PIN bounds fail without IPC (when PIN is non-empty)
+  const shortPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '123' });
+  assert.deepEqual(shortPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
+  const longPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: 'x'.repeat(65) });
+  assert.deepEqual(longPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
+  assert.equal(sent.length, 0);
+
+  // 4) INVALID_CREDENTIALS preserves server message or falls back to auth.errInvalid
+  nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' };
+  const badCreds = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
+  assert.deepEqual(badCreds, { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' });
+  nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: '' };
+  const badCredsFallback = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
+  assert.deepEqual(badCredsFallback, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+
+  // 5) NETWORK_ERROR, ABORTED, null response, and IPC throw all map to auth.errNetwork
+  nextResponse = { ok: false, code: 'NETWORK_ERROR', error: 'Mobile API network request failed' };
+  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+  });
+  nextResponse = { ok: false, code: 'ABORTED', error: 'Request aborted' };
+  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+    ok: false, code: 'ABORTED', error: i18n.tr('auth.errNetwork')
+  });
+  nextResponse = null;
+  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+  });
+  shouldThrow = true;
+  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+  });
+  shouldThrow = false;
+
+  // 6) Server INVALID_PIN maps to settings.portalErrPinShort
+  nextResponse = { ok: false, code: 'INVALID_PIN', error: 'Bad pin' };
+  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '1234' }), {
+    ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort')
+  });
+
+  // 7) Happy path returns { ok: true, session, vault }
+  const expectedSession = { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false };
+  const expectedVault = { configured: true, mode: 'device', unlocked: true, studentIdMask: '522•••23', failed: false, updatedAt: 42 };
+  nextResponse = { ok: true, session: expectedSession, vault: expectedVault };
+  const okRes = await authMod.submitTdtuLogin({ username: ' 52200123 ', password: 'secret', saveToVault: true, pin: '' });
+  assert.deepEqual(okRes, { ok: true, session: expectedSession, vault: expectedVault });
+  assert.deepEqual(sent.at(-1), { type: 'tdtu:login', username: '52200123', password: 'secret', saveToVault: true, pin: '' });
+});
+
+test('Task 3: createTdtuAuthDialog clears secrets on visibilitychange and pagehide, and options-portal drops bindSecretReveal shim', async () => {
+  const { createTdtuAuthDialog } = await import('../../lib/tdtu-auth-dialog.mjs');
+  const optionsPortal = await import('../../lib/options-portal.mjs');
+  assert.equal(optionsPortal.bindSecretReveal, undefined, 'lib/options-portal.mjs must not re-export bindSecretReveal');
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+
+  function makeSignalTarget() {
+    const listeners = new Map();
+    return {
+      listeners,
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
+      },
+      dispatch(type, evt = {}) {
+        const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...evt };
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+        return event;
+      }
+    };
+  }
+
+  function makeNode(tag) {
+    const attrs = Object.create(null);
+    return Object.assign(makeSignalTarget(), {
+      tagName: tag,
+      type: tag === 'input' ? 'password' : '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      open: false,
+      textContent: '',
+      title: '',
+      dataset: {},
+      attrs,
+      children: [],
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      querySelector() { return null; },
+      replaceChildren(...items) { this.children = [...items]; },
+      focus() { doc.activeElement = this; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatch('close'); },
+      getBoundingClientRect: () => ({ left: 100, right: 360, top: 100, bottom: 360 })
+    });
+  }
+
+  const doc = Object.assign(makeSignalTarget(), {
+    hidden: false,
+    activeElement: null,
+    createElementNS: (_ns, tag) => makeNode(tag)
+  });
+  const win = makeSignalTarget();
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const dialog = makeNode('dialog');
+    const form = makeNode('form');
+    const studentIdInput = makeNode('input');
+    studentIdInput.type = 'text';
+    const passwordInput = makeNode('input');
+    passwordInput.type = 'password';
+    const togglePasswordBtn = makeNode('button');
+    const saveVaultCheckbox = makeNode('input');
+    saveVaultCheckbox.type = 'checkbox';
+    const pinWrap = makeNode('div');
+    const pinInput = makeNode('input');
+    pinInput.type = 'password';
+    const errorEl = makeNode('p');
+    const submitBtn = makeNode('button');
+    const cancelBtn = makeNode('button');
+
+    const authDialog = createTdtuAuthDialog({
+      dialog, form, studentIdInput, passwordInput, togglePasswordBtn,
+      saveVaultCheckbox, pinWrap, pinInput, errorEl, submitBtn, cancelBtn
+    });
+
+    const p = authDialog.requestSignIn();
+    // Reveal password and type secrets, then hide tab (visibilitychange)
+    togglePasswordBtn.dispatch('click');
+    assert.equal(passwordInput.type, 'text');
+    passwordInput.value = 'top-secret';
+    pinInput.value = '4829';
+    doc.hidden = true;
+    doc.dispatch('visibilitychange');
+    assert.equal(passwordInput.value, '', 'visibilitychange(hidden) must clear passwordInput');
+    assert.equal(pinInput.value, '', 'visibilitychange(hidden) must clear pinInput');
+    assert.equal(passwordInput.type, 'password', 'visibilitychange(hidden) must mask passwordInput');
+
+    // Reveal again, type secrets, then fire pagehide
+    doc.hidden = false;
+    togglePasswordBtn.dispatch('click');
+    assert.equal(passwordInput.type, 'text');
+    passwordInput.value = 'another-secret';
+    pinInput.value = '9999';
+    win.dispatch('pagehide');
+    assert.equal(passwordInput.value, '', 'pagehide must clear passwordInput');
+    assert.equal(pinInput.value, '', 'pagehide must clear pinInput');
+    assert.equal(passwordInput.type, 'password', 'pagehide must mask passwordInput');
+
+    // Cancel closes dialog and cleans up visibilitychange/pagehide listeners via AbortController
+    cancelBtn.dispatch('click');
+    assert.deepEqual(await p, { ok: false, session: null });
+    assert.equal(doc.listeners.get('visibilitychange')?.size || 0, 0, 'visibilitychange listener must be removed on close');
+    assert.equal(win.listeners.get('pagehide')?.size || 0, 0, 'pagehide listener must be removed on close');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
   }
 });

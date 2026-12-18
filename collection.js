@@ -23,6 +23,7 @@ import { createCollectionRunner } from './lib/collection-runner.mjs';
 import { createCollectionSync } from './lib/collection-sync.mjs';
 import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
 import { createTdtuAuthDialog } from './lib/tdtu-auth-dialog.mjs';
+import { formatAccountLabel, toPublicSession } from './lib/tdtu-session.mjs';
 import { MOBILE_API_SESSION_KEY } from './lib/config.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 
@@ -71,20 +72,6 @@ function collectDomRefs() {
     collectProgressLabel: $('collectProgressLabel'),
     colorPopover: $('colorPopover'), gridInspectPopover: $('gridInspectPopover'),
     vaultUnlockDialog: $('vaultUnlockDialog'), tdtuAuthDialog: $('tdtuAuthDialog')
-  };
-}
-
-function toPublicSessionSummary(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const mssv = typeof raw.mssv === 'string' ? raw.mssv.trim() : '';
-  const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
-  if (!mssv && !fullName) return null;
-  return {
-    mssv,
-    fullName,
-    email: typeof raw.email === 'string' ? raw.email.trim() : '',
-    hasSecondMajor: Boolean(raw.hasSecondMajor),
-    authenticatedAt: Number.isFinite(raw.authenticatedAt) ? raw.authenticatedAt : 0
   };
 }
 
@@ -154,12 +141,10 @@ async function startWorkspace() {
   });
 
   function renderAccountPill(session) {
-    currentSession = toPublicSessionSummary(session);
+    currentSession = toPublicSession(session);
     if (!els.accountPill || !els.accountName) return;
     if (currentSession) {
-      const label = currentSession.fullName && currentSession.mssv
-        ? `${currentSession.fullName} (${currentSession.mssv})`
-        : (currentSession.fullName || currentSession.mssv);
+      const label = formatAccountLabel(currentSession);
       els.accountName.textContent = label;
       els.accountPill.title = tr('account.signedInAs', { name: label });
       if (els.dualMajorBadge) els.dualMajorBadge.hidden = !currentSession.hasSecondMajor;
@@ -237,7 +222,7 @@ async function startWorkspace() {
     persistSettings: saveLocalSettings,
     onSaveError: () => setStatus('error', tr('settings.saveFailed')),
     getRestoreFocus: item => item?.code
-      ? els.agendaEl.querySelector('.review-week-body:not([hidden]) .agenda-color-btn[data-code="' + item.code.replace(/"/g, '\\"') + '"]')
+      ? els.agendaEl.querySelector(`.review-week-body:not([hidden]) .agenda-color-btn[data-code="${CSS.escape(item.code)}"]`)
       : null,
     onSaved: () => {
       const wasSynced = els.shell.dataset.phase === 'synced';
@@ -716,6 +701,8 @@ async function startWorkspace() {
       els.autoColorBtn.disabled = runner.isCollecting() || syncCtrl.isBusy();
     }
   });
+
+  window.addEventListener('pagehide', () => runner.cancel());
 
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;

@@ -21,8 +21,10 @@ import {
 } from './lib/popup-cards.mjs';
 import { createPopupSyncController } from './lib/popup-sync.mjs';
 import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
+import { submitTdtuLogin } from './lib/tdtu-auth-dialog.mjs';
+import { formatAccountLabel, isAuthFailureCode, toPublicSession } from './lib/tdtu-session.mjs';
 import {
-  getPortalVaultStatus, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY
+  defaultVaultStatus, getPortalVaultStatus, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY
 } from './lib/portal-vault.mjs';
 
 hydrateIcons();
@@ -30,11 +32,10 @@ hydrateMascot();
 hydrateVersionBadges();
 
 const $ = id => document.getElementById(id);
-const CTRL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
 let activeKind = 'classes'; // 'classes' | 'exams'
 let currentSession = null;
-let vaultStatus = { configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0 };
+let vaultStatus = defaultVaultStatus();
 let forceSignInPanel = false;
 let scheduleData = [];
 let scheduleRange = null;
@@ -52,20 +53,6 @@ let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
 const settingsSaver = createLocalSettingsSaver();
 const saveLocalSettings = next => settingsSaver.save(next);
-
-function toPublicSessionSummary(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const mssv = typeof raw.mssv === 'string' ? raw.mssv.trim() : '';
-  const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
-  if (!mssv && !fullName) return null;
-  return {
-    mssv,
-    fullName,
-    email: typeof raw.email === 'string' ? raw.email.trim() : '',
-    hasSecondMajor: Boolean(raw.hasSecondMajor),
-    authenticatedAt: Number.isFinite(raw.authenticatedAt) ? raw.authenticatedAt : 0
-  };
-}
 
 function canAutoUnlockVault() {
   return Boolean(
@@ -189,9 +176,7 @@ function wipePopupPassword() {
 
 function renderAccountBar() {
   if (currentSession) {
-    const label = currentSession.fullName && currentSession.mssv
-      ? `${currentSession.fullName} (${currentSession.mssv})`
-      : (currentSession.fullName || currentSession.mssv);
+    const label = formatAccountLabel(currentSession);
     els.popupAccountName.textContent = label;
     els.popupAccountBar.title = tr('account.signedInAs', { name: label });
     els.popupDualMajorBadge.hidden = !currentSession.hasSecondMajor;
@@ -523,34 +508,16 @@ async function handleSignInSubmit(event) {
   wipePopupPassword();
   setSignInError('');
 
-  if (!username || !password) {
-    setSignInError(tr('auth.errEmpty'));
-    (!username ? els.popupStudentId : els.popupPassword).focus();
-    return;
-  }
-  if (saveToVault && (username.length < 3 || username.length > 32 || CTRL_CHAR_RE.test(username) || password.length > 128 || CTRL_CHAR_RE.test(password))) {
-    setSignInError(tr('auth.errInvalid'));
-    els.popupStudentId.focus();
-    return;
-  }
-
   isSigningIn = true;
   syncControlsUI();
-  setStatus('loading', tr('auth.signingIn'));
+  if (username && password) setStatus('loading', tr('auth.signingIn'));
 
   let focusTarget = null;
   try {
-    const res = await ext.runtime.sendMessage({
-      type: 'tdtu:login',
-      username,
-      password,
-      saveToVault,
-      pin: ''
-    });
+    const res = await submitTdtuLogin({ username, password, saveToVault, pin: '' });
     if (signingOut) return;
-    if (res?.ok === true) {
-      reportDiagnostic('auth.login-ok');
-      currentSession = toPublicSessionSummary(res.session);
+    if (res.ok) {
+      currentSession = toPublicSession(res.session);
       if (res.vault) vaultStatus = res.vault;
       forceSignInPanel = false;
       els.popupSaveVault.checked = false;
@@ -560,23 +527,9 @@ async function handleSignInSubmit(event) {
       focusTarget = els.fetchBtn;
       return;
     }
-    reportDiagnostic('auth.login-failed');
-    const msg = !res
-      ? tr('auth.errNetwork')
-      : (typeof res.error === 'string' && res.error.trim())
-        ? res.error
-        : res.code === 'NETWORK_ERROR'
-          ? tr('auth.errNetwork')
-          : tr('auth.errInvalid');
-    setSignInError(msg);
-    setStatus('error', msg);
-    focusTarget = els.popupPassword;
-  } catch {
-    if (signingOut) return;
-    reportDiagnostic('auth.login-failed');
-    setSignInError(tr('auth.errNetwork'));
-    setStatus('error', tr('auth.errNetwork'));
-    focusTarget = els.popupPassword;
+    setSignInError(res.error);
+    if (res.code !== 'EMPTY_FIELDS') setStatus('error', res.error);
+    focusTarget = res.code === 'EMPTY_FIELDS' && !username ? els.popupStudentId : els.popupPassword;
   } finally {
     wipePopupPassword();
     isSigningIn = false;
@@ -665,7 +618,7 @@ async function handleFetchClick() {
         return;
       }
 
-      if (code === 'AUTH_REQUIRED' || code === 'VAULT_FAILED' || code === 'VAULT_KEY_MISSING' || code === 'VAULT_LOCKED') {
+      if (isAuthFailureCode(code)) {
         if (code === 'AUTH_REQUIRED') reportDiagnostic('auth.token-expired');
         currentSession = null;
         forceSignInPanel = true;
@@ -683,7 +636,7 @@ async function handleFetchClick() {
     }
 
     if (res.session) {
-      currentSession = toPublicSessionSummary(res.session);
+      currentSession = toPublicSession(res.session);
       forceSignInPanel = false;
       renderAccountBar();
     }
@@ -832,7 +785,7 @@ ext.storage.onChanged.addListener((ch, area) => {
       const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
       if (isReadingSchedule) {
         if (!signingOut) {
-          currentSession = toPublicSessionSummary(nextRaw);
+          currentSession = toPublicSession(nextRaw);
           if (currentSession) forceSignInPanel = false;
           renderAccountBar();
           syncControlsUI();
@@ -840,7 +793,7 @@ ext.storage.onChanged.addListener((ch, area) => {
       } else if (!nextRaw && hadOld && !signingOut) {
         clearPopupForSignOut();
       } else if (!signingOut && !isSigningIn) {
-        currentSession = toPublicSessionSummary(nextRaw);
+        currentSession = toPublicSession(nextRaw);
         if (currentSession) forceSignInPanel = false;
         const hasLoaded = Boolean(examSchedule || scheduleData.length);
         const preserveStatus = hasLoaded || els.statusText.textContent === tr('popup.signedInStatus');
@@ -862,10 +815,10 @@ ext.storage.onChanged.addListener((ch, area) => {
       else if (scheduleData.length) renderSchedule(scheduleData);
     });
   }
-  if (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX))) {
+  if (!isSigningIn && (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX)))) {
     getPortalVaultStatus().then(next => {
       vaultStatus = next;
-      if (!currentSession && !signingOut && !isReadingSchedule) {
+      if (!currentSession && !signingOut && !isReadingSchedule && !isSigningIn) {
         updateWorkflow('idle', { preserveStatus: true });
       }
     }).catch(() => {});
@@ -925,7 +878,7 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   renderUpNext();
   renderStale();
 
-  currentSession = sessionRes?.authenticated ? toPublicSessionSummary(sessionRes.session) : null;
+  currentSession = sessionRes?.authenticated ? toPublicSession(sessionRes.session) : null;
   if (sessionRes?.vault) {
     vaultStatus = sessionRes.vault;
   } else {

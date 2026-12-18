@@ -247,7 +247,6 @@
   .badge,
   .status-banner,
   .destination-description,
-  #guideMsg,
   .sync-status,
   #colorHint,
   .hint,
@@ -410,6 +409,148 @@
       background: var(--bg-elevated);
       color: var(--ink);
     }
+  }
+
+  /* Shared vault PIN unlock & TDTU Mobile API sign-in modals */
+  .vault-unlock-dialog {
+    & .vault-unlock-title {
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.4;
+      letter-spacing: -.2px;
+      margin: 0 0 8px;
+      color: var(--ink);
+    }
+
+    & .vault-unlock-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+    }
+
+    & .field-error {
+      margin: 2px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    & .vault-unlock-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin: 0;
+    }
+
+    & .vault-unlock-form .vault-unlock-input {
+      width: 100%;
+      min-height: 40px;
+      padding: 8px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: var(--bg-input);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.4;
+
+      &:focus-visible {
+        border-color: var(--accent);
+      }
+
+      &:is(:user-invalid, [aria-invalid="true"]) {
+        border-color: var(--danger-border);
+      }
+    }
+
+    & .vault-unlock-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+
+      & .btn {
+        width: 100%;
+        min-height: 40px;
+        font-size: 13px;
+      }
+
+      & .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+
+        &:hover:not(:disabled) {
+          background: var(--accent-hover);
+          border-color: var(--accent-hover);
+          color: var(--accent-ink);
+        }
+      }
+    }
+
+    & .auth-secret-field {
+      position: relative;
+      display: flex;
+      align-items: center;
+
+      & .vault-unlock-input {
+        padding-right: 42px;
+      }
+    }
+
+    & .auth-secret-toggle {
+      position: absolute;
+      right: 4px;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--ink-muted);
+      display: grid;
+      place-items: center;
+      transition: background var(--fast), color var(--fast);
+
+      & .ui-icon {
+        width: 16px;
+        height: 16px;
+      }
+
+      &:hover {
+        background: var(--bg-elevated);
+        color: var(--ink);
+      }
+    }
+
+    & .auth-save-vault {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 4px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--ink);
+      cursor: pointer;
+
+      & input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        accent-color: var(--accent);
+        flex: none;
+      }
+    }
+
+    & .auth-pin-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 2px;
+    }
+  }
+
+  .auth-dialog {
+    max-width: 380px;
   }
 
   /* Shared inline subject color picker popover */
