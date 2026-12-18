@@ -2177,8 +2177,12 @@ test('tdtu:session, tdtu:login, tdtu:logout, tdtu:collect-weeks/exams/cancel pro
     assert.equal(stalledRes.ok, false);
     assert.equal(stalledRes.code, 'ABORTED');
 
-    // 7) tdtu:logout aborts any in-flight collection AND clears both tdtuApiSession & lastCollection even if Login/Logout fails
+    // 7) tdtu:logout aborts any in-flight collection AND clears tdtuApiSession, lastCollection & popupTermState even if Login/Logout fails
     sessionData.lastCollection = { mode: 'classes', weeks: [] };
+    sessionData.popupTermState = {
+      portalOptions: { classes: { terms: [{ value: '20262', label: 'HK2/2026-2027', selected: true }], currentTermId: '20262' }, exams: { terms: [], currentTermId: '' } },
+      selectedTermId: { classes: '20262', exams: '' }
+    };
     let logoutCalled = false;
     globalThis.fetch = (url, init) => {
       if (url.endsWith('Login/Logout')) {
@@ -2196,6 +2200,7 @@ test('tdtu:session, tdtu:login, tdtu:logout, tdtu:collect-weeks/exams/cancel pro
     assert.equal(logoutCalled, true);
     assert.equal('tdtuApiSession' in sessionData, false);
     assert.equal('lastCollection' in sessionData, false);
+    assert.equal('popupTermState' in sessionData, false);
     const raceRes = await raceCollect;
     assert.equal(raceRes.ok, false);
     assert.equal(raceRes.code, 'ABORTED');

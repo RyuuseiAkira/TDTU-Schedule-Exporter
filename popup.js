@@ -1,10 +1,11 @@
 // popup.js — 320px toolbar popup coordinator (TDTU Mobile API).
-import { MOBILE_API_SESSION_KEY } from './lib/config.mjs';
+import { MOBILE_API_SESSION_KEY, POPUP_TERM_STATE_KEY } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded, isValidIsoDate,
   loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings, SETTINGS
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
+import { buildPreferredTermSummary, filterVisibleTerms, formatAutoTermLabel } from './lib/term-picker.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
 import { buildGoogleEvents, weekRange } from './lib/export.mjs';
 import {
@@ -51,6 +52,11 @@ let fetchRunId = 0;
 let selectedDayKey = null;
 let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
+let popupPortalOptions = {
+  classes: { terms: [], currentTermId: '' },
+  exams: { terms: [], currentTermId: '' }
+};
+let selectedTermId = { classes: '', exams: '' };
 const settingsSaver = createLocalSettingsSaver();
 const saveLocalSettings = next => settingsSaver.save(next);
 
@@ -92,6 +98,7 @@ const els = {
   dayViewHint: $('dayViewHint'), examTabStrip: $('examTabStrip'),
   syncGoogleBtn: $('syncGoogle'), cancelSyncBtn: $('cancelSyncBtn'), syncStatusEl: $('syncStatus'),
   timetablePanel: $('timetablePanel'), kindClassesBtn: $('kindClassesBtn'), kindExamsBtn: $('kindExamsBtn'),
+  popupTermRow: $('popupTermRow'), popupTermSelect: $('popupTermSelect'),
   openWorkspaceBtn: $('openWorkspaceBtn'),
   popupAccountBar: $('popupAccountBar'), popupAccountName: $('popupAccountName'),
   popupDualMajorBadge: $('popupDualMajorBadge'), popupSignOutBtn: $('popupSignOutBtn'),
@@ -308,12 +315,94 @@ function renderSchedule(all) {
   lastOverlapCount = res.overlapCount;
 }
 
+function normalizePopupPortalEntry(entry) {
+  const terms = Array.isArray(entry?.terms) ? entry.terms : [];
+  const currentTermId = typeof entry?.currentTermId === 'string' && entry.currentTermId
+    ? entry.currentTermId
+    : (terms.find(t => t?.selected)?.value || '');
+  return { terms, currentTermId };
+}
+
+function savePopupTermState() {
+  ext.storage?.session?.set?.({
+    [POPUP_TERM_STATE_KEY]: {
+      portalOptions: {
+        classes: {
+          terms: popupPortalOptions.classes.terms,
+          currentTermId: popupPortalOptions.classes.currentTermId
+        },
+        exams: {
+          terms: popupPortalOptions.exams.terms,
+          currentTermId: popupPortalOptions.exams.currentTermId
+        }
+      },
+      selectedTermId: { ...selectedTermId }
+    }
+  })?.catch?.(() => {});
+}
+
+function renderPopupTermPicker() {
+  const opts = popupPortalOptions[activeKind];
+  const allTerms = Array.isArray(opts?.terms) ? opts.terms : [];
+  const { terms, effectiveSelectedId } = filterVisibleTerms(allTerms, {
+    mode: activeKind,
+    currentTermId: opts?.currentTermId || '',
+    selectedTermId: selectedTermId[activeKind],
+    showPastSemesters: Boolean(SETTINGS.showPastSemesters)
+  });
+  els.popupTermRow.hidden = terms.length === 0;
+  if (terms.length === 0) {
+    if (els.popupTermSelect.dataset.sig !== '') {
+      els.popupTermSelect.dataset.sig = '';
+      els.popupTermSelect.replaceChildren();
+    }
+    return;
+  }
+  const autoLabel = formatAutoTermLabel(allTerms, opts?.currentTermId || '', tr);
+  const sig = autoLabel + '|' + terms.map(t => t.value + ':' + (t.label || '')).join('|');
+  if (els.popupTermSelect.dataset.sig !== sig) {
+    els.popupTermSelect.dataset.sig = sig;
+    const frag = document.createDocumentFragment();
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = autoLabel;
+    frag.appendChild(autoOpt);
+    for (const t of terms) {
+      const opt = document.createElement('option');
+      opt.value = t.value;
+      opt.textContent = t.label || t.value;
+      frag.appendChild(opt);
+    }
+    els.popupTermSelect.replaceChildren(frag);
+  }
+  if (els.popupTermSelect.value !== effectiveSelectedId) {
+    els.popupTermSelect.value = effectiveSelectedId;
+  }
+  els.popupTermSelect.disabled = isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning();
+}
+
+function applyPopupPortalOptions(kind, opts) {
+  const terms = Array.isArray(opts?.terms) ? opts.terms : [];
+  const sel = terms.find(t => t?.selected)?.value || '';
+  const previousDefault = selectedTermId[kind] && popupPortalOptions[kind]?.currentTermId;
+  popupPortalOptions[kind] = {
+    terms,
+    currentTermId: previousDefault || opts?.currentTermId || sel
+  };
+  if (selectedTermId[kind] && !terms.some(t => t?.value === selectedTermId[kind])) {
+    selectedTermId[kind] = sel || '';
+  }
+  savePopupTermState();
+  renderPopupTermPicker();
+}
+
 function syncControlsUI() {
   const busy = isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning();
   els.kindClassesBtn.setAttribute('aria-pressed', String(activeKind === 'classes'));
   els.kindExamsBtn.setAttribute('aria-pressed', String(activeKind === 'exams'));
   els.kindClassesBtn.disabled = busy;
   els.kindExamsBtn.disabled = busy;
+  els.popupTermSelect.disabled = busy;
   els.fetchBtn.disabled = busy;
   els.staleCacheRefreshBtn.disabled = busy;
   els.popupSignOutBtn.disabled = busy;
@@ -349,6 +438,7 @@ function updateWorkflow(stage, { preserveStatus = false } = {}) {
   $('dayViewTools').hidden = !ready || exams;
   els.dayViewHint.hidden = !ready || exams || !selectedDayKey;
   els.examTabStrip.hidden = !ready || !exams || examTabs.length <= 1;
+  renderPopupTermPicker();
   syncControlsUI();
 
   document.body.dataset.stage = showSignIn ? 'signin' : stage;
@@ -492,6 +582,16 @@ function clearPopupForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
   els.timetablePanel.setAttribute('aria-busy', 'false');
   currentSession = null;
   forceSignInPanel = true;
+  popupPortalOptions = {
+    classes: { terms: [], currentTermId: '' },
+    exams: { terms: [], currentTermId: '' }
+  };
+  selectedTermId = { classes: '', exams: '' };
+  els.popupTermSelect.dataset.sig = '';
+  els.popupTermSelect.replaceChildren();
+  els.popupTermSelect.value = '';
+  els.popupTermRow.hidden = true;
+  ext.storage?.session?.remove?.(POPUP_TERM_STATE_KEY)?.catch?.(() => {});
   clearScheduleView({ preserveStatus: true });
   setStatus('idle', statusMsg);
 }
@@ -570,6 +670,20 @@ async function handleFetchClick() {
   syncCtrl.hideStatus();
 
   let vaultAttempted = false;
+  const activeKindKey = readingExams ? 'exams' : 'classes';
+  const activeFilter = filterVisibleTerms(popupPortalOptions[activeKindKey]?.terms || [], {
+    mode: activeKindKey,
+    currentTermId: popupPortalOptions[activeKindKey]?.currentTermId || '',
+    selectedTermId: selectedTermId[activeKindKey],
+    showPastSemesters: Boolean(SETTINGS.showPastSemesters)
+  });
+  const effectiveSelectedId = activeFilter.effectiveSelectedId;
+  const classFilter = filterVisibleTerms(popupPortalOptions.classes?.terms || [], {
+    mode: 'classes',
+    currentTermId: popupPortalOptions.classes?.currentTermId || '',
+    selectedTermId: selectedTermId.classes,
+    showPastSemesters: Boolean(SETTINGS.showPastSemesters)
+  });
 
   try {
     let res = null;
@@ -577,8 +691,23 @@ async function handleFetchClick() {
       const requestId = newJobId('pop');
       activeRequestId = requestId;
       const payload = readingExams
-        ? { type: 'tdtu:collect-exams', requestId }
-        : { type: 'tdtu:collect-weeks', requestId, count: 1 };
+        ? {
+            type: 'tdtu:collect-exams',
+            requestId,
+            termId: effectiveSelectedId || null,
+            preferredTerm: effectiveSelectedId
+              ? null
+              : buildPreferredTermSummary(
+                  { ...popupPortalOptions.classes, terms: classFilter.terms },
+                  classFilter.effectiveSelectedId
+                )
+          }
+        : {
+            type: 'tdtu:collect-weeks',
+            requestId,
+            count: 1,
+            termId: effectiveSelectedId || null
+          };
       res = await Promise.resolve(ext.runtime?.sendMessage?.(payload)).catch(() => null);
       if (activeRequestId === requestId) activeRequestId = null;
       if (!isCurrent()) return;
@@ -639,6 +768,9 @@ async function handleFetchClick() {
       currentSession = toPublicSession(res.session);
       forceSignInPanel = false;
       renderAccountBar();
+    }
+    if (res.portalOptions) {
+      applyPopupPortalOptions(readingExams ? 'exams' : 'classes', res.portalOptions);
     }
 
     if (readingExams) {
@@ -739,6 +871,14 @@ $('settingsBtn').addEventListener('click', () => ext.runtime.openOptionsPage());
 els.kindClassesBtn.addEventListener('click', () => setActiveKind('classes'));
 els.kindExamsBtn.addEventListener('click', () => setActiveKind('exams'));
 wireSegmentedKeys([els.kindClassesBtn, els.kindExamsBtn]);
+els.popupTermSelect.addEventListener('change', () => {
+  if (isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning()) return;
+  selectedTermId[activeKind] = els.popupTermSelect.value;
+  savePopupTermState();
+  if (currentSession || canAutoUnlockVault()) {
+    handleFetchClick();
+  }
+});
 
 els.openWorkspaceBtn.addEventListener('click', async () => {
   if (signingOut) return;
@@ -855,15 +995,16 @@ async function clearTransientActionBadge(alert) {
 Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus, loadSettings });
 
 (async function init() {
-  const [stored, cache, sessionRes] = await Promise.all([
+  const [stored, cache, sessionRes, sessionStored] = await Promise.all([
     ext.storage.local.get(['settings', 'syncStatus', 'syncJob', 'scheduleData', 'scheduleAlert']).catch(() => null),
     loadCachedSchedule(),
-    ext.runtime.sendMessage({ type: 'tdtu:session' }).catch(() => null)
+    ext.runtime.sendMessage({ type: 'tdtu:session' }).catch(() => null),
+    ext.storage?.session?.get?.([POPUP_TERM_STATE_KEY, 'lastCollection'])?.catch?.(() => null)
   ]);
   if (!stored) {
     reportDiagnostic('settings.load-failed');
     setStatus('error', tr('settings.loadFailed'));
-    els.fetchBtn.disabled = els.kindClassesBtn.disabled = els.kindExamsBtn.disabled = true;
+    els.fetchBtn.disabled = els.kindClassesBtn.disabled = els.kindExamsBtn.disabled = els.popupTermSelect.disabled = true;
     return;
   }
   await clearTransientActionBadge(stored?.scheduleAlert);
@@ -883,6 +1024,26 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
     vaultStatus = sessionRes.vault;
   } else {
     vaultStatus = await getPortalVaultStatus().catch(() => vaultStatus);
+  }
+  if (currentSession || canAutoUnlockVault()) {
+    const savedTerms = sessionStored?.[POPUP_TERM_STATE_KEY];
+    if (savedTerms && typeof savedTerms === 'object') {
+      popupPortalOptions = {
+        classes: normalizePopupPortalEntry(savedTerms.portalOptions?.classes),
+        exams: normalizePopupPortalEntry(savedTerms.portalOptions?.exams)
+      };
+      selectedTermId = {
+        classes: typeof savedTerms.selectedTermId?.classes === 'string' ? savedTerms.selectedTermId.classes : '',
+        exams: typeof savedTerms.selectedTermId?.exams === 'string' ? savedTerms.selectedTermId.exams : ''
+      };
+    } else if (sessionStored?.lastCollection?.scope?.portalOptions) {
+      const po = sessionStored.lastCollection.scope.portalOptions;
+      popupPortalOptions = {
+        classes: normalizePopupPortalEntry(po.classes),
+        exams: normalizePopupPortalEntry(po.exams)
+      };
+      selectedTermId = { classes: '', exams: '' };
+    }
   }
   updateWorkflow('idle');
   syncCtrl.hydrate(stored);

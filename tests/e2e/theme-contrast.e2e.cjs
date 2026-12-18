@@ -191,6 +191,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       await page.locator('#scheduleLabel').click();
     }
     await noOverflow();
+    await page.locator('#popupTermRow').waitFor({ state: 'visible' });
+    await assertContrast('#popupTermRow label', 'rgb(255, 255, 255)');
+    await assertLightSurface('#popupTermSelect', 'rgb(255, 255, 255)');
     await assertContrast('.section-label', 'rgb(255, 255, 255)');
     await assertContrast('.day-view-tools>span', 'rgb(255, 255, 255)');
     await assertContrast('.week-day-name', 'rgb(231, 244, 243)');

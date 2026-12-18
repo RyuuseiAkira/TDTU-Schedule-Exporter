@@ -438,7 +438,7 @@ function installChromeExtensionMock() {
           window.mockApiState.authenticated = false;
           window.mockApiState.session = null;
           sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
-          await sessionStore.remove(['tdtuApiSession', 'lastCollection']);
+          await sessionStore.remove(['tdtuApiSession', 'lastCollection', 'popupTermState']);
           return { ok: true };
         }
 
@@ -489,7 +489,11 @@ function installChromeExtensionMock() {
 
           const defaults = await buildDefaultWeeks(msg.count || 2);
           const weeks = Array.isArray(window.mockApiState.weeks) ? window.mockApiState.weeks : defaults.weeks;
-          const portalOptions = window.mockApiState.portalOptions?.classes || defaults.portalOptions;
+          const baseOpts = window.mockApiState.portalOptions?.classes || defaults.portalOptions;
+          const reqTerm = msg.termId != null && msg.termId !== '' ? String(msg.termId) : '';
+          const portalOptions = (reqTerm && Array.isArray(baseOpts?.terms) && baseOpts.terms.some(t => t?.value === reqTerm))
+            ? { ...baseOpts, terms: baseOpts.terms.map(t => ({ ...t, selected: t.value === reqTerm })) }
+            : baseOpts;
           return { ok: true, weeks, portalOptions, session: auth.session };
         }
 
@@ -525,7 +529,11 @@ function installChromeExtensionMock() {
 
           const defaults = await buildDefaultExamTabs();
           const examTabs = Array.isArray(window.mockApiState.examTabs) ? window.mockApiState.examTabs : defaults.examTabs;
-          const portalOptions = window.mockApiState.portalOptions?.exams || defaults.portalOptions;
+          const baseOpts = window.mockApiState.portalOptions?.exams || defaults.portalOptions;
+          const reqTerm = msg.termId != null && msg.termId !== '' ? String(msg.termId) : '';
+          const portalOptions = (reqTerm && Array.isArray(baseOpts?.terms) && baseOpts.terms.some(t => t?.value === reqTerm))
+            ? { ...baseOpts, terms: baseOpts.terms.map(t => ({ ...t, selected: t.value === reqTerm })) }
+            : baseOpts;
           return { ok: true, examTabs, portalOptions, session: auth.session };
         }
 

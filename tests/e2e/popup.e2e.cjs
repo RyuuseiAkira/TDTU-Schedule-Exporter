@@ -141,6 +141,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       assert(await page.locator('#syncGoogle').isDisabled());
       assert(await page.locator('#kindClassesBtn').isDisabled());
       assert(await page.locator('#kindExamsBtn').isDisabled());
+      assert(await page.locator('#popupTermSelect').isDisabled());
       assert(await page.locator('#exportICS').isDisabled());
       assert(await page.locator('#downloadBtn').isDisabled());
       assert(await page.locator('.week-day').first().isDisabled());
@@ -529,6 +530,99 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
     assert.equal(await page.locator('#statusBanner').evaluate(el => el.classList.contains('error')), true);
     assert.match(await page.locator('#statusText').innerText(), /Some exam data could not be read/);
+    checks++;
+
+    // 13. Popup 320px semester picker: Auto -> explicit immediate fetch -> empty-result recovery -> showPastSemesters & EN/VI live sync -> Exams preferredTerm -> reload restore -> Sign Out cleanup
+    await open('en', { authenticated: true });
+    assert.equal(await page.locator('#popupTermRow').isVisible(), false);
+    await page.evaluate(lesson => {
+      window.tdtuRequests.length = 0;
+      window.setMockApiState({
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [lesson], complete: true }],
+        portalOptions: {
+          classes: {
+            terms: [
+              { value: '20251', label: 'HK1/2025-2026', selected: false },
+              { value: '20262', label: 'HK2/2026-2027', selected: true },
+              { value: '20263', label: 'Học kỳ hè năm học 2026-2027', selected: false }
+            ],
+            currentTermId: '20262',
+            weeks: []
+          },
+          exams: {
+            terms: [
+              { value: '136', label: 'HK2/2026-2027', selected: true },
+              { value: '137', label: 'HK hè/2026-2027', selected: false }
+            ],
+            currentTermId: '136'
+          }
+        }
+      });
+    }, base);
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    await page.locator('#popupTermRow').waitFor({ state: 'visible' });
+    assert.deepEqual(
+      await page.locator('#popupTermSelect option').evaluateAll(opts => opts.map(o => o.value)),
+      ['', '20262', '20263']
+    );
+    assert.equal(await page.locator('#popupTermSelect option').first().innerText(), 'Auto · HK2/2026-2027');
+    assert.equal(await page.evaluate(() => window.tdtuRequests.at(-1)?.termId), null);
+
+    // Changing #popupTermSelect immediately triggers fetch with chosen termId and zero overflow at 320px
+    const reqsBefore = await page.evaluate(() => window.tdtuRequests.length);
+    await page.locator('#popupTermSelect').selectOption('20263');
+    await page.waitForFunction(n => window.tdtuRequests.length > n && !document.querySelector('#fetchBtn').disabled, reqsBefore);
+    assert.equal(await page.evaluate(() => window.tdtuRequests.at(-1)?.termId), '20263');
+    await noOverflow();
+
+    // Live showPastSemesters + language toggle updates options & Auto label without overflow
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings'));
+      s.showPastSemesters = true;
+      s.language = 'vi';
+      return chrome.storage.local.set({ settings: s });
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#popupTermSelect option').length === 4);
+    assert.equal(await page.locator('#popupTermSelect option').first().innerText(), 'Tự động · HK2/2026-2027');
+    await noOverflow();
+
+    // Selecting empty past term still keeps #popupTermRow visible; hiding past semesters stops submitting hidden past termId
+    await page.evaluate(() => { window.mockApiState.weeks = [{ range: { from: '2025-09-01', to: '2025-09-08' }, classes: [], complete: true }]; });
+    const reqsBeforePast = await page.evaluate(() => window.tdtuRequests.length);
+    await page.locator('#popupTermSelect').selectOption('20251');
+    await page.waitForFunction(n => window.tdtuRequests.length > n && !document.querySelector('#fetchBtn').disabled, reqsBeforePast);
+    assert.equal(await page.locator('#popupTermRow').isVisible(), true);
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('settings'));
+      s.showPastSemesters = false;
+      s.language = 'en';
+      return chrome.storage.local.set({ settings: s });
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#popupTermSelect option').length === 3);
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    assert.equal(await page.evaluate(() => window.tdtuRequests.at(-1)?.termId), '20262');
+
+    // Explicit -> Auto ('') round-trip triggers immediate fetch with termId: null
+    const reqsBeforeAuto = await page.evaluate(() => window.tdtuRequests.length);
+    await page.locator('#popupTermSelect').selectOption('');
+    await page.waitForFunction(n => window.tdtuRequests.length > n && !document.querySelector('#fetchBtn').disabled, reqsBeforeAuto);
+    assert.equal(await page.evaluate(() => window.tdtuRequests.at(-1)?.termId), null);
+
+    // Exams mode sends termId: null + preferredTerm in Auto mode (non-past 20262) and persists across reload; Sign Out wipes popupTermState
+    await page.locator('#kindExamsBtn').click();
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    const examReq = await page.evaluate(() => window.tdtuRequests.at(-1));
+    assert.equal(examReq.type, 'tdtu:collect-exams');
+    assert.equal(examReq.termId, null);
+    assert.equal(examReq.preferredTerm?.value, '20262');
+    await page.reload();
+    await page.locator('#popupTermRow').waitFor({ state: 'visible' });
+    await page.locator('#popupSignOutBtn').click();
+    await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_popupTermState')), null);
     checks++;
 
     assert.deepEqual(errors, []);

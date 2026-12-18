@@ -1,4 +1,5 @@
 // background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol + Mobile API Protocol).
+import { POPUP_TERM_STATE_KEY } from './lib/config.mjs';
 import { ext, loadSettings, saveSettings, SETTINGS } from './lib/shared.mjs';
 import { tr } from './lib/i18n.mjs';
 import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
@@ -328,7 +329,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     activeApiCollections.clear();
     (async () => {
       await apiLogout().catch(() => {});
-      await Promise.resolve(ext.storage?.session?.remove?.('lastCollection')).catch(() => {});
+      await Promise.resolve(ext.storage?.session?.remove?.(['lastCollection', POPUP_TERM_STATE_KEY])).catch(() => {});
       return { ok: true };
     })().then(sendResponse, () => sendResponse({ ok: true }));
     return true;

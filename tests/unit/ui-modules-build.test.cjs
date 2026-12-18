@@ -2162,3 +2162,18 @@ test('lib/term-picker.mjs filters past semesters, formats Auto labels, builds pr
     globalThis.document = prevDoc;
   }
 });
+
+test('Popup semester picker exports POPUP_TERM_STATE_KEY, wires #popupTermSelect in popup.html, and clears popupTermState on tdtu:logout', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const cfg = await import('../../lib/config.mjs');
+  const bgSource = fs.readFileSync(path.resolve(__dirname, '../../background.js'), 'utf8');
+  const popupHtml = fs.readFileSync(path.resolve(__dirname, '../../popup.html'), 'utf8');
+
+  assert.equal(cfg.POPUP_TERM_STATE_KEY, 'popupTermState');
+  assert.match(popupHtml, /id="popupTermRow"[^>]*class="popup-term-row"[^>]*hidden/);
+  assert.match(popupHtml, /<label for="popupTermSelect" data-i18n="collection\.termLabel">Semester<\/label>/);
+  assert.match(popupHtml, /<select id="popupTermSelect" class="popup-term-select"><\/select>/);
+  assert.match(bgSource, /POPUP_TERM_STATE_KEY/);
+  assert.match(bgSource, /remove\?\.\(\['lastCollection',\s*POPUP_TERM_STATE_KEY\]\)/);
+});
