@@ -1418,4 +1418,99 @@ test('Auto mode collectWeeks & runSilentRecheck roll over across finished/break/
   const uniqueCombinedTerms = [...new Set(combinedCalls.map(c => c.termID))];
   assert.deepEqual(uniqueCombinedTerms, ['20261', '20262', '20263', '20271']);
   assert.equal(combinedCalls.length <= 8, true);
+
+  // (E) Truncated lstTuanHoc where firstUpcomingClassMonday > maxTermMonday still collects upcoming classes instead of throwing
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-09T09:00:00+07:00'));
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 501, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136 },
+          { ID: 502, Semester: 2, Year: 2026, DisplayName: 'HK2/2026-2027', strYear: '2026', TermID: 20262, intTermID: 137 }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 17, NgayBatDau: '2026-12-07T00:00:00', NgayKetThuc: '2026-12-13T00:00:00', TuanStr: 'Tuần 17', HocKy: 136, NamHoc: 2026 },
+          // Truncated HK2 weeks table stops at 2027-01-11, while actual class starts on 2027-01-25
+          { ThuTuTheoNamHoc: 20, NgayBatDau: '2027-01-11T00:00:00', NgayKetThuc: '2027-01-17T00:00:00', TuanStr: 'Tuần 20 (Orientation)', HocKy: 137, NamHoc: 2026 }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      if (body.cn === '2') return jsonResponse({ lstThoiKhoaBieu: [] });
+      if (body.termID === '137') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            { MaMH: '502088', TenMonHoc: 'Post-Truncated Class', Nhom: '01', TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '1', Phong: 'B101', ScheduldeType: 'Regular', BeginDate: '2027-01-25T00:00:00' }
+          ]
+        });
+      }
+      return jsonResponse({ lstThoiKhoaBieu: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  const truncatedWeeks = await collector.collectWeeks({ count: 1 });
+  assert.equal(truncatedWeeks.length, 1);
+  assert.deepEqual(truncatedWeeks[0].range, { from: '2027-01-25', to: '2027-02-01' });
+  assert.equal(truncatedWeeks[0].classes[0].name, 'Post-Truncated Class');
+});
+
+test('collectAllExamTabs in Auto mode scans forward (HK1 -> HK2 -> HK hè -> next year HK1) before backward fallback and updates portalOptions', async t => {
+  const { collector } = await modPromise;
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-20T09:00:00+07:00'));
+
+  installMemoryStorage(
+    { tdtuDeviceId: 'dev-exam-fwd-1' },
+    { tdtuApiSession: makeSession() }
+  );
+
+  let hk2Status = 500;
+  const examCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('LichThi/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 801, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136, Selected: true },
+          { ID: 809, Semester: 2, Year: 2026, DisplayName: 'HK dự thính 2/2026-2027', strYear: '2026', TermID: 20269, intTermID: 139 },
+          { ID: 802, Semester: 2, Year: 2026, DisplayName: 'HK2/2026-2027', strYear: '2026', TermID: 20262, intTermID: 137 },
+          { ID: 803, Semester: 3, Year: 2026, DisplayName: 'HK hè/2026-2027', strYear: '2026', TermID: 20263, intTermID: 138 },
+          { ID: 800, Semester: 3, Year: 2025, DisplayName: 'HK hè/2025-2026', strYear: '2025', TermID: 20253, intTermID: 135 }
+        ]
+      });
+    }
+    if (url.endsWith('LichThi/GetLichThi')) {
+      examCalls.push(body.termID);
+      if (body.termID === '801') {
+        return jsonResponse({
+          lstLichThi: [
+            { MonHocID: '501042', TenMonHoc: 'Ended HK1 Exam', NhomThi: '01', NgayThi: '2026-12-10T00:00:00', GioThi: '08:00', ThoiLuong: '60', Phong: 'A401', LoaiKyThi: 'CK', LoaiKyThiStr: 'Cuối kỳ' }
+          ]
+        });
+      }
+      if (body.termID === '802') return new Response('Server error', { status: hk2Status });
+      if (body.termID === '803') {
+        return jsonResponse({
+          lstLichThi: [
+            { MonHocID: '504010', TenMonHoc: 'Upcoming Summer Exam', NhomThi: '01', NgayThi: '2027-07-10T00:00:00', GioThi: '08:00', ThoiLuong: '90', Phong: 'B202', LoaiKyThi: 'CK', LoaiKyThiStr: 'Cuối kỳ' }
+          ]
+        });
+      }
+      return jsonResponse({ lstLichThi: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  let examOpts = null;
+  const tabs = await collector.collectAllExamTabs({ onPortalOptions: opts => { examOpts = opts; } });
+  assert.deepEqual(examCalls, ['801', '802', '803'], 'must scan forward (skipping audit 809 & HTTP 500 on 802) before ever checking past 800');
+  assert.equal(tabs.length, 1);
+  assert.equal(tabs[0].termId, '803');
+  assert.equal(tabs[0].exams[0].name, 'Upcoming Summer Exam');
+  assert.equal(examOpts.currentTermId, '803');
+  assert.equal(examOpts.terms.find(x => x.selected)?.value, '803');
+
+  // Fatal 401 on forward candidate MUST propagate
+  hk2Status = 401;
+  await assert.rejects(() => collector.collectAllExamTabs(), err => err.code === 'AUTH_REQUIRED');
 });
