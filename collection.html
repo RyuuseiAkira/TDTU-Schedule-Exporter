@@ -19,6 +19,13 @@
     <button type="button" id="modeClassesBtn" class="mode-tab" aria-pressed="true"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="collection.modeClasses">Classes</span></button>
     <button type="button" id="modeExamsBtn" class="mode-tab" aria-pressed="false"><span data-icon="exam" aria-hidden="true"></span><span data-i18n="exam.autoTab">Exam schedule</span></button>
   </div>
+  <div id="accountPill" class="account-pill" hidden>
+    <span class="account-pill-icon" data-icon="user" aria-hidden="true"></span>
+    <span id="accountName" class="account-name"></span>
+    <span id="dualMajorBadge" class="account-dual-badge" data-i18n="account.dualMajorBadge" hidden>Dual major</span>
+    <button type="button" id="signOutBtn" class="account-signout-btn" data-i18n-aria-label="account.signOutBtn" aria-label="Sign out" data-i18n-title="account.signOutBtn" title="Sign out"><span data-icon="logOut" aria-hidden="true"></span><span data-i18n="account.signOutBtn">Sign out</span></button>
+  </div>
+  <button type="button" id="signInBtn" class="account-signin-btn" hidden><span data-icon="user" aria-hidden="true"></span><span data-i18n="account.signInBtn">Sign in</span></button>
   <span class="version">v2.1.7</span>
   <button type="button" class="icon-button" id="settingsBtn" data-i18n-aria-label="app.openSettings" aria-label="Open settings" data-i18n-title="app.settings" title="Settings">
     <span data-icon="settings" aria-hidden="true"></span>
@@ -33,7 +40,6 @@
           <div id="statusBanner" class="status-banner idle" role="status" aria-live="polite"><span id="statusText"></span></div>
         </div>
         <div id="statusActions" class="review-status-actions" hidden>
-          <button type="button" id="returnToSurveyBtn" class="btn btn-secondary review-survey-btn" hidden><span data-icon="external" aria-hidden="true"></span><span data-i18n="collection.returnToSurvey">Return to survey</span></button>
           <button type="button" id="cancelCollectBtn" class="btn btn-secondary" hidden><span data-icon="close" aria-hidden="true"></span><span data-i18n="collection.cancelCollect">Cancel</span></button>
           <button type="button" id="cancelSyncBtn" class="btn btn-secondary" hidden><span data-icon="close" aria-hidden="true"></span><span data-i18n="collection.cancelSyncBtn">Cancel sync</span></button>
           <button type="button" id="retryBtn" class="btn btn-secondary" hidden><span data-icon="refresh" aria-hidden="true"></span><span data-i18n="common.retry">Try again</span></button>
@@ -188,6 +194,33 @@
     <div class="vault-unlock-actions">
       <button type="submit" id="vaultUnlockSubmit" class="btn btn-primary" data-i18n="collection.vaultUnlockBtn">Unlock &amp; sign in</button>
       <button type="button" id="vaultUnlockManual" class="format-cancel" data-i18n="collection.vaultUnlockManualBtn">Sign in manually</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="tdtuAuthDialog" class="format-dialog vault-unlock-dialog auth-dialog" closedby="any" aria-labelledby="authDialogTitle" aria-describedby="authDialogHint">
+  <h2 id="authDialogTitle" class="vault-unlock-title" data-i18n="auth.title">Sign in to TDTU</h2>
+  <p id="authDialogHint" data-i18n="auth.hint">Sign in with your TDTU Student ID and password to fetch your timetable and exams directly.</p>
+  <form id="tdtuAuthForm" class="vault-unlock-form" autocomplete="off" aria-labelledby="authDialogTitle">
+    <label class="vault-unlock-label" for="authStudentId" data-i18n="auth.studentIdLabel">Student ID</label>
+    <input type="text" id="authStudentId" class="vault-unlock-input" data-i18n-placeholder="auth.studentIdPlaceholder" placeholder="e.g. 52200123" autocomplete="username" spellcheck="false" maxlength="32" autofocus>
+    <label class="vault-unlock-label" for="authPassword" data-i18n="auth.passwordLabel">Password</label>
+    <div class="auth-secret-field">
+      <input type="password" id="authPassword" class="vault-unlock-input" data-i18n-placeholder="auth.passwordPlaceholder" placeholder="Enter your TDTU password" autocomplete="current-password" maxlength="128">
+      <button type="button" id="authTogglePassword" class="auth-secret-toggle" data-i18n-aria-label="settings.showPassword" aria-label="Show password" data-i18n-title="settings.showPassword" title="Show password" aria-pressed="false"><span data-icon="eye" aria-hidden="true"></span></button>
+    </div>
+    <label class="auth-save-vault" for="authSaveVault">
+      <input type="checkbox" id="authSaveVault">
+      <span data-i18n="auth.saveVaultLabel">Save encrypted login for auto re-sign-in</span>
+    </label>
+    <div id="authPinWrap" class="auth-pin-wrap" hidden>
+      <label class="vault-unlock-label" for="authPin" data-i18n="auth.pinLabel">Vault PIN (optional)</label>
+      <input type="password" id="authPin" class="vault-unlock-input" data-i18n-placeholder="auth.pinPlaceholder" placeholder="Optional PIN (4–64 chars; leave blank for auto-unlock)" autocomplete="off" maxlength="64" enterkeyhint="done">
+    </div>
+    <p id="authError" class="field-error" role="status" hidden></p>
+    <div class="vault-unlock-actions">
+      <button type="submit" id="authSubmitBtn" class="btn btn-primary" data-i18n="auth.signInBtn">Sign in</button>
+      <button type="button" id="authCancelBtn" class="format-cancel" data-i18n="common.cancel">Cancel</button>
     </div>
   </form>
 </dialog>

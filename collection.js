@@ -22,6 +22,8 @@ import { createCollectionScopeController } from './lib/collection-scope.mjs';
 import { createCollectionRunner } from './lib/collection-runner.mjs';
 import { createCollectionSync } from './lib/collection-sync.mjs';
 import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
+import { createTdtuAuthDialog } from './lib/tdtu-auth-dialog.mjs';
+import { MOBILE_API_SESSION_KEY } from './lib/config.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 
 const $ = id => document.getElementById(id);
@@ -48,8 +50,10 @@ function collectDomRefs() {
     scheduleFilterInput: $('scheduleFilterInput'), filterConflictsBtn: $('filterConflictsBtn'),
     jumpTodayBtn: $('jumpTodayBtn'), progressStage: $('progressStage'), skeletonList: $('skeletonList'),
     stepEls: Array.from($('stepList').querySelectorAll('.review-step')),
-    returnToSurveyBtn: $('returnToSurveyBtn'), cancelCollectBtn: $('cancelCollectBtn'),
+    cancelCollectBtn: $('cancelCollectBtn'),
     cancelSyncBtn: $('cancelSyncBtn'), retryBtn: $('retryBtn'), statusActions: $('statusActions'),
+    accountPill: $('accountPill'), accountName: $('accountName'), dualMajorBadge: $('dualMajorBadge'),
+    signOutBtn: $('signOutBtn'), signInBtn: $('signInBtn'),
     syncBlock: $('syncBlock'), syncBtn: $('syncAllBtn'), syncBtnLabel: $('syncBtnLabel'),
     previewDiffBtn: $('previewDiffBtn'), syncHint: $('syncHint'), railTools: $('railTools'),
     scopeControls: $('scopeControls'), termSelectWrap: $('termSelectWrap'), termSelect: $('termSelect'),
@@ -65,7 +69,22 @@ function collectDomRefs() {
     weekSummaryStrip: $('weekSummaryStrip'), examClassClashBanner: $('examClassClashBanner'),
     collectProgressWrap: $('collectProgressWrap'), collectProgressBar: $('collectProgressBar'),
     collectProgressLabel: $('collectProgressLabel'),
-    colorPopover: $('colorPopover'), gridInspectPopover: $('gridInspectPopover'), vaultUnlockDialog: $('vaultUnlockDialog')
+    colorPopover: $('colorPopover'), gridInspectPopover: $('gridInspectPopover'),
+    vaultUnlockDialog: $('vaultUnlockDialog'), tdtuAuthDialog: $('tdtuAuthDialog')
+  };
+}
+
+function toPublicSessionSummary(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mssv = typeof raw.mssv === 'string' ? raw.mssv.trim() : '';
+  const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
+  if (!mssv && !fullName) return null;
+  return {
+    mssv,
+    fullName,
+    email: typeof raw.email === 'string' ? raw.email.trim() : '',
+    hasSecondMajor: Boolean(raw.hasSecondMajor),
+    authenticatedAt: Number.isFinite(raw.authenticatedAt) ? raw.authenticatedAt : 0
   };
 }
 
@@ -89,8 +108,8 @@ async function startWorkspace() {
   $('settingsBtn').addEventListener('click', () => ext.runtime.openOptionsPage());
 
   const els = collectDomRefs();
-  const reviewTab = await ext.tabs.getCurrent().catch(() => null);
   let cachedSchedule = await loadCachedSchedule();
+  let currentSession = null;
   let mode = new URLSearchParams(location.search).get('mode') === 'exams' ? 'exams' : 'classes';
   let viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
   let pngTheme = SETTINGS.pngTheme === 'light' ? 'light' : 'dark';
@@ -118,6 +137,50 @@ async function startWorkspace() {
     submitBtn: $('vaultUnlockSubmit'),
     manualBtn: $('vaultUnlockManual')
   });
+
+  const authDialog = createTdtuAuthDialog({
+    dialog: els.tdtuAuthDialog,
+    form: $('tdtuAuthForm'),
+    studentIdInput: $('authStudentId'),
+    passwordInput: $('authPassword'),
+    togglePasswordBtn: $('authTogglePassword'),
+    saveVaultCheckbox: $('authSaveVault'),
+    pinWrap: $('authPinWrap'),
+    pinInput: $('authPin'),
+    errorEl: $('authError'),
+    submitBtn: $('authSubmitBtn'),
+    cancelBtn: $('authCancelBtn')
+  });
+
+  function renderAccountPill(session) {
+    currentSession = toPublicSessionSummary(session);
+    if (!els.accountPill || !els.accountName) return;
+    if (currentSession) {
+      const label = currentSession.fullName && currentSession.mssv
+        ? `${currentSession.fullName} (${currentSession.mssv})`
+        : (currentSession.fullName || currentSession.mssv);
+      els.accountName.textContent = label;
+      els.accountPill.title = tr('account.signedInAs', { name: label });
+      if (els.dualMajorBadge) els.dualMajorBadge.hidden = !currentSession.hasSecondMajor;
+      els.accountPill.hidden = false;
+      if (els.signInBtn) els.signInBtn.hidden = true;
+    } else {
+      els.accountName.textContent = '';
+      els.accountPill.title = tr('account.notSignedIn');
+      if (els.dualMajorBadge) els.dualMajorBadge.hidden = true;
+      els.accountPill.hidden = true;
+      if (els.signInBtn) els.signInBtn.hidden = false;
+    }
+  }
+
+  async function hydrateAccountSession() {
+    try {
+      const res = await ext.runtime.sendMessage({ type: 'tdtu:session' });
+      renderAccountPill(res?.authenticated ? res.session : null);
+    } catch {
+      renderAccountPill(null);
+    }
+  }
 
   function renderLastSynced() {
     if (!lastSyncTs) {
@@ -300,7 +363,6 @@ async function startWorkspace() {
 
   runner = createCollectionRunner({
     els,
-    reviewTab,
     getMode: () => mode,
     setMode: next => { mode = next; },
     getSettings: () => SETTINGS,
@@ -318,6 +380,8 @@ async function startWorkspace() {
     scopeCtrl,
     syncCtrl,
     vaultDialog,
+    authDialog,
+    onSessionChange: renderAccountPill,
     viewCtx,
     setStatus,
     setCollectProgress,
@@ -356,7 +420,6 @@ async function startWorkspace() {
     const collecting = runner.isCollecting();
     const hasCollectError = runner.hasError();
     const currentStep = runner.getStep();
-    const surveyTabId = runner.getSurveyTabId();
 
     els.modeClassesBtn.setAttribute('aria-pressed', String(mode === 'classes'));
     els.modeExamsBtn.setAttribute('aria-pressed', String(mode === 'exams'));
@@ -410,12 +473,10 @@ async function startWorkspace() {
       els.titleEl.textContent = currentItem
         ? [currentItem.label(), currentItem.termName].filter(Boolean).join(' · ')
         : hasCollectError ? tr('collection.incompleteTitle')
-        : surveyTabId !== null ? tr('collection.surveyTitle')
         : tr('exam.title');
     } else {
       els.titleEl.textContent = currentItem?.dates() || (
         hasCollectError ? tr('collection.incompleteTitle') :
-        surveyTabId !== null ? tr('collection.surveyTitle') :
         tr('collection.upcomingWeeks')
       );
     }
@@ -478,8 +539,8 @@ async function startWorkspace() {
 
     els.cancelCollectBtn.hidden = !collecting;
     els.cancelSyncBtn.hidden = !syncCtrl.isSyncing();
-    els.statusActions.hidden = els.returnToSurveyBtn.hidden && els.cancelCollectBtn.hidden && els.cancelSyncBtn.hidden && els.retryBtn.hidden;
-    els.shell.dataset.phase = hasCollectError ? 'error' : surveyTabId !== null ? 'survey' : collecting ? 'collecting' : allDone ? 'synced' : 'ready';
+    els.statusActions.hidden = els.cancelCollectBtn.hidden && els.cancelSyncBtn.hidden && els.retryBtn.hidden;
+    els.shell.dataset.phase = hasCollectError ? 'error' : collecting ? 'collecting' : allDone ? 'synced' : 'ready';
 
     renderRailIndex({
       mode,
@@ -563,9 +624,42 @@ async function startWorkspace() {
   els.viewGridBtn.addEventListener('click', () => setViewMode('grid'));
   els.prevBtn.addEventListener('click', () => changeIndex(-1));
   els.nextBtn.addEventListener('click', () => changeIndex(1));
-  els.returnToSurveyBtn.addEventListener('click', () => {
-    const tabId = runner.getInteractionTabId();
-    if (tabId !== null) ext.tabs.update(tabId, { active: true }).catch(() => {});
+  els.signOutBtn?.addEventListener('click', async () => {
+    if (els.signOutBtn.disabled || syncCtrl.isBusy()) return;
+    els.signOutBtn.disabled = true;
+    try {
+      closeFloatingPopovers();
+      resetFilter();
+      runner.markSignedOut();
+      await ext.runtime.sendMessage({ type: 'tdtu:logout' }).catch(() => {});
+      reportDiagnostic('auth.logout');
+      weeks = [];
+      previews = [];
+      examTabs = [];
+      examPreviews = [];
+      activeIndex = 0;
+      lastCrossOverlaps = [];
+      examClassClashByClass = new Map();
+      examClassClashByExam = new Map();
+      previewDiffMap = Object.create(null);
+      syncCtrl.clearSyncedPayloads('all');
+      scopeCtrl.applyPortalOptions('classes', { terms: [], weeks: [] });
+      scopeCtrl.applyPortalOptions('exams', { terms: [] });
+      els.agendaEl.replaceChildren();
+      renderAccountPill(null);
+      setStatus('idle', tr('account.signedOut'));
+      render();
+    } finally {
+      els.signOutBtn.disabled = false;
+    }
+  });
+  els.signInBtn?.addEventListener('click', async () => {
+    if (runner.isCollecting() || syncCtrl.isBusy()) return;
+    const authRes = await authDialog.requestSignIn();
+    if (authRes?.ok) {
+      renderAccountPill(authRes.session);
+      await runner.collect();
+    }
   });
   els.cancelCollectBtn.addEventListener('click', () => runner.cancel());
   els.cancelSyncBtn.addEventListener('click', () => syncCtrl.cancelSync());
@@ -606,7 +700,7 @@ async function startWorkspace() {
 
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (runner.isCollecting() || els.exportDialog.open || els.vaultUnlockDialog?.open) return;
+    if (runner.isCollecting() || els.exportDialog.open || els.vaultUnlockDialog?.open || els.tdtuAuthDialog?.open) return;
     if (colorPopover.isOpen() || gridInspector.isOpen()) return;
     const target = event.target;
     if (target?.closest?.('input, textarea, select, [contenteditable], dialog, [role="dialog"]')) return;
@@ -624,6 +718,31 @@ async function startWorkspace() {
 
   if (ext.storage?.onChanged?.addListener) {
     ext.storage.onChanged.addListener((ch, area) => {
+      if (area === 'session') {
+        if (ch[MOBILE_API_SESSION_KEY]) {
+          const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
+          const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
+          renderAccountPill(nextRaw || null);
+          if (!nextRaw && hadOld && !runner.isCollecting() && !syncCtrl.isBusy()) {
+            closeFloatingPopovers();
+            resetFilter();
+            weeks = [];
+            previews = [];
+            examTabs = [];
+            examPreviews = [];
+            activeIndex = 0;
+            previewDiffMap = Object.create(null);
+            syncCtrl.clearSyncedPayloads('all');
+            scopeCtrl.applyPortalOptions('classes', { terms: [], weeks: [] });
+            scopeCtrl.applyPortalOptions('exams', { terms: [] });
+            els.agendaEl.replaceChildren();
+            runner.markSignedOut();
+            setStatus('idle', tr('account.signedOut'));
+            render();
+          }
+        }
+        return;
+      }
       if (area !== 'local') return;
       if (ch.syncJob?.newValue) syncCtrl.handleSyncJobUpdate(ch.syncJob.newValue);
       if (ch.purgeEpoch && !syncCtrl.isSyncing()) {
@@ -661,6 +780,7 @@ async function startWorkspace() {
           if (SETTINGS.weeksToCollect !== prevWeeksToCollect) scopeCtrl.syncWeeksFromSettings();
           applyAppearancePrefs(SETTINGS);
           applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+          renderAccountPill(currentSession);
           renderLastSynced();
           if (!weeks.length && !examTabs.length) { render(); return; }
           refreshCurrentPreviews(wasSynced);
@@ -671,6 +791,8 @@ async function startWorkspace() {
       }
     });
   }
+
+  await hydrateAccountSession();
 
   const snap = await syncCtrl.readSessionSnapshot();
   if (snap) {

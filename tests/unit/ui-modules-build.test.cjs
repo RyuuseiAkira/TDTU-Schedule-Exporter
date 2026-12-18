@@ -69,7 +69,7 @@ test('Task 4: lib/icons.mjs exports createMascotSvg, hydrateMascot, and 7 active
   };
 
   try {
-    for (const name of ['settings', 'eye', 'eyeOff', 'search', 'sun', 'moon', 'lock']) {
+    for (const name of ['settings', 'eye', 'eyeOff', 'search', 'sun', 'moon', 'lock', 'user', 'logOut']) {
       const svg = icons.uiIcon(name);
       assert.equal(svg.tagName, 'svg');
       assert.equal(svg.attrs.class, 'ui-icon');
@@ -1170,5 +1170,411 @@ test('v9 Task 2: attachFloatingPopover drives native Popover API and cleans up s
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
+  }
+});
+
+test('createTdtuAuthDialog validates inputs/PIN, sends tdtu:login, wipes secrets immediately, and surfaces errors', async () => {
+  const { createTdtuAuthDialog } = await import('../../lib/tdtu-auth-dialog.mjs');
+  const { i18n } = await modPromise;
+  const prevDoc = globalThis.document;
+
+  function makeEventNode(tag) {
+    const listeners = new Map();
+    const attrs = Object.create(null);
+    return {
+      tagName: tag,
+      type: tag === 'input' ? 'password' : '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      open: false,
+      textContent: '',
+      title: '',
+      dataset: {},
+      attrs,
+      children: [],
+      focusCount: 0,
+      listeners,
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      querySelector() { return null; },
+      replaceChildren(...items) { this.children = [...items]; },
+      focus() { this.focusCount++; doc.activeElement = this; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatch('close'); },
+      getBoundingClientRect: () => ({ left: 100, right: 360, top: 100, bottom: 360 }),
+      addEventListener(type, fn, opts) {
+        const signal = typeof opts === 'object' ? opts?.signal : undefined;
+        if (signal?.aborted) return;
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+        if (signal) signal.addEventListener('abort', () => listeners.get(type)?.delete(fn), { once: true });
+      },
+      async dispatch(type, evt = {}) {
+        const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...evt };
+        for (const fn of [...(listeners.get(type) || [])]) await fn(event);
+        return event;
+      }
+    };
+  }
+
+  const doc = {
+    activeElement: null,
+    createElementNS: (_ns, tag) => makeEventNode(tag)
+  };
+  globalThis.document = doc;
+
+  try {
+    const dialog = makeEventNode('dialog');
+    const form = makeEventNode('form');
+    const studentIdInput = makeEventNode('input');
+    studentIdInput.type = 'text';
+    const passwordInput = makeEventNode('input');
+    passwordInput.type = 'password';
+    const togglePasswordBtn = makeEventNode('button');
+    const saveVaultCheckbox = makeEventNode('input');
+    saveVaultCheckbox.type = 'checkbox';
+    const pinWrap = makeEventNode('div');
+    pinWrap.hidden = true;
+    const pinInput = makeEventNode('input');
+    pinInput.type = 'password';
+    const errorEl = makeEventNode('p');
+    errorEl.hidden = true;
+    const submitBtn = makeEventNode('button');
+    const cancelBtn = makeEventNode('button');
+
+    const sent = [];
+    let nextResponse = { ok: true, session: { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false } };
+    let passwordValueDuringSend = null;
+    let pinValueDuringSend = null;
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      sent.push(msg);
+      passwordValueDuringSend = passwordInput.value;
+      pinValueDuringSend = pinInput.value;
+      return nextResponse;
+    };
+
+    const authDialog = createTdtuAuthDialog({
+      dialog, form, studentIdInput, passwordInput, togglePasswordBtn,
+      saveVaultCheckbox, pinWrap, pinInput, errorEl, submitBtn, cancelBtn
+    });
+
+    // 1) Empty fields fail client-side validation without sending tdtu:login
+    const p1 = authDialog.requestSignIn();
+    assert.equal(dialog.open, true);
+    studentIdInput.value = '   ';
+    passwordInput.value = '';
+    await form.dispatch('submit');
+    assert.equal(sent.length, 0);
+    assert.equal(errorEl.hidden, false);
+    assert.equal(errorEl.textContent, i18n.tr('auth.errEmpty'));
+
+    // 2) Short PIN fails client-side validation before sending tdtu:login
+    studentIdInput.value = '52200123';
+    passwordInput.value = 'secret-pass';
+    saveVaultCheckbox.checked = true;
+    await saveVaultCheckbox.dispatch('change');
+    assert.equal(pinWrap.hidden, false, 'checking saveVault must reveal pinWrap');
+    pinInput.value = '123';
+    await form.dispatch('submit');
+    assert.equal(sent.length, 0, 'invalid PIN must block tdtu:login before network call');
+    assert.equal(errorEl.hidden, false);
+    assert.equal(errorEl.textContent, i18n.tr('settings.portalErrPinShort'));
+    assert.equal(passwordInput.value, '', 'password input must be wiped on submit');
+    assert.equal(pinInput.value, '', 'PIN input must be wiped on submit');
+
+    // 3) Server failure surfaces error message and keeps modal open
+    nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' };
+    studentIdInput.value = '52200123';
+    passwordInput.value = 'wrong-pass';
+    saveVaultCheckbox.checked = true;
+    pinInput.value = '1234';
+    await form.dispatch('submit');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0], {
+      type: 'tdtu:login',
+      username: '52200123',
+      password: 'wrong-pass',
+      saveToVault: true,
+      pin: '1234'
+    });
+    assert.equal(passwordValueDuringSend, '', 'passwordInput.value must be cleared before awaiting login response');
+    assert.equal(pinValueDuringSend, '', 'pinInput.value must be cleared before awaiting login response');
+    assert.equal(dialog.open, true, 'dialog stays open after server rejection');
+    assert.equal(errorEl.hidden, false);
+    assert.equal(errorEl.textContent, 'Sai mật khẩu');
+
+    // 4) Success resolves { ok: true, session } and closes dialog
+    nextResponse = { ok: true, session: { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: true } };
+    studentIdInput.value = '52200123';
+    passwordInput.value = 'correct-pass';
+    saveVaultCheckbox.checked = false;
+    await saveVaultCheckbox.dispatch('change');
+    assert.equal(pinWrap.hidden, true);
+    await form.dispatch('submit');
+    const res1 = await p1;
+    assert.deepEqual(res1, { ok: true, session: nextResponse.session });
+    assert.equal(dialog.open, false);
+    assert.equal(passwordInput.value, '');
+    assert.equal(pinInput.value, '');
+    assert.equal(form.listeners.get('submit')?.size || 0, 0, 'AbortController must clean up form listeners');
+
+    // 5) Abort immediately wipes secrets and resolves { ok: false, session: null }
+    const ac = new AbortController();
+    const p2 = authDialog.requestSignIn(ac.signal);
+    passwordInput.value = 'in-progress-secret';
+    pinInput.value = '9999';
+    ac.abort();
+    const res2 = await p2;
+    assert.deepEqual(res2, { ok: false, session: null });
+    assert.equal(dialog.open, false);
+    assert.equal(passwordInput.value, '');
+    assert.equal(pinInput.value, '');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('createCollectionRunner handles VAULT_LOCKED, AUTH_REQUIRED, and cancel via tdtu:* messages with zero chrome.tabs.remove', async () => {
+  const { createCollectionRunner } = await import('../../lib/collection-runner.mjs');
+  const prevDoc = globalThis.document;
+
+  function makeNode(tag = 'div') {
+    const node = {
+      tagName: tag,
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      attrs: Object.create(null),
+      children: [],
+      get childNodes() { return this.children; },
+      dataset: {},
+      classList: { toggle() {}, add() {}, remove() {} },
+      style: { setProperty() {} },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = [...items]; },
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      focus() {}
+    };
+    return node;
+  }
+
+  globalThis.document = {
+    hasFocus: () => false,
+    createElement: tag => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('fragment'),
+    createTextNode: text => ({ textContent: String(text) })
+  };
+
+  try {
+    let tabRemoveCalls = 0;
+    mockChrome.tabs.remove = async () => { tabRemoveCalls++; };
+
+    const sampleWeeks = [{
+      complete: true,
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      classes: [{
+        name: 'PPLT', code: '501042', room: 'F307', group: 'Nhóm 1',
+        dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09'
+      }]
+    }];
+    const sampleSession = { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false };
+
+    function makeRunnerHarness({ vaultDialog, authDialog, onSessionChange }) {
+      let mode = 'classes';
+      let weeks = [];
+      let previews = [];
+      let examTabs = [];
+      let examPreviews = [];
+      let activeIndex = 0;
+      const statuses = [];
+      const stepsSeen = [];
+      const portalOptsApplied = [];
+      const els = {
+        agendaEl: makeNode('div'),
+        retryBtn: makeNode('button'),
+        syncBtn: makeNode('button'),
+        downloadAllBtn: makeNode('button')
+      };
+      const runner = createCollectionRunner({
+        els,
+        getMode: () => mode,
+        setMode: m => { mode = m; },
+        getSettings: () => ({ upcomingOnly: false, language: 'en', subjects: {}, blacklist: [], skippedSessions: [] }),
+        setCachedSchedule: () => {},
+        getWeeks: () => weeks,
+        setWeeks: w => { weeks = w; },
+        getPreviews: () => previews,
+        setPreviews: p => { previews = p; },
+        getExamTabs: () => examTabs,
+        setExamTabs: t => { examTabs = t; },
+        getExamPreviews: () => examPreviews,
+        setExamPreviews: p => { examPreviews = p; },
+        setActiveIndex: i => { activeIndex = i; },
+        clearPreviewDiffMap: () => {},
+        scopeCtrl: {
+          getRequestScope: () => ({ count: 2, termId: '20261', startIso: null }),
+          applyPortalOptions: (m, opts) => portalOptsApplied.push({ m, opts })
+        },
+        syncCtrl: {
+          isBusy: () => false,
+          clearSyncedPayloads: () => {},
+          persistSession: () => {},
+          isWeekSynced: () => false,
+          isExamTabSynced: () => false
+        },
+        vaultDialog,
+        authDialog,
+        onSessionChange,
+        viewCtx: {
+          getSettings: () => ({ upcomingOnly: false, language: 'en', subjects: {}, blacklist: [], skippedSessions: [] }),
+          getViewMode: () => 'agenda',
+          getColorPopover: () => ({ open() {}, close() {} }),
+          onCloseGridInspect: () => {},
+          getPreviewDiffMap: () => Object.create(null),
+          getExamClassClashByClass: () => new Map(),
+          getExamClassClashByExam: () => new Map(),
+          getFilterState: () => ({ query: '', conflictsOnly: false }),
+          onSkipSession: () => {},
+          onInspectGridBlock: () => {}
+        },
+        setStatus: (type, msg) => statuses.push({ type, msg }),
+        setCollectProgress: () => {},
+        closeFloatingPopovers: () => {},
+        resetFilter: () => {},
+        recomputeCrossOverlaps: () => {},
+        refreshCurrentPreviews: () => {},
+        render: () => { stepsSeen.push(runner.getStep()); }
+      });
+      return { runner, getWeeks: () => weeks, getPreviews: () => previews, statuses, stepsSeen, portalOptsApplied, els };
+    }
+
+    // 1) VAULT_LOCKED -> vaultDialog.requestUnlock() -> retry tdtu:collect-weeks -> renders weeks
+    let collectAttempts = 0;
+    let vaultUnlockCalls = 0;
+    const sentMessages1 = [];
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'schedule:cache-save') return { saved: true, cache: { classes: sampleWeeks[0].classes, exams: [] } };
+      sentMessages1.push(msg);
+      if (msg?.type === 'tdtu:collect-weeks') {
+        collectAttempts++;
+        if (collectAttempts === 1) return { ok: false, code: 'VAULT_LOCKED', error: 'Vault locked' };
+        return { ok: true, weeks: sampleWeeks, portalOptions: { terms: [{ value: '20261', label: 'HK1', selected: true }], weeks: [] }, session: sampleSession };
+      }
+      return { ok: true };
+    };
+    const sessionUpdates1 = [];
+    const h1 = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { vaultUnlockCalls++; return true; } },
+      authDialog: { async requestSignIn() { throw new Error('authDialog must not open when vault unlocks'); } },
+      onSessionChange: s => sessionUpdates1.push(s)
+    });
+    await h1.runner.collect();
+    assert.equal(h1.runner.hasError(), false, `Unexpected collect error: ${JSON.stringify(h1.statuses)}`);
+    assert.equal(vaultUnlockCalls, 1);
+    assert.equal(collectAttempts, 2);
+    assert.equal(h1.getWeeks().length, 1);
+    assert.equal(h1.getPreviews().length, 1);
+    assert.equal(h1.runner.getStep(), 2);
+    assert.equal(h1.portalOptsApplied.length, 1);
+    assert.deepEqual(sessionUpdates1.at(-1), sampleSession);
+    assert.equal(tabRemoveCalls, 0);
+
+    // 2) AUTH_REQUIRED -> authDialog.requestSignIn() -> onSessionChange -> retry tdtu:collect-weeks
+    let collectAttempts2 = 0;
+    let signInCalls = 0;
+    const sessionUpdates2 = [];
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'schedule:cache-save') return { saved: true, cache: { classes: sampleWeeks[0].classes, exams: [] } };
+      if (msg?.type === 'tdtu:collect-weeks') {
+        collectAttempts2++;
+        if (collectAttempts2 === 1) return { ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required' };
+        return { ok: true, weeks: sampleWeeks, portalOptions: null, session: sampleSession };
+      }
+      return { ok: true };
+    };
+    const h2 = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { return false; } },
+      authDialog: { async requestSignIn() { signInCalls++; return { ok: true, session: sampleSession }; } },
+      onSessionChange: s => sessionUpdates2.push(s)
+    });
+    await h2.runner.collect();
+    assert.equal(h2.runner.hasError(), false, `Unexpected collect error: ${JSON.stringify(h2.statuses)}`);
+    assert.equal(signInCalls, 1);
+    assert.equal(collectAttempts2, 2);
+    assert.equal(h2.getWeeks().length, 1);
+    assert.deepEqual(sessionUpdates2[0], sampleSession);
+    assert.equal(h2.runner.getStep(), 2);
+    assert.equal(tabRemoveCalls, 0);
+
+    // 2b) VAULT_LOCKED -> user clicks "Sign in manually" (vaultDialog returns false) -> falls back to authDialog.requestSignIn()
+    let collectAttempts2b = 0;
+    let vaultCalls2b = 0;
+    let signInCalls2b = 0;
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'schedule:cache-save') return { saved: true, cache: { classes: sampleWeeks[0].classes, exams: [] } };
+      if (msg?.type === 'tdtu:collect-weeks') {
+        collectAttempts2b++;
+        if (collectAttempts2b === 1) return { ok: false, code: 'VAULT_LOCKED', error: 'Vault locked' };
+        return { ok: true, weeks: sampleWeeks, portalOptions: null, session: sampleSession };
+      }
+      return { ok: true };
+    };
+    const h2b = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { vaultCalls2b++; return false; } },
+      authDialog: { async requestSignIn() { signInCalls2b++; return { ok: true, session: sampleSession }; } },
+      onSessionChange: () => {}
+    });
+    await h2b.runner.collect();
+    assert.equal(h2b.runner.hasError(), false);
+    assert.equal(vaultCalls2b, 1);
+    assert.equal(signInCalls2b, 1);
+    assert.equal(collectAttempts2b, 2);
+    assert.equal(h2b.runner.getStep(), 2);
+
+    // 3) cancel() sends { type: 'tdtu:cancel', requestId } with zero chrome.tabs.remove calls
+    let startedRequestId = null;
+    const cancelMessages = [];
+    let releaseCollect = null;
+    mockChrome.runtime.sendMessage = async msg => {
+      if (msg?.type === 'diagnostics:record') return { saved: true };
+      if (msg?.type === 'tdtu:collect-weeks') {
+        startedRequestId = msg.requestId;
+        return new Promise(resolve => { releaseCollect = resolve; });
+      }
+      if (msg?.type === 'tdtu:cancel') {
+        cancelMessages.push(msg);
+        releaseCollect?.({ ok: false, code: 'ABORTED', error: 'Collection cancelled.' });
+        return { cancelled: true };
+      }
+      return { ok: true };
+    };
+    const h3 = makeRunnerHarness({
+      vaultDialog: { async requestUnlock() { return false; } },
+      authDialog: { async requestSignIn() { return { ok: false, session: null }; } },
+      onSessionChange: null
+    });
+    const pendingCollect = h3.runner.collect();
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(startedRequestId, 'tdtu:collect-weeks must include requestId');
+    h3.runner.cancel();
+    await pendingCollect;
+    assert.equal(cancelMessages.length, 1);
+    assert.deepEqual(cancelMessages[0], { type: 'tdtu:cancel', requestId: startedRequestId });
+    assert.equal(tabRemoveCalls, 0, 'cancel() must never call chrome.tabs.remove');
+  } finally {
+    globalThis.document = prevDoc;
   }
 });
