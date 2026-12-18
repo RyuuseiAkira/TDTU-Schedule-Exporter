@@ -215,6 +215,18 @@ test('timetable edge cases: embedded status suffix strip, colorLegend fallback, 
     { from: '2025-08-25', to: '2025-09-01' }
   ]);
 
+  // groupClassesIntoWeeks clamps past non-empty weeksTable end (returns []) and defaults null/blank count to 1
+  assert.deepEqual(
+    parser.groupClassesIntoWeeks({ classes: expanded, weeksTable: fallbackFiltered, startIso: '2025-09-01', count: 5 }),
+    []
+  );
+  const nullCountWeeks = parser.groupClassesIntoWeeks({ classes: expanded, weeksTable: fallbackFiltered, startIso: '2025-08-18', count: null });
+  assert.equal(nullCountWeeks.length, 1);
+  assert.deepEqual(nullCountWeeks[0].range, { from: '2025-08-18', to: '2025-08-25' });
+  const blankCountWeeks = parser.groupClassesIntoWeeks({ classes: [], weeksTable: [], startIso: '2025-08-18', count: '' });
+  assert.equal(blankCountWeeks.length, 1);
+  assert.deepEqual(blankCountWeeks[0].range, { from: '2025-08-18', to: '2025-08-25' });
+
   // groupClassesIntoWeeks still emits contiguous windows when weeksTable is empty (never [])
   const emptyTableWeeks = parser.groupClassesIntoWeeks({ classes: [], weeksTable: [], startIso: '2025-08-20', count: 3 });
   assert.equal(emptyTableWeeks.length, 3);
@@ -321,4 +333,95 @@ test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, a
   assert.equal(profileSingle.fullName, 'NGUYEN VAN A');
   assert.equal(profileSingle.hasSecondMajor, false);
   assert.equal(profileSingle.secondMajorClass, '');
+});
+
+test('empty and whitespace primary DTO keys fall through cleanly across normalizers; 300-exam cap allows duplicates', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+
+  const terms = parser.normalizeTerms({
+    terms: [
+      { TermID: '', intTermID: 20251, DisplayName: '  ', TenDayDu: 'HK1/2025-2026', strYear: '', Year: '2025-2026' }
+    ]
+  });
+  assert.deepEqual(terms, [{ value: '20251', label: 'HK1/2025-2026', year: '2025-2026', selected: false }]);
+
+  const weeks = parser.normalizeWeeksTable({
+    lstTuanHoc: [
+      { ThuTuTheoNamHoc: '', order: 4, NgayBatDau: '2025-08-18T00:00:00', TuanStr: '  ', label: 'Tuần 4', HocKy: '', hocKy: '1', NamHoc: ' ', namHoc: '2025-2026' }
+    ]
+  });
+  assert.equal(weeks[0].order, 4);
+  assert.equal(weeks[0].label, 'Tuần 4');
+  assert.equal(weeks[0].hocKy, '1');
+  assert.equal(weeks[0].namHoc, '2025-2026');
+
+  const classes = parser.expandTimetableClasses({
+    weeksTable: weeks,
+    items: [
+      {
+        MaMH: '', MonHocID: '502045', TenMonHoc: '   ', TenMH: 'Công nghệ phần mềm',
+        TenMonHocEn: ' ', TenMonEn: 'Software Engineering', Phong: '', room: 'C403',
+        Nhom: '01', TietBatDau: 1, SoTiet: 2, Thu: 2, Tuan: '1'
+      }
+    ]
+  });
+  assert.equal(classes.length, 1);
+  assert.equal(classes[0].code, '502045');
+  assert.equal(classes[0].name, 'Công nghệ phần mềm');
+  assert.equal(classes[0].engName, 'Software Engineering');
+  assert.equal(classes[0].room, 'C403');
+
+  const exams = parser.normalizeExams({
+    termId: '20251',
+    termName: 'HK1/2025-2026',
+    items: [
+      {
+        MonHocID: '', MaMH: '502045', TenMonHoc: ' ', TenMH: 'CNPM',
+        NhomThi: '', Nhom: '02', ToThi: ' ', ToTH: '01',
+        Phong: '', room: 'A401', GhiChu: ' ', note: 'Ghi chú',
+        NgayThi: '2025-12-20T00:00:00', GioThi: '07:30', ThoiLuong: '90', LoaiKyThi: 'CK'
+      }
+    ]
+  });
+  assert.equal(exams.length, 1);
+  assert.equal(exams[0].complete, true);
+  assert.equal(exams[0].exams[0].code, '502045');
+  assert.equal(exams[0].exams[0].name, 'CNPM');
+  assert.equal(exams[0].exams[0].group, 'Nhóm 2 - Tổ 1');
+  assert.equal(exams[0].exams[0].room, 'A401');
+  assert.equal(exams[0].exams[0].note, 'Ghi chú');
+
+  const profile = parser.normalizeStudentProfile({
+    MSSV: ' ', username: '52200123', HoTen: '', FullName: 'NGUYEN VAN B',
+    Email: '', EmailCaNhan: 'b@example.com', Nganh: '  ', ChuyenNganh: 'KTPM',
+    LopCN2: '', secondMajorClass: '22060101'
+  });
+  assert.equal(profile.mssv, '52200123');
+  assert.equal(profile.fullName, 'NGUYEN VAN B');
+  assert.equal(profile.email, 'b@example.com');
+  assert.equal(profile.major, 'KTPM');
+  assert.equal(profile.hasSecondMajor, true);
+  assert.equal(profile.secondMajorClass, '22060101');
+
+  // 300 distinct exams + 1 duplicate from dual-major merge stays complete = true
+  const capItems = [];
+  for (let i = 0; i < 300; i++) {
+    const day = 1 + (i % 28);
+    const month = 1 + Math.floor(i / 28);
+    capItems.push({
+      MonHocID: 'SUB' + String(i).padStart(3, '0'),
+      TenMonHoc: 'Subject ' + i,
+      NhomThi: '01',
+      NgayThi: `2026-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T00:00:00`,
+      GioThi: '08:00',
+      ThoiLuong: '60',
+      LoaiKyThi: 'CK'
+    });
+  }
+  capItems.push({ ...capItems[0], Phong: 'B101' });
+  const capTabs = parser.normalizeExams({ termId: '20261', termName: 'HK1/2026-2027', items: capItems });
+  assert.equal(capTabs.length, 1);
+  assert.equal(capTabs[0].exams.length, 300);
+  assert.equal(capTabs[0].complete, true);
+  assert.equal(capTabs[0].exams.find(e => e.code === 'SUB000').room, 'B101');
 });
