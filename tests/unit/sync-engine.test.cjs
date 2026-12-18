@@ -2220,6 +2220,13 @@ test('tdtu:session, tdtu:login, tdtu:logout, tdtu:collect-weeks/exams/cancel pro
     assert.equal(expiredRes.session, null);
     assert.equal('tdtuApiSession' in sessionData, false);
 
+    // 8a) v2.1.10 Task 2: tdtu:session rejects empty-identity stored session via unified toPublicSession invariant
+    sessionData.tdtuApiSession = { token: 'tok', mssv: '', fullName: '' };
+    const emptyIdentityRes = await sendMsg({ type: 'tdtu:session' }, 'popup.html');
+    assert.equal(emptyIdentityRes.authenticated, false);
+    assert.equal(emptyIdentityRes.session, null);
+    delete sessionData.tdtuApiSession;
+
     // 8b) tdtu:login rolls back session via apiLogout if savePortalCredentials or saveSettings throws
     let rollbackLogoutCalls = 0;
     globalThis.fetch = async url => {

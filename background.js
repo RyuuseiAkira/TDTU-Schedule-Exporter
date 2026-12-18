@@ -6,10 +6,11 @@ import { saveCachedSchedule } from './lib/schedule-cache.mjs';
 import { readDiagnostics, recordDiagnostic } from './lib/diagnostics.mjs';
 import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
 import {
-  apiLogin, apiLogout, apiValidateToken, readApiSession, toPublicSession
+  apiLogin, apiLogout, apiValidateToken, readApiSession
 } from './lib/tdtu-api.mjs';
+import { toPublicSession } from './lib/tdtu-session.mjs';
 import {
-  getPortalVaultStatus, markPortalLoginFailed, savePortalCredentials
+  defaultVaultStatus, getPortalVaultStatus, markPortalLoginFailed, savePortalCredentials
 } from './lib/portal-vault.mjs';
 import {
   clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
@@ -212,15 +213,33 @@ function isAllowedSender(sender, pages) {
   return pages.some(page => cleanUrl === ext.runtime.getURL(page));
 }
 
-function defaultVaultStatus() {
-  return {
-    configured: false,
-    mode: 'none',
-    unlocked: false,
-    studentIdMask: '',
-    failed: false,
-    updatedAt: 0
-  };
+function runTrackedApiCollection(reqId, runnerFn, fallbackMsg, sendResponse) {
+  const prev = activeApiCollections.get(reqId);
+  if (prev) prev.abort();
+  const controller = new AbortController();
+  activeApiCollections.set(reqId, controller);
+  (async () => {
+    let portalOptions = null;
+    const payload = await runnerFn({
+      signal: controller.signal,
+      onPortalOptions: opts => { portalOptions = opts; }
+    });
+    const session = toPublicSession(await readApiSession().catch(() => null));
+    return { ok: true, ...payload, portalOptions, session };
+  })()
+    .finally(() => {
+      if (activeApiCollections.get(reqId) === controller) {
+        activeApiCollections.delete(reqId);
+      }
+    })
+    .then(
+      sendResponse,
+      error => sendResponse({
+        ok: false,
+        code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
+        error: error?.message || fallbackMsg
+      })
+    );
 }
 
 ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
@@ -413,74 +432,40 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'tdtu:collect-weeks') {
     const reqId = String(message.requestId || nextId('collect'));
-    const prev = activeApiCollections.get(reqId);
-    if (prev) prev.abort();
-    const controller = new AbortController();
-    activeApiCollections.set(reqId, controller);
-    (async () => {
-      let portalOptions = null;
-      const weeks = await collectWeeks({
-        count: message.count,
-        startIso: message.startIso ?? null,
-        termId: message.termId ?? null,
-        onPortalOptions: opts => { portalOptions = opts; },
-        onProgress: () => {},
-        onStatus: () => {},
-        signal: controller.signal,
-        silent: false
-      });
-      const session = toPublicSession(await readApiSession().catch(() => null));
-      return { ok: true, weeks, portalOptions, session };
-    })()
-      .finally(() => {
-        if (activeApiCollections.get(reqId) === controller) {
-          activeApiCollections.delete(reqId);
-        }
-      })
-      .then(
-        sendResponse,
-        error => sendResponse({
-          ok: false,
-          code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
-          error: error?.message || tr('collection.readFailed')
+    runTrackedApiCollection(
+      reqId,
+      async ({ signal, onPortalOptions }) => ({
+        weeks: await collectWeeks({
+          count: message.count,
+          startIso: message.startIso ?? null,
+          termId: message.termId ?? null,
+          onPortalOptions,
+          signal,
+          silent: false
         })
-      );
+      }),
+      tr('collection.readFailed'),
+      sendResponse
+    );
     return true;
   }
 
   if (message?.type === 'tdtu:collect-exams') {
     const reqId = String(message.requestId || nextId('exams'));
-    const prev = activeApiCollections.get(reqId);
-    if (prev) prev.abort();
-    const controller = new AbortController();
-    activeApiCollections.set(reqId, controller);
-    (async () => {
-      let portalOptions = null;
-      const examTabs = await collectAllExamTabs({
-        termId: message.termId ?? null,
-        preferredTerm: message.preferredTerm ?? null,
-        onPortalOptions: opts => { portalOptions = opts; },
-        onProgress: () => {},
-        onStatus: () => {},
-        signal: controller.signal,
-        silent: false
-      });
-      const session = toPublicSession(await readApiSession().catch(() => null));
-      return { ok: true, examTabs, portalOptions, session };
-    })()
-      .finally(() => {
-        if (activeApiCollections.get(reqId) === controller) {
-          activeApiCollections.delete(reqId);
-        }
-      })
-      .then(
-        sendResponse,
-        error => sendResponse({
-          ok: false,
-          code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
-          error: error?.message || tr('collection.examReadFailed')
+    runTrackedApiCollection(
+      reqId,
+      async ({ signal, onPortalOptions }) => ({
+        examTabs: await collectAllExamTabs({
+          termId: message.termId ?? null,
+          preferredTerm: message.preferredTerm ?? null,
+          onPortalOptions,
+          signal,
+          silent: false
         })
-      );
+      }),
+      tr('collection.examReadFailed'),
+      sendResponse
+    );
     return true;
   }
 

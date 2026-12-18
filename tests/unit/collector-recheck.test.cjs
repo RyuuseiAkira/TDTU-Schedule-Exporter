@@ -149,12 +149,9 @@ test('collectWeeks sends intTermID+strYear with unconditional cn=1 & cn=2, suppo
 
   // 1) Default current term (today = 2026-08-26 -> week 2 starting 2026-08-24), count=2
   let portalOpts = null;
-  const progress = [];
   const weeks = await collector.collectWeeks({
     count: 2,
-    onPortalOptions: opts => { portalOpts = opts; },
-    onProgress: i => progress.push(i),
-    onStatus: () => {}
+    onPortalOptions: opts => { portalOpts = opts; }
   });
 
   const ttCalls = calls.filter(c => c.url.endsWith('GetThoiKhoaBieuV2'));
@@ -170,7 +167,6 @@ test('collectWeeks sends intTermID+strYear with unconditional cn=1 & cn=2, suppo
   assert.equal(weeks[0].classes[0].exactDate, '2026-08-24');
   assert.equal(weeks[0].classes[0].group, 'Nhóm 1 - Tổ 2');
   assert.equal(weeks[1].classes[0].exactDate, '2026-08-31');
-  assert.deepEqual(progress, [1, 2]);
 
   assert.equal(portalOpts.currentTermId, '501');
   assert.equal(portalOpts.terms.find(x => x.selected)?.value, '501');
@@ -350,12 +346,10 @@ test('collectWeeks continues across semester boundaries into next regular term a
     throw new Error('Unexpected URL: ' + url);
   };
 
-  const progress = [];
   const weeks = await collector.collectWeeks({
     count: 5,
     termId: '20261',
-    startIso: '2026-11-09',
-    onProgress: i => progress.push(i)
+    startIso: '2026-11-09'
   });
 
   assert.deepEqual(weeks.map(w => w.range.from), [
@@ -369,7 +363,6 @@ test('collectWeeks continues across semester boundaries into next regular term a
   assert.equal(weeks[0].classes[0].name, 'T1 Class');
   assert.equal(weeks[2].classes[0].name, 'T2 Class');
   assert.equal(weeks[4].classes[0].name, 'Next Year Class');
-  assert.deepEqual(progress, [1, 2, 3, 4, 5]);
 
   // Pre-aborted signal throws AbortError immediately
   const ac = new AbortController();
@@ -434,10 +427,8 @@ test('collectAllExamTabs normalizes midterm/final/second-final tabs, honors expl
 
   // 1) Auto-select (no termId): 170 has no upcoming exams -> falls back to previous regular term 168 (skipping audit 169)
   let autoOpts = null;
-  const progressCalls = [];
   const autoTabs = await collector.collectAllExamTabs({
-    onPortalOptions: opts => { autoOpts = opts; },
-    onProgress: (done, total) => progressCalls.push([done, total])
+    onPortalOptions: opts => { autoOpts = opts; }
   });
 
   assert.deepEqual(fetchedExamTerms, ['170', '168']);
@@ -448,7 +439,6 @@ test('collectAllExamTabs normalizes midterm/final/second-final tabs, honors expl
   assert.equal(autoTabs[0].exams[0].group, 'Nhóm 1 - Tổ 1');
   assert.equal(autoTabs[1].exams[0].end, '2026-09-02T11:00:00');
   assert.equal(autoTabs[2].exams[0].key, '168|second-final|502045|Nhóm 1|1');
-  assert.deepEqual(progressCalls, [[1, 3], [2, 3], [3, 3]]);
   assert.equal(autoOpts.currentTermId, '168');
   assert.equal(autoOpts.terms.find(x => x.selected)?.value, '168');
 
@@ -1032,4 +1022,189 @@ test('Final Review Fix Wave: empty termWeeks anchors on classMondays, unpublishe
   });
   assert.equal(examTermCalls[0], '501');
   assert.equal(idOnlyTabs[0].termId, '501');
+});
+
+test('v2.1.10 Task 2: Critical #1 unpublished empty terms emit complete:false without stealing HK1 weeks, Mutation #3 merges overlapping boundary classes, and Required #5 caps cross-semester N+1 fetches', async t => {
+  const { collector } = await modPromise;
+  const analytics = await import('../../lib/analytics.mjs');
+
+  // --- Critical #1 Path A: same-year unpublished HK2 (intTermID 172, empty lstThoiKhoaBieu) while lstTuanHoc only has HK1 (HocKy 171) ---
+  t.mock.method(Date, 'now', () => Date.parse('2025-11-12T09:00:00+07:00')); // todayMonday = 2025-11-10
+  installMemoryStorage(
+    { tdtuDeviceId: 'dev-t2-crit-a' },
+    { tdtuApiSession: makeSession() }
+  );
+
+  globalThis.fetch = async url => {
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 501, Semester: 1, Year: 2025, DisplayName: 'HK1/2025-2026', strYear: '2025', TermID: 20251, intTermID: 171 },
+          { ID: 502, Semester: 2, Year: 2025, DisplayName: 'HK2/2025-2026', strYear: '2025', TermID: 20252, intTermID: 172 }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', NgayKetThuc: '2025-08-24T00:00:00', TuanStr: 'Tuần 1', HocKy: 171, NamHoc: 2025 },
+          { ThuTuTheoNamHoc: 18, NgayBatDau: '2025-12-15T00:00:00', NgayKetThuc: '2025-12-21T00:00:00', TuanStr: 'Tuần 18', HocKy: 171, NamHoc: 2025 }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      return jsonResponse({ lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  let pathAOpts = null;
+  const pathAWeeks = await collector.collectWeeks({
+    termId: '502',
+    count: 2,
+    onPortalOptions: opts => { pathAOpts = opts; }
+  });
+  assert.equal(pathAWeeks.length, 2);
+  assert.equal(pathAWeeks.some(w => w.range.from.startsWith('2025-08')), false, 'Unpublished HK2 must NOT steal HK1 August weeks');
+  assert.deepEqual(pathAWeeks.map(w => w.range.from), ['2025-11-10', '2025-11-17']);
+  assert.equal(pathAWeeks.every(w => w.complete === false), true, 'Empty unpublished same-year HK2 weeks must emit complete:false');
+  assert.deepEqual(pathAOpts.weeks, []);
+  const pathADiff = analytics.summarizeCollectedWeeksDiff({ classes: [] }, pathAWeeks);
+  assert.deepEqual(pathADiff.replaceRanges, []);
+
+  // --- Critical #1 Path B: next-year unpublished term (intTermID 181, strYear '2026', empty classes & termWeeks) ---
+  globalThis.fetch = async url => {
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 501, Semester: 1, Year: 2025, DisplayName: 'HK1/2025-2026', strYear: '2025', TermID: 20251, intTermID: 171 },
+          { ID: 601, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 181 }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', NgayKetThuc: '2025-08-24T00:00:00', TuanStr: 'Tuần 1', HocKy: 171, NamHoc: 2025 }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      return jsonResponse({ lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const pathBWeeks = await collector.collectWeeks({ termId: '601', count: 2 });
+  assert.equal(pathBWeeks.length, 2);
+  assert.deepEqual(pathBWeeks.map(w => w.range.from), ['2025-11-10', '2025-11-17']);
+  assert.equal(pathBWeeks.every(w => w.complete === false), true, 'Next-year empty unpublished term synthetic weeks must emit complete:false');
+  const pathBDiff = analytics.summarizeCollectedWeeksDiff({ classes: [] }, pathBWeeks);
+  assert.deepEqual(pathBDiff.replaceRanges, []);
+
+  // --- Mutation #3: cross-semester collectWeeks merges & dedupes nextTerm classes overlapping activeTerm boundary week ---
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { TermID: '20261', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' },
+          { TermID: '20262', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 18, NgayBatDau: '2026-12-28T00:00:00', NgayKetThuc: '2027-01-03T00:00:00', TuanStr: 'Tuần 18', HocKy: '1', NamHoc: '2026-2027' },
+          { ThuTuTheoNamHoc: 19, NgayBatDau: '2027-01-04T00:00:00', NgayKetThuc: '2027-01-10T00:00:00', TuanStr: 'Tuần 19', HocKy: '2', NamHoc: '2026-2027' }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      if (body.cn === '2') return jsonResponse({ lstThoiKhoaBieu: [] });
+      if (body.termID === '20261') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            {
+              MaMH: '501042', TenMonHoc: 'Boundary A', Nhom: '01', ToTH: '',
+              TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '1', Phong: '',
+              ScheduldeType: 'Regular', BeginDate: '2026-12-28T00:00:00'
+            }
+          ]
+        });
+      }
+      if (body.termID === '20262') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            // Duplicate of activeTerm class on 2026-12-28 with room filled -> deduped cleanly
+            {
+              MaMH: '501042', TenMonHoc: 'Boundary A', Nhom: '01', ToTH: '',
+              TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '1', Phong: 'F307',
+              ScheduldeType: 'Regular', BeginDate: '2026-12-28T00:00:00'
+            },
+            // Distinct nextTerm class overlapping activeTerm boundary week [2026-12-28, 2027-01-04)
+            {
+              MaMH: '502099', TenMonHoc: 'Early HK2 Class', Nhom: '02', ToTH: '',
+              TietBatDau: 4, SoTiet: 3, Thu: 4, Tuan: '1', Phong: 'C302',
+              ScheduldeType: 'Regular', BeginDate: '2026-12-30T00:00:00'
+            },
+            // Regular HK2 week class
+            {
+              MaMH: '503001', TenMonHoc: 'Regular HK2 Class', Nhom: '01', ToTH: '',
+              TietBatDau: 1, SoTiet: 3, Thu: 3, Tuan: '1', Phong: 'A401',
+              ScheduldeType: 'Regular', BeginDate: '2027-01-05T00:00:00'
+            }
+          ]
+        });
+      }
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const boundaryWeeks = await collector.collectWeeks({
+    termId: '20261',
+    startIso: '2026-12-28',
+    count: 2
+  });
+  assert.equal(boundaryWeeks.length, 2);
+  assert.deepEqual(boundaryWeeks[0].range, { from: '2026-12-28', to: '2027-01-04' });
+  assert.equal(boundaryWeeks[0].classes.length, 2, 'Overlapping nextTerm class must be merged and duplicate deduped');
+  const mergedA = boundaryWeeks[0].classes.find(c => c.code === '501042');
+  const mergedB = boundaryWeeks[0].classes.find(c => c.code === '502099');
+  assert.equal(mergedA?.room, 'F307');
+  assert.equal(mergedB?.exactDate, '2026-12-30');
+  assert.equal(boundaryWeeks[1].classes.length, 1);
+  assert.equal(boundaryWeeks[1].classes[0].code, '503001');
+
+  // --- Required #5 N+1 Cap: 10 future regular semesters after activeTerm with count: 20 fetches at most 1 + 3 = 4 terms (<= 8 requests) ---
+  const futureTerms = [
+    { TermID: '20261', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' },
+    { TermID: '20262', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' },
+    { TermID: '20263', DisplayName: 'Học kỳ hè/2026-2027', strYear: '2026-2027' },
+    { TermID: '20271', DisplayName: 'HK1/2027-2028', strYear: '2027-2028' },
+    { TermID: '20272', DisplayName: 'HK2/2027-2028', strYear: '2027-2028' },
+    { TermID: '20273', DisplayName: 'Học kỳ hè/2027-2028', strYear: '2027-2028' },
+    { TermID: '20281', DisplayName: 'HK1/2028-2029', strYear: '2028-2029' },
+    { TermID: '20282', DisplayName: 'HK2/2028-2029', strYear: '2028-2029' },
+    { TermID: '20283', DisplayName: 'Học kỳ hè/2028-2029', strYear: '2028-2029' },
+    { TermID: '20291', DisplayName: 'HK1/2029-2030', strYear: '2029-2030' },
+    { TermID: '20292', DisplayName: 'HK2/2029-2030', strYear: '2029-2030' }
+  ];
+  const capCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: futureTerms,
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-08-17T00:00:00', NgayKetThuc: '2026-08-23T00:00:00', TuanStr: 'Tuần 1', HocKy: '1', NamHoc: '2026-2027' }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      capCalls.push(body);
+      return jsonResponse({ lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const cappedWeeks = await collector.collectWeeks({
+    termId: '20261',
+    startIso: '2026-08-17',
+    count: 20
+  });
+  assert.equal(cappedWeeks.length, 1);
+  const fetchedTermIds = [...new Set(capCalls.map(c => c.termID))];
+  assert.equal(fetchedTermIds.length <= 4, true, `Expected at most 4 terms fetched (1 active + 3 future), got ${fetchedTermIds.length}: ${fetchedTermIds.join(',')}`);
+  assert.deepEqual(fetchedTermIds, ['20261', '20262', '20263', '20271']);
+  assert.equal(capCalls.length <= 8, true, `Expected at most 8 GetThoiKhoaBieuV2 requests, got ${capCalls.length}`);
 });

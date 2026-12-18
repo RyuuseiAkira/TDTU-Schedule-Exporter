@@ -306,6 +306,7 @@ test('Review Focus #5: apiLogout clears session in finally even on network failu
 
 test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, AbortSignal, and HTTP/JSON error codes', async () => {
   const api = await import('../../lib/tdtu-api.mjs');
+  const sessionMod = await import('../../lib/tdtu-session.mjs');
   const { localData } = installMemoryStorage(
     {},
     { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: 'a@tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: 100 } }
@@ -316,9 +317,10 @@ test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, Abo
   assert.equal(d1, d2);
   assert.equal(localData.tdtuDeviceId, d1);
 
-  // toPublicSession strips token and handles null/invalid
-  assert.equal(api.toPublicSession(null), null);
-  const pub = api.toPublicSession({ token: 'secret', mssv: '52200123', fullName: 'A', email: 'e', hasSecondMajor: 1, authenticatedAt: 42 });
+  // toPublicSession lives in tdtu-session.mjs (temporary re-export removed from tdtu-api.mjs)
+  assert.equal(api.toPublicSession, undefined);
+  assert.equal(sessionMod.toPublicSession(null), null);
+  const pub = sessionMod.toPublicSession({ token: 'secret', mssv: '52200123', fullName: 'A', email: 'e', hasSecondMajor: 1, authenticatedAt: 42 });
   assert.deepEqual(pub, { mssv: '52200123', fullName: 'A', email: 'e', hasSecondMajor: true, authenticatedAt: 42 });
   assert.equal('token' in pub, false);
 
