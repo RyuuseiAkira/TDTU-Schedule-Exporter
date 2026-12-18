@@ -19,9 +19,9 @@ Example with sample timetable data. Switch to Vietnamese in Settings.
 <img src="docs/images/popup-en.png" alt="English Miku popup with the selected week, Google Calendar sync and file export controls" width="320">
 
 <details>
-<summary>View Automatic Collection workspace</summary>
+<summary>View Collection Workspace</summary>
 
-<img src="docs/images/collection-en.png" alt="English Automatic Collection workspace showing collected weeks, chronological day agenda, diff preview, and Google Calendar sync" width="960">
+<img src="docs/images/collection-en.png" alt="English Collection Workspace showing collected weeks, chronological day agenda, diff preview, and Google Calendar sync" width="960">
 
 </details>
 

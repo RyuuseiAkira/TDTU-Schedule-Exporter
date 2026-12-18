@@ -64,6 +64,7 @@ async function run() {
   let incompleteSecondFinal = false;
   let loginCalls = 0;
   let logoutCalls = 0;
+  let timetable401Count = 0;
   const cnCalls = [];
   const examCalls = [];
 
@@ -113,7 +114,13 @@ async function run() {
       return;
     }
 
-    if (!bearer || bearer !== activeToken || (expiredTokenTo401 && bearer === expiredTokenTo401)) {
+    if (pathname === '/TDT/ThoiKhoaBieu/GetThoiKhoaBieuV2' && expiredTokenTo401 && bearer === expiredTokenTo401) {
+      timetable401Count++;
+      response.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Unauthorized' }));
+      return;
+    }
+
+    if (!bearer || bearer !== activeToken) {
       response.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Unauthorized' }));
       return;
     }
@@ -408,12 +415,19 @@ async function run() {
         assert.equal(cnCalls.some(c => c.cn === '2'), false, 'single-major student must not fetch cn=2');
       }
 
-      // Exercise concurrent 401 -> single-flight vault auto-relogin
+      // Exercise concurrent 401 on GetThoiKhoaBieuV2 (cn=1 & cn=2) -> single-flight vault auto-relogin
       const loginsBefore401 = loginCalls;
+      const expected401s = dualMajor ? 2 : 1;
+      timetable401Count = 0;
+      cnCalls.length = 0;
       expiredTokenTo401 = activeToken;
       await page.locator('#recollectBtn').click();
-      await page.locator('#workspace[data-phase="collecting"]').waitFor({ timeout: 5000 }).catch(() => {});
+      const deadline = Date.now() + 20000;
+      while ((cnCalls.length < expected401s || loginCalls <= loginsBefore401) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
       await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 20000 });
+      assert.equal(timetable401Count, expected401s, `expected ${expected401s} GetThoiKhoaBieuV2 401 hit(s), got ${timetable401Count}`);
       assert.equal(loginCalls - loginsBefore401, 1, 'concurrent 401 recovery must coalesce into exactly 1 login/checklogin call');
       expiredTokenTo401 = '';
 
