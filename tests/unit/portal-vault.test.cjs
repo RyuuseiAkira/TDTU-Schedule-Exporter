@@ -48,16 +48,11 @@ test('auto-login vault: PIN mode (PBKDF2 310k + AES-GCM-256), tamper resistance,
   });
 
   try {
-    // Pure helpers: maskStudentId & isExactPortalLoginUrl
+    // Pure helpers: maskStudentId (legacy isExactPortalLoginUrl removed)
     assert.equal(vault.maskStudentId('52200123'), '522•••23');
     assert.equal(vault.maskStudentId('1234'), '1••4');
     assert.equal(vault.maskStudentId('abc'), 'a••c');
-    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/Login/Index'), true);
-    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/login'), true);
-    assert.equal(vault.isExactPortalLoginUrl('http://stdportal.tdtu.edu.vn/Login/Index'), false);
-    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn:8443/Login/Index'), false);
-    assert.equal(vault.isExactPortalLoginUrl('https://evil.stdportal.tdtu.edu.vn/Login/Index'), false);
-    assert.equal(vault.isExactPortalLoginUrl('https://stdportal.tdtu.edu.vn/Home/Index'), false);
+    assert.equal(vault.isExactPortalLoginUrl, undefined);
 
     // Exported settings ALWAYS strip autoPortalLogin to false and never include vault credentials
     const exported = settings.buildExportableSettings({ autoPortalLogin: true, weeksToCollect: 4 });

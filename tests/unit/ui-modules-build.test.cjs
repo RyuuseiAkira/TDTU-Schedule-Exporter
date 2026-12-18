@@ -551,11 +551,34 @@ test('Chrome and Firefox ZIP archives use the manifest version, forward-slash pa
       assert(names.includes('manifest.json'), `${target} zip missing manifest.json`);
       assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
       assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
+      assert(names.includes('lib/tdtu-api.mjs'), `${target} zip missing lib/tdtu-api.mjs`);
+      assert(names.includes('lib/tdtu-parser.mjs'), `${target} zip missing lib/tdtu-parser.mjs`);
+      assert(names.includes('lib/tdtu-auth-dialog.mjs'), `${target} zip missing lib/tdtu-auth-dialog.mjs`);
+      assert.equal(names.includes('lib/scrapers.mjs'), false, `${target} zip must not include legacy lib/scrapers.mjs`);
       assert.equal(manifestJson.version, version);
+      assert.equal(manifestJson.permissions.includes('activeTab'), false, `${target} permissions must not include activeTab`);
+      assert.equal(manifestJson.permissions.includes('scripting'), false, `${target} permissions must not include scripting`);
+      assert(manifestJson.host_permissions.includes('https://mobile-api.tdtu.edu.vn/*'), `${target} host_permissions missing mobile-api`);
+      assert(manifestJson.host_permissions.includes('https://www.googleapis.com/*'), `${target} host_permissions missing googleapis`);
+      for (const legacyHost of ['stdportal.tdtu.edu.vn', 'lichhoc-lichthi.tdtu.edu.vn', 'teaching-quality-survey.tdtu.edu.vn']) {
+        assert.equal(
+          manifestJson.host_permissions.some(h => h.includes(legacyHost)),
+          false,
+          `${target} host_permissions must exclude legacy host ${legacyHost}`
+        );
+      }
+      assert(
+        manifestJson.content_security_policy?.extension_pages?.includes('connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn'),
+        `${target} CSP must allow connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn`
+      );
       if (target === 'chrome') {
         assert.equal(manifestJson.background.service_worker, 'background.js');
       } else {
         assert.equal(manifestJson.browser_specific_settings?.gecko?.id !== undefined, true);
+        assert.deepEqual(
+          manifestJson.browser_specific_settings?.gecko?.data_collection_permissions?.required,
+          ['authenticationInfo']
+        );
       }
     }
   } finally {
@@ -900,19 +923,19 @@ test('popup-sync handles undefined sendMessage, busy started:false, cancel, and 
 
 test('schedule-ui createLocalSettingsSaver tracks snapshot and rolls back on write error', async () => {
   const { scheduleUi, settings } = await modPromise;
-  settings.applyRawSettings({ language: 'en', automaticTimetable: false });
+  settings.applyRawSettings({ language: 'en', showPastSemesters: false });
   const saver = scheduleUi.createLocalSettingsSaver(settings.SETTINGS);
   const initialSnap = saver.getSnapshot();
   assert.equal(initialSnap, scheduleUi.snapshotSettings(settings.SETTINGS));
 
   mockChrome.storage.local.set = async () => {};
-  await saver.save({ ...settings.SETTINGS, automaticTimetable: true });
+  await saver.save({ ...settings.SETTINGS, showPastSemesters: true });
   assert.notEqual(saver.getSnapshot(), initialSnap);
-  assert.equal(JSON.parse(saver.getSnapshot()).automaticTimetable, true);
+  assert.equal(JSON.parse(saver.getSnapshot()).showPastSemesters, true);
 
   const afterSaveSnap = saver.getSnapshot();
   mockChrome.storage.local.set = async () => { throw new Error('disk full'); };
-  await assert.rejects(() => saver.save({ ...settings.SETTINGS, automaticTimetable: false }), /disk full/);
+  await assert.rejects(() => saver.save({ ...settings.SETTINGS, showPastSemesters: false }), /disk full/);
   assert.equal(saver.getSnapshot(), afterSaveSnap);
 });
 

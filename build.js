@@ -46,7 +46,7 @@ const targets = {
       gecko: {
         id: GECKO_ID,
         strict_min_version: '140.0',
-        data_collection_permissions: { required: ['websiteContent'] }
+        data_collection_permissions: { required: ['authenticationInfo'] }
       },
       gecko_android: { strict_min_version: '142.0' }
     };

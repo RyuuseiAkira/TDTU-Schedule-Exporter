@@ -1,5 +1,5 @@
 // options.js — Settings page coordinator (decomposed section controllers, atomic autosave, a11y, and CSP compliance).
-import { DEFAULTS, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
+import { DEFAULTS, MOBILE_API_SESSION_KEY, SETTINGS_SCHEMA_VERSION } from './lib/config.mjs';
 import {
   applyRawSettings, ext, isBlacklisted, loadSettings, markUIFeedback, sanitizeSettings,
   saveSettings, SETTINGS, toStorageSettings
@@ -13,7 +13,8 @@ import { downloadFile } from './lib/export.mjs';
 import { reportDiagnostic } from './lib/diagnostics.mjs';
 import { createSubjectsSectionController } from './lib/options-subjects.mjs';
 import { createFiltersSectionController } from './lib/options-filters.mjs';
-import { bindSecretReveal, createPortalSectionController } from './lib/options-portal.mjs';
+import { createPortalSectionController, bindSecretReveal } from './lib/options-portal.mjs';
+import { createTdtuAuthDialog } from './lib/tdtu-auth-dialog.mjs';
 import { createCalendarSectionController } from './lib/options-calendar.mjs';
 import { createAppearanceSectionController } from './lib/options-appearance.mjs';
 
@@ -158,6 +159,20 @@ const subjectsCtrl = createSubjectsSectionController({
   onToggleHideSubject: (row, codeInput) => filtersCtrl.toggleHiddenSubject(row, codeInput)
 });
 
+const tdtuAuthDialog = createTdtuAuthDialog({
+  dialog: $('tdtuAuthDialog'),
+  form: $('tdtuAuthForm'),
+  studentIdInput: $('authStudentId'),
+  passwordInput: $('authPassword'),
+  togglePasswordBtn: $('authTogglePassword'),
+  saveVaultCheckbox: $('authSaveVault'),
+  pinWrap: $('authPinWrap'),
+  pinInput: $('authPin'),
+  errorEl: $('authError'),
+  submitBtn: $('authSubmitBtn'),
+  cancelBtn: $('authCancelBtn')
+});
+
 const portalCtrl = createPortalSectionController({
   scheduleSave: save,
   flushSave,
@@ -165,7 +180,8 @@ const portalCtrl = createPortalSectionController({
   hasPendingSave,
   showNotice: showSettingsNotice,
   passwordReveal: portalPassReveal,
-  confirmAction: confirmDialog.confirm
+  confirmAction: confirmDialog.confirm,
+  authDialog: tdtuAuthDialog
 });
 
 const calendarCtrl = createCalendarSectionController({
@@ -441,11 +457,15 @@ $('reset').addEventListener('click', async () => {
       portalPassReveal.mask();
       loadIntoUI(defaults, { skipVaultStatus: true, resetVerification: true });
       try {
-        await clearPortalCredentials();
+        await Promise.all([
+          clearPortalCredentials(),
+          ext.runtime.sendMessage({ type: 'tdtu:logout' }).catch(() => {})
+        ]);
       } catch {
         reportDiagnostic('settings.reset-login-failed');
         showSettingsNotice(tr('settings.resetLoginFailed'), true);
       }
+      await portalCtrl.renderAccountStatus(null);
       await portalCtrl.renderStatus();
     });
   } finally {
@@ -568,6 +588,7 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     showSettingsNotice(tr('settings.loadFailed'), true);
   }
   await calendarCtrl.loadSyncHistory();
+  await portalCtrl.renderAccountStatus();
   ext.storage.onChanged.addListener(async (ch, area) => {
     if (area === 'local' && ch.settings) {
       if (resetting) return;
@@ -586,6 +607,9 @@ Object.assign(globalThis, { loadSettings, isBlacklisted, showSettingsNotice, bui
     }
     if (area === 'local' && ch.syncHistory) {
       calendarCtrl.setSyncHistory(Array.isArray(ch.syncHistory.newValue) ? ch.syncHistory.newValue : []);
+    }
+    if (area === 'session' && ch[MOBILE_API_SESSION_KEY] && !portalCtrl.isSigningOut()) {
+      portalCtrl.renderAccountStatus(ch[MOBILE_API_SESSION_KEY].newValue || null);
     }
     if ((area === 'local' && (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX)))) || area === 'session') {
       portalCtrl.renderStatus();

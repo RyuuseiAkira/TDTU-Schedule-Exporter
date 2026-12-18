@@ -1,4 +1,4 @@
-// tests/unit/export-scrapers.test.cjs — ICS/CSV/Google payloads, room helper, auto-login scrapers, renderTimetablePngBlob.
+// tests/unit/export-scrapers.test.cjs — ICS/CSV/Google payloads, room helper, Mobile API -> export sync-key continuity, renderTimetablePngBlob.
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
@@ -9,10 +9,10 @@ const modPromise = (async () => {
   const settings = await import('../../lib/settings.mjs');
   const shared = await import('../../lib/shared.mjs');
   const exp = await import('../../lib/export.mjs');
-  const scrapers = await import('../../lib/scrapers.mjs');
+  const parser = await import('../../lib/tdtu-parser.mjs');
   const analytics = await import('../../lib/analytics.mjs');
   const png = await import('../../lib/timetable-png.mjs');
-  return { settings, shared, exp, scrapers, analytics, png };
+  return { settings, shared, exp, parser, analytics, png };
 })();
 
 beforeEach(async () => {
@@ -170,139 +170,117 @@ test('v5: parseRoomInfo + buildDescription append personal subject note and room
   assert(unfoldedIcs.includes('Bldg F · Fl 3'));
 });
 
-test('auto-login scrapers: origin pinning, cross-origin form rejection, CAPTCHA/OTP bail-out, safe fill & error detection', async () => {
-  const { scrapers } = await modPromise;
-  const prevLoc = globalThis.location;
-  const prevDoc = globalThis.document;
-  const prevEvent = globalThis.Event;
+test('Review Focus #4: Mobile API parser preserves v2.1.7 Google Calendar sync keys and skip-key continuity', async () => {
+  const { settings, exp, parser } = await modPromise;
+  const s = settings.sanitizeSettings({ language: 'en' });
 
-  const makeEl = (props = {}) => ({
-    disabled: false,
-    hidden: false,
-    value: '',
-    textContent: '',
-    attrs: {},
-    events: [],
-    style: {},
-    getAttribute(k) { return this.attrs[k] ?? null; },
-    getClientRects() { return this.hidden ? [] : [{ width: 100, height: 24 }]; },
-    dispatchEvent(ev) { this.events.push(ev.type); },
-    ...props
+  const weeksTable = parser.normalizeWeeksTable([
+    { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-11-09T00:00:00', NgayKetThuc: '2026-11-15T00:00:00', HocKy: '1', NamHoc: '2026-2027' }
+  ]);
+  const apiClasses = parser.expandTimetableClasses({
+    items: [
+      {
+        MaMH: '501042',
+        TenMonHoc: 'Phương pháp lập trình',
+        TenMonHocEn: 'Programming Methodology',
+        Nhom: '01',
+        ToTH: '00',
+        Phong: 'F307',
+        Thu: 2,
+        TietBatDau: 1,
+        SoTiet: 3,
+        Tuan: '1'
+      },
+      {
+        MaMH: '502044',
+        TenMonHoc: 'Tổ chức máy tính',
+        TenMonHocEn: 'Computer Organization',
+        Nhom: '01',
+        ToTH: '02',
+        Phong: 'B204',
+        Thu: 4,
+        TietBatDau: 7,
+        SoTiet: 3,
+        Tuan: '1'
+      }
+    ],
+    weeksTable
   });
 
-  const makeDom = ({ formAction = '/Login/Index', submitAction = null, hasCaptcha = false, hasOtp = false, errorText = '' } = {}) => {
-    const eventsLog = { submitted: 0 };
-    const userInput = makeEl({ id: 'txtUser', type: 'text' });
-    const pwInput = makeEl({ id: 'txtPass', type: 'password', attrs: { type: 'password' } });
-    const submitBtn = makeEl({
-      id: 'btnLogIn', type: 'submit', attrs: { formaction: submitAction }, formTarget: '_blank',
-      click() { eventsLog.submitted++; }
-    });
-    const form = {
-      action: formAction,
-      target: '_blank',
-      getAttribute(k) { return k === 'action' ? formAction : null; },
-      querySelectorAll(sel) {
-        if (sel === '#txtUser') return [userInput];
-        if (sel === '#btnLogIn') return [submitBtn];
-        if (sel === 'input') return [userInput, pwInput];
-        return [];
-      },
-      requestSubmit() { eventsLog.submitted++; }
-    };
-    userInput.form = pwInput.form = submitBtn.form = form;
-    const captchaNode = makeEl({ id: 'captchaBox', hidden: !hasCaptcha });
-    const otpNode = makeEl({ id: 'otpInput', attrs: { autocomplete: 'one-time-code' }, hidden: !hasOtp });
-    const errorNode = makeEl({ textContent: errorText, hidden: !errorText });
-    const doc = {
-      querySelectorAll(sel) {
-        if (sel.includes('iframe[src*="captcha"')) return [];
-        if (sel.includes('.g-recaptcha')) return [captchaNode, otpNode].filter(n => !n.hidden);
-        if (sel === 'input[type="password"]') return [pwInput];
-        if (sel.includes('.validation-summary-errors')) return errorText ? [errorNode] : [];
-        if (sel === '[role="alert"]') return [];
-        return [];
-      }
-    };
-    return { doc, userInput, pwInput, form, submitBtn, eventsLog };
-  };
-
-  try {
-    globalThis.Event = class { constructor(type) { this.type = type; } };
-
-    // 1) Non-TDTU origin rejected
-    globalThis.location = new URL('https://evil.example/Login/Index');
-    globalThis.document = makeDom().doc;
-    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
-
-    // 2) Cross-origin <form action="https://evil.example/steal"> rejected
-    globalThis.location = new URL('https://stdportal.tdtu.edu.vn/Login/Index');
-    const evilForm = makeDom({ formAction: 'https://evil.example/steal' });
-    globalThis.document = evilForm.doc;
-    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
-    assert.equal(evilForm.userInput.value, '');
-    assert.equal(evilForm.pwInput.value, '');
-    assert.equal(evilForm.eventsLog.submitted, 0);
-
-    const override = makeDom({ submitAction: 'https://example.invalid/Login' });
-    globalThis.document = override.doc;
-    assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'origin_mismatch' });
-    assert.equal(override.pwInput.value, '');
-    assert.equal(override.eventsLog.submitted, 0);
-
-    // 3) CAPTCHA / OTP bail-out leaves inputs untouched
-    for (const opts of [{ hasCaptcha: true }, { hasOtp: true }]) {
-      const ch = makeDom(opts);
-      globalThis.document = ch.doc;
-      assert.deepEqual(scrapers.fillAndSubmitPortalLogin('52200123', 'pw'), { status: 'captcha_or_mfa' });
-      assert.equal(ch.userInput.value, '');
-      assert.equal(ch.pwInput.value, '');
-      assert.equal(ch.eventsLog.submitted, 0);
+  const legacyClasses = [
+    {
+      name: 'Phương pháp lập trình',
+      engName: 'Programming Methodology',
+      code: '501042',
+      group: 'Nhóm 1',
+      room: 'F307',
+      dayOfWeek: 1,
+      periodStart: 1,
+      periodEnd: 3,
+      exactDate: '2026-11-09'
+    },
+    {
+      name: 'Tổ chức máy tính',
+      engName: 'Computer Organization',
+      code: '502044',
+      group: 'Nhóm 1 - Tổ 2',
+      room: 'B204',
+      dayOfWeek: 3,
+      periodStart: 7,
+      periodEnd: 9,
+      exactDate: '2026-11-11'
     }
+  ];
 
-    // 4) Valid TDTU login DOM fills and submits cleanly without leaking credentials in return value
-    const valid = makeDom({ formAction: '/Login/Index' });
-    globalThis.document = valid.doc;
-    const res = scrapers.fillAndSubmitPortalLogin('52200123', 'MySecretPw!');
-    assert.deepEqual(res, { status: 'submitted' });
-    assert.equal(JSON.stringify(res).includes('52200123'), false);
-    assert.equal(JSON.stringify(res).includes('MySecretPw!'), false);
-    assert.equal(valid.userInput.value, '52200123');
-    assert.equal(valid.pwInput.value, 'MySecretPw!');
-    assert.deepEqual(valid.userInput.events, ['input', 'change']);
-    assert.deepEqual(valid.pwInput.events, ['input', 'change']);
-    assert.equal(valid.eventsLog.submitted, 1);
-    assert.equal(valid.form.target, '_self');
-    assert.equal(valid.submitBtn.formTarget, '_self');
-
-    // 5) detectPortalLoginError
-    globalThis.document = makeDom({ errorText: '' }).doc;
-    assert.equal(scrapers.detectPortalLoginError(), false);
-    globalThis.document = makeDom({ errorText: 'Sai tên đăng nhập hoặc mật khẩu' }).doc;
-    assert.equal(scrapers.detectPortalLoginError(), true);
-  } finally {
-    globalThis.location = prevLoc;
-    globalThis.document = prevDoc;
-    globalThis.Event = prevEvent;
+  const apiGoogleEvents = exp.buildGoogleEvents(apiClasses, s);
+  const legacyGoogleEvents = exp.buildGoogleEvents(legacyClasses, s);
+  assert.equal(apiGoogleEvents.length, legacyGoogleEvents.length);
+  for (let i = 0; i < legacyGoogleEvents.length; i++) {
+    assert.equal(apiGoogleEvents[i].key, legacyGoogleEvents[i].key);
+    assert.equal(apiGoogleEvents[i].subjectKey, legacyGoogleEvents[i].subjectKey);
+    assert.equal(apiGoogleEvents[i].body.start.dateTime, legacyGoogleEvents[i].body.start.dateTime);
+    assert.equal(apiGoogleEvents[i].body.end.dateTime, legacyGoogleEvents[i].body.end.dateTime);
+    assert.equal(settings.sessionSkipKey(apiClasses[i]), settings.sessionSkipKey(legacyClasses[i]));
   }
-});
 
-test('Task 1: scrapers.useTimetableControl("signIn") returns null when document.readyState !== "complete"', async () => {
-  const { scrapers } = await modPromise;
-  const prevDoc = globalThis.document;
-  const prevLoc = globalThis.location;
-  globalThis.document = {
-    readyState: 'loading',
-    querySelectorAll: () => []
-  };
-  globalThis.location = { pathname: '/' };
-  try {
-    assert.equal(scrapers.useTimetableControl('signIn'), null);
-    assert.equal(scrapers.useTimetableControl('next'), false);
-  } finally {
-    globalThis.document = prevDoc;
-    globalThis.location = prevLoc;
-  }
+  const apiExamTabs = parser.normalizeExams({
+    termId: '136',
+    termName: 'HK1/2026-2027',
+    items: [
+      {
+        MonHocID: 'D02031',
+        TenMonHoc: 'Giải thuật',
+        TenMonHocEn: 'Algorithms',
+        NhomThi: '05',
+        ToThi: '00',
+        Phong: 'A707',
+        NgayThi: '2026-12-20T00:00:00',
+        GioThi: '08:00',
+        ThoiLuong: '90',
+        LoaiKyThi: 'CK'
+      }
+    ]
+  });
+  const legacyExams = [{
+    key: '136|final|D02031|Nhóm 5|1',
+    termId: '136',
+    name: 'Giải thuật',
+    engName: 'Algorithms',
+    code: 'D02031',
+    group: 'Nhóm 5',
+    room: 'A707',
+    start: '2026-12-20T08:00:00',
+    end: '2026-12-20T09:30:00',
+    examKind: 'final'
+  }];
+
+  assert.equal(apiExamTabs.length, 1);
+  const apiGoogleExams = exp.buildGoogleExamEvents(apiExamTabs[0].exams, s);
+  const legacyGoogleExams = exp.buildGoogleExamEvents(legacyExams, s);
+  assert.equal(apiGoogleExams.length, 1);
+  assert.equal(apiGoogleExams[0].key, legacyGoogleExams[0].key);
+  assert.equal(apiGoogleExams[0].body.start.dateTime, legacyGoogleExams[0].body.start.dateTime);
+  assert.equal(apiGoogleExams[0].body.end.dateTime, legacyGoogleExams[0].body.end.dateTime);
 });
 
 test('Task 3: renderTimetablePngBlob uses dynamic P1-P12/P1-P16 grid, light/dark themes, room helper, and shared downloadBlob', async () => {
@@ -498,100 +476,3 @@ test('csvCell and generateCSV neutralize formula-injection prefixes and escape q
   assert(rows[1].includes('"Room ""B"""'));
 });
 
-test('scrapeWeeklyCalendar does not capture GV, Nhóm, or Tổ as room when Room: is blank', async () => {
-  const { scrapers } = await modPromise;
-  const prevDoc = globalThis.document;
-
-  const makeWeeklyDoc = cellTexts => {
-    const headerCells = [
-      'Period',
-      'Monday (09/11/2026)', 'Tuesday (10/11/2026)', 'Wednesday (11/11/2026)',
-      'Thursday (12/11/2026)', 'Friday (13/11/2026)', 'Saturday (14/11/2026)', 'Sunday (15/11/2026)'
-    ].map(text => ({ textContent: text }));
-    const makeCell = (parts = [], rowspan = '1') => ({
-      textContent: parts.join(' '),
-      getAttribute: k => (k === 'rowspan' ? rowspan : null),
-      querySelectorAll: () => [],
-      firstChild: parts.reduceRight((next, part) => {
-        if (part === '\n') return { nodeType: 1, nodeName: 'BR', nextSibling: next };
-        return { nodeType: 3, nodeValue: part, nextSibling: next };
-      }, null)
-    });
-    const rows = [{ cells: headerCells, textContent: headerCells.map(c => c.textContent).join(' ') }];
-    for (let p = 1; p <= 16; p++) {
-      const cells = [makeCell([String(p)])];
-      for (let d = 0; d < 7; d++) {
-        cells.push(p === 1 && cellTexts[d] ? makeCell(cellTexts[d]) : makeCell([]));
-      }
-      rows.push({ cells });
-    }
-    const table = { rows };
-    return {
-      getElementById: id => (id === 'ThoiKhoaBieu1_btnTuanHienTai' ? { value: '09/11/2026 - 15/11/2026' } : null),
-      querySelectorAll: sel => (sel === 'table' ? [table] : [])
-    };
-  };
-
-  try {
-    globalThis.document = makeWeeklyDoc([
-      ['Toán rời rạc | Discrete Math (501043 - Nhóm|Groups: 1)', '\n', 'Room:', '\n', 'GV báo vắng'],
-      ['Giải thuật | Algorithms (502044 - Nhóm|Groups: 2)', '\n', 'Room:   ', '\n', 'Nhóm|Groups: 2'],
-      ['Mạng | Networks (503044 - Nhóm|Groups: 1)', '\n', 'Room: Tổ', '\n', 'Online'],
-      ['Hệ điều hành | OS (503045 - Nhóm|Groups: 1)', '\n', 'Room: F307', '\n', 'GV báo vắng']
-    ]);
-    const list = scrapers.scrapeWeeklyCalendar(false);
-    assert.equal(list.length, 4);
-    assert.equal(list[0].room, '');
-    assert.equal(list[0].absent, true);
-    assert.equal(list[1].room, '');
-    assert.equal(list[2].room, '');
-    assert.equal(list[3].room, 'F307');
-    assert.equal(list[3].absent, true);
-  } finally {
-    globalThis.document = prevDoc;
-  }
-});
-
-test('scrapeExamSchedule extracts subject code after title acronyms and preserves multi-line Room', async () => {
-  const { scrapers } = await modPromise;
-  const prevDoc = globalThis.document;
-
-  const makeCard = (boldText, fullText) => ({
-    textContent: fullText,
-    querySelector: sel => (sel === 'b' && boldText !== null ? { textContent: boldText } : null)
-  });
-
-  const cards = [
-    makeCard(
-      'Tiếng Anh (ENG) | English',
-      'Tiếng Anh (ENG) | English (501042) Nhóm | Group: 1 Ngày | Date: 20/12/2026 Giờ | Time: 08:00 Phòng | Room:\nA707\nThời lượng | Duration: 60'
-    ),
-    makeCard(
-      null,
-      'Vật lý (PHY) (101022) Ngày | Date: 21/12/2026 Giờ | Time: 13:30 Phòng | Room: B203\nThời lượng | Duration: 90'
-    )
-  ];
-  const table = { querySelectorAll: sel => (sel === 'td.cell p' ? cards : []) };
-
-  globalThis.document = {
-    getElementById: id => {
-      if (id === 'LichThi1_cboHocKy') return { value: '136', selectedOptions: [{ textContent: 'HK1/2026-2027' }] };
-      if (id === 'LichThi1_CuoiKyTable') return table;
-      return null;
-    },
-    querySelector: () => null,
-    querySelectorAll: sel => (sel === '#LichThi1_Menu1 a' ? [{ getAttribute: () => "javascript:__doPostBack('x','1')" }] : [])
-  };
-
-  try {
-    const res = scrapers.scrapeExamSchedule();
-    assert.equal(res.complete, true);
-    assert.equal(res.exams.length, 2);
-    assert.equal(res.exams[0].code, '501042');
-    assert.equal(res.exams[0].room, 'A707');
-    assert.equal(res.exams[1].code, '101022');
-    assert.equal(res.exams[1].room, 'B203');
-  } finally {
-    globalThis.document = prevDoc;
-  }
-});

@@ -1135,6 +1135,60 @@
     }
   }
 
+  .tdtu-account-card {
+    margin: 14px 0 8px;
+    padding: 15px 18px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .tdtu-account-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+
+    & .settings-count {
+      margin-bottom: 0;
+    }
+  }
+
+  .tdtu-account-copy {
+    flex: 1;
+    min-width: 0;
+
+    & h3 {
+      margin: 0 0 3px;
+    }
+  }
+
+  .tdtu-account-status {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ink-muted);
+
+    &.is-signed-in {
+      color: var(--ok-ink);
+      font-weight: 600;
+    }
+  }
+
+  .tdtu-account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+
+    & .ui-icon {
+      width: 15px;
+      height: 15px;
+    }
+  }
+
   .portal-login-panel {
     margin: 18px 0 4px;
     padding: 16px 18px;
@@ -1922,6 +1976,144 @@
     }
   }
 
+  /* TDTU Mobile API sign-in modal */
+  .vault-unlock-title {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: -.2px;
+    margin: 0 0 8px;
+    color: var(--ink);
+  }
+
+  .vault-unlock-dialog {
+    & .vault-unlock-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+    }
+
+    & .field-error {
+      margin: 2px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+  }
+
+  .vault-unlock-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    margin: 0;
+  }
+
+  .vault-unlock-input {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    background: var(--bg-input);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.4;
+
+    &:focus-visible {
+      border-color: var(--accent);
+    }
+  }
+
+  .vault-unlock-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+
+    & .btn {
+      width: 100%;
+      min-height: 40px;
+      font-size: 13px;
+    }
+
+    & .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+
+      &:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+        color: var(--accent-ink);
+      }
+    }
+  }
+
+  .auth-dialog {
+    max-width: 380px;
+  }
+
+  .auth-secret-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+
+    & .vault-unlock-input {
+      padding-right: 42px;
+    }
+  }
+
+  .auth-secret-toggle {
+    position: absolute;
+    right: 4px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: grid;
+    place-items: center;
+    transition: background var(--fast), color var(--fast);
+
+    & .ui-icon {
+      width: 16px;
+      height: 16px;
+    }
+
+    &:hover {
+      background: var(--bg-elevated);
+      color: var(--ink);
+    }
+  }
+
+  .auth-save-vault {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ink);
+    cursor: pointer;
+
+    & input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--accent);
+      flex: none;
+    }
+  }
+
+  .auth-pin-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
   /* Component-scoped container queries (#settings-main) */
   @container (max-width: 780px) {
     .settings-page {
@@ -2059,6 +2251,14 @@
       & .btn {
         width: 100%;
       }
+    }
+
+    .tdtu-account-card {
+      padding: 13px;
+    }
+
+    .tdtu-account-actions .btn {
+      width: 100%;
     }
 
     .portal-login-panel {

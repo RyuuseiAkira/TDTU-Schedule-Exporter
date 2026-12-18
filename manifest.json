@@ -17,8 +17,6 @@
     }
   },
   "permissions": [
-    "activeTab",
-    "scripting",
     "storage",
     "identity",
     "alarms"
@@ -27,9 +25,7 @@
     "notifications"
   ],
   "host_permissions": [
-    "https://stdportal.tdtu.edu.vn/*",
-    "https://teaching-quality-survey.tdtu.edu.vn/*",
-    "https://lichhoc-lichthi.tdtu.edu.vn/*",
+    "https://mobile-api.tdtu.edu.vn/*",
     "https://www.googleapis.com/*"
   ],
   "background": {
@@ -53,6 +49,6 @@
   },
   "minimum_chrome_version": "123",
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn; object-src 'none'; base-uri 'none'; form-action 'none'"
   }
 }

@@ -1,18 +1,16 @@
-// popup.js — 320px toolbar popup coordinator.
-import { PORTAL_URL } from './lib/config.mjs';
+// popup.js — 320px toolbar popup coordinator (TDTU Mobile API).
+import { MOBILE_API_SESSION_KEY } from './lib/config.mjs';
 import {
   applyRawSettings, dateCutoff, eligibleDate, ext, h, isBlacklisted, isExcluded, isValidIsoDate,
-  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings,
-  schedulePage, SETTINGS
+  loadSettings, markUIFeedback, offsetCalendarDate, sanitizeClass, sanitizeSettings, SETTINGS
 } from './lib/shared.mjs';
 import { applyLanguage, classCount, tr } from './lib/i18n.mjs';
 import { hydrateIcons, hydrateMascot } from './lib/icons.mjs';
-import { sanitizeExamSchedule, scrapeExamSchedule, scrapeWeeklyCalendar } from './lib/scrapers.mjs';
 import { buildGoogleEvents, weekRange } from './lib/export.mjs';
 import {
-  applyAppearancePrefs, bindExportActions, bindSystemThemeListener, clearActionBadgeIf,
-  createLocalSettingsSaver, fmtShortIso, hydrateVersionBadges, snapshotSettings,
-  wireExportDialog, wireSegmentedKeys
+  applyAppearancePrefs, bindExportActions, bindSecretReveal, bindSystemThemeListener,
+  clearActionBadgeIf, createLocalSettingsSaver, fmtShortIso, hydrateVersionBadges, newJobId,
+  snapshotSettings, wireExportDialog, wireSegmentedKeys
 } from './lib/schedule-ui.mjs';
 import { createColorPopover } from './lib/color-popover.mjs';
 import { loadCachedSchedule } from './lib/analytics.mjs';
@@ -22,32 +20,78 @@ import {
   renderPopupExamView, renderPopupScheduleView, renderStaleNotice, renderUpNextCard
 } from './lib/popup-cards.mjs';
 import { createPopupSyncController } from './lib/popup-sync.mjs';
+import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
+import {
+  getPortalVaultStatus, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY
+} from './lib/portal-vault.mjs';
 
 hydrateIcons();
 hydrateMascot();
 hydrateVersionBadges();
 
 const $ = id => document.getElementById(id);
+const CTRL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
+let activeKind = 'classes'; // 'classes' | 'exams'
+let currentSession = null;
+let vaultStatus = { configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0 };
+let forceSignInPanel = false;
 let scheduleData = [];
 let scheduleRange = null;
+let examTabs = [];
+let activeExamTabIndex = 0;
 let examSchedule = null;
-let activePage = 'outside';
 let lastOverlapCount = 0;
 let isReadingSchedule = false;
-let isSavingMode = false;
+let isSigningIn = false;
+let signingOut = false;
+let activeRequestId = null;
+let fetchRunId = 0;
 let selectedDayKey = null;
 let cachedSchedule = { updatedAt: 0, classes: [], exams: [] };
 let scheduleAlert = null;
 const settingsSaver = createLocalSettingsSaver();
 const saveLocalSettings = next => settingsSaver.save(next);
 
+function toPublicSessionSummary(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mssv = typeof raw.mssv === 'string' ? raw.mssv.trim() : '';
+  const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
+  if (!mssv && !fullName) return null;
+  return {
+    mssv,
+    fullName,
+    email: typeof raw.email === 'string' ? raw.email.trim() : '',
+    hasSecondMajor: Boolean(raw.hasSecondMajor),
+    authenticatedAt: Number.isFinite(raw.authenticatedAt) ? raw.authenticatedAt : 0
+  };
+}
+
+function canAutoUnlockVault() {
+  return Boolean(
+    SETTINGS.autoPortalLogin &&
+    vaultStatus?.configured &&
+    !vaultStatus.failed &&
+    (vaultStatus.mode === 'device' || vaultStatus.unlocked)
+  );
+}
+
+function shouldShowInlineSignIn() {
+  if (currentSession) return false;
+  if (forceSignInPanel) return true;
+  return !canAutoUnlockVault();
+}
+
 function visibleData() { return scheduleData.filter(c => !isExcluded(c, null, SETTINGS)); }
 
-function visibleExams() {
-  if (!examSchedule) return [];
+function visibleExamsForTab(tab) {
+  if (!tab || !Array.isArray(tab.exams)) return [];
   const cutoff = dateCutoff(SETTINGS);
-  return examSchedule.exams.filter(exam => eligibleDate(exam.start.slice(0, 10), cutoff) && !isBlacklisted(exam, SETTINGS));
+  return tab.exams.filter(exam => eligibleDate(exam.start.slice(0, 10), cutoff) && !isBlacklisted(exam, SETTINGS));
+}
+
+function visibleExams() {
+  return visibleExamsForTab(examSchedule);
 }
 
 const els = {
@@ -59,10 +103,18 @@ const els = {
   scheduleLabelText: $('scheduleLabelText'), scheduleLabelSuffix: $('scheduleLabelSuffix'),
   classList: $('classList'), countBadge: $('countBadge'), overlapWarn: $('overlapWarn'),
   colorHint: $('colorHint'), weekStrip: $('weekStrip'), allDaysBtn: $('allDaysBtn'),
-  dayViewHint: $('dayViewHint'), notOnPortal: $('notOnPortal'), openPortalBtn: $('openPortalBtn'),
+  dayViewHint: $('dayViewHint'), examTabStrip: $('examTabStrip'),
   syncGoogleBtn: $('syncGoogle'), cancelSyncBtn: $('cancelSyncBtn'), syncStatusEl: $('syncStatus'),
-  modeAutoBtn: $('modeAutoBtn'), modeManualBtn: $('modeManualBtn'),
-  autoWeeksBadge: $('autoWeeksBadge'), upNextCard: $('upNextCard'), upNextTop: $('upNextTop'),
+  timetablePanel: $('timetablePanel'), kindClassesBtn: $('kindClassesBtn'), kindExamsBtn: $('kindExamsBtn'),
+  openWorkspaceBtn: $('openWorkspaceBtn'),
+  popupAccountBar: $('popupAccountBar'), popupAccountName: $('popupAccountName'),
+  popupDualMajorBadge: $('popupDualMajorBadge'), popupSignOutBtn: $('popupSignOutBtn'),
+  popupSignInPanel: $('popupSignInPanel'), popupSignInForm: $('popupSignInForm'),
+  popupStudentId: $('popupStudentId'), popupPassword: $('popupPassword'),
+  togglePopupPassword: $('togglePopupPassword'), popupSaveVault: $('popupSaveVault'),
+  popupSignInError: $('popupSignInError'), popupSignInBtn: $('popupSignInBtn'),
+  vaultUnlockDialog: $('vaultUnlockDialog'),
+  upNextCard: $('upNextCard'), upNextTop: $('upNextTop'),
   upNextLabel: $('upNextLabel'), upNextBadge: $('upNextBadge'), upNextName: $('upNextName'),
   upNextMeta: $('upNextMeta'), upNextTime: $('upNextTime'), upNextRoom: $('upNextRoom'),
   todayRemainingWrap: $('todayRemainingWrap'), todayRemainingToggle: $('todayRemainingToggle'),
@@ -70,6 +122,22 @@ const els = {
   staleCacheNotice: $('staleCacheNotice'), staleCacheText: $('staleCacheText'),
   staleCacheRefreshBtn: $('staleCacheRefreshBtn')
 };
+
+const popupPassReveal = bindSecretReveal({
+  input: els.popupPassword,
+  button: els.togglePopupPassword,
+  showKey: 'settings.showPassword',
+  hideKey: 'settings.hidePassword'
+});
+
+const vaultDialog = createVaultUnlockDialog({
+  dialog: els.vaultUnlockDialog,
+  form: $('vaultUnlockForm'),
+  input: $('vaultUnlockPin'),
+  errorEl: $('vaultUnlockError'),
+  submitBtn: $('vaultUnlockSubmit'),
+  manualBtn: $('vaultUnlockManual')
+});
 
 const renderUpNext = () => renderUpNextCard({ els, cachedSchedule, settings: SETTINGS, actionApi: ext.action });
 const renderStale = () => renderStaleNotice({ els, cachedSchedule, scheduleAlert, settings: SETTINGS });
@@ -108,6 +176,33 @@ function setStatus(type, msg) {
   els.statusText.textContent = msg;
   els.statusDot.className = 'dot';
   if (changed && (type === 'success' || type === 'error')) markUIFeedback(els.statusBanner);
+}
+
+function setSignInError(msg = '') {
+  els.popupSignInError.textContent = msg;
+  els.popupSignInError.hidden = !msg;
+}
+
+function wipePopupPassword() {
+  els.popupPassword.value = '';
+  popupPassReveal.mask();
+}
+
+function renderAccountBar() {
+  if (currentSession) {
+    const label = currentSession.fullName && currentSession.mssv
+      ? `${currentSession.fullName} (${currentSession.mssv})`
+      : (currentSession.fullName || currentSession.mssv);
+    els.popupAccountName.textContent = label;
+    els.popupAccountBar.title = tr('account.signedInAs', { name: label });
+    els.popupDualMajorBadge.hidden = !currentSession.hasSecondMajor;
+    els.popupAccountBar.hidden = false;
+  } else {
+    els.popupAccountName.textContent = '';
+    els.popupAccountBar.title = tr('account.notSignedIn');
+    els.popupDualMajorBadge.hidden = true;
+    els.popupAccountBar.hidden = true;
+  }
 }
 
 const colorPopover = createColorPopover({
@@ -151,7 +246,7 @@ bindExportActions({
 const syncCtrl = createPopupSyncController({
   els,
   getState: () => ({ examSchedule, scheduleData, scheduleRange, visibleData, visibleExams, settings: SETTINGS }),
-  onSyncRunningChange: () => syncModeToggleUI(),
+  onSyncRunningChange: () => syncControlsUI(),
   setStatus,
   onSettingsRefreshed: () => {
     if (examSchedule) renderExamSchedule();
@@ -159,20 +254,41 @@ const syncCtrl = createPopupSyncController({
   }
 });
 
-function showGuideMessage() {
-  let g = $('guideMsg');
-  if (g) { g.hidden = false; return; }
-  g = h('div', { id: 'guideMsg', class: 'guide-msg', text: tr('popup.portalHint') });
-  els.fetchBtn.parentElement.insertBefore(g, els.fetchBtn);
-}
+const EXAM_KIND_KEYS = { midterm: 'exam.midterm', final: 'exam.final', 'second-final': 'exam.secondFinal' };
 
-function hideGuideMessage() {
-  const g = $('guideMsg');
-  if (g) g.hidden = true;
+function renderExamTabStrip() {
+  if (!examSchedule || examTabs.length <= 1) {
+    els.examTabStrip.hidden = true;
+    els.examTabStrip.replaceChildren();
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  examTabs.forEach((tab, idx) => {
+    const btn = h('button', {
+      type: 'button',
+      class: 'exam-tab-pill',
+      'aria-pressed': String(idx === activeExamTabIndex),
+      text: tr(EXAM_KIND_KEYS[tab.kind] || 'exam.title')
+    });
+    btn.disabled = isReadingSchedule || syncCtrl.isRunning() || signingOut;
+    btn.addEventListener('click', () => {
+      if (idx === activeExamTabIndex || isReadingSchedule || syncCtrl.isRunning()) return;
+      activeExamTabIndex = idx;
+      examSchedule = examTabs[activeExamTabIndex];
+      renderExamTabStrip();
+      renderExamSchedule();
+      updateWorkflow('ready');
+    });
+    frag.appendChild(btn);
+  });
+  els.examTabStrip.replaceChildren(frag);
+  els.examTabStrip.hidden = false;
+  wireSegmentedKeys(els.examTabStrip.querySelectorAll('.exam-tab-pill'));
 }
 
 function renderExamSchedule() {
   lastOverlapCount = 0;
+  renderExamTabStrip();
   renderPopupExamView({
     els,
     exams: visibleExams(),
@@ -185,6 +301,8 @@ function renderExamSchedule() {
 }
 
 function renderSchedule(all) {
+  els.examTabStrip.hidden = true;
+  els.examTabStrip.replaceChildren();
   const res = renderPopupScheduleView({
     els,
     all,
@@ -201,46 +319,36 @@ function renderSchedule(all) {
   lastOverlapCount = res.overlapCount;
 }
 
-function syncModeToggleUI() {
-  const auto = Boolean(SETTINGS.automaticTimetable);
-  const busy = isReadingSchedule || isSavingMode || syncCtrl.isRunning();
-  els.modeAutoBtn.setAttribute('aria-pressed', String(auto));
-  els.modeManualBtn.setAttribute('aria-pressed', String(!auto));
-  els.modeAutoBtn.disabled = busy;
-  els.modeManualBtn.disabled = busy;
+function syncControlsUI() {
+  const busy = isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning();
+  els.kindClassesBtn.setAttribute('aria-pressed', String(activeKind === 'classes'));
+  els.kindExamsBtn.setAttribute('aria-pressed', String(activeKind === 'exams'));
+  els.kindClassesBtn.disabled = busy;
+  els.kindExamsBtn.disabled = busy;
   els.fetchBtn.disabled = busy;
   els.staleCacheRefreshBtn.disabled = busy;
-  els.autoWeeksBadge.hidden = !auto || activePage === 'exam';
-  els.autoWeeksBadge.textContent = tr('popup.autoWeeksBadge', { count: SETTINGS.weeksToCollect });
-}
+  els.popupSignOutBtn.disabled = busy;
+  els.openWorkspaceBtn.disabled = signingOut;
 
-async function setPopupAutoMode(enabled) {
-  if (isReadingSchedule || isSavingMode || syncCtrl.isRunning() || Boolean(SETTINGS.automaticTimetable) === enabled) return;
-  isSavingMode = true;
-  syncModeToggleUI();
-  try {
-    await saveLocalSettings({ ...SETTINGS, automaticTimetable: enabled });
-  } catch {
-    reportDiagnostic('settings.save-failed');
-    setStatus('error', tr('settings.saveFailed'));
-    return;
-  } finally {
-    isSavingMode = false;
-    syncModeToggleUI();
-  }
-  const [tab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-  if (tab?.url) activePage = schedulePage(tab.url);
-  hideGuideMessage();
-  if (enabled && (scheduleData.length || examSchedule)) {
-    clearScheduleView();
-    return;
-  }
-  updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+  const signInBusy = isSigningIn || signingOut;
+  els.popupStudentId.disabled = signInBusy;
+  els.popupPassword.disabled = signInBusy;
+  els.togglePopupPassword.disabled = signInBusy;
+  els.popupSaveVault.disabled = signInBusy;
+  els.popupSignInBtn.disabled = signInBusy;
+  els.popupSignInBtn.textContent = tr(isSigningIn ? 'auth.signingIn' : 'auth.signInBtn');
+
+  els.examTabStrip.querySelectorAll('.exam-tab-pill').forEach(btn => { btn.disabled = busy; });
 }
 
 function updateWorkflow(stage, { preserveStatus = false } = {}) {
-  const ready = stage === 'ready';
-  const exams = stage === 'exam' || (ready && examSchedule !== null);
+  const showSignIn = shouldShowInlineSignIn();
+  renderAccountBar();
+  els.popupSignInPanel.hidden = !showSignIn;
+  els.timetablePanel.hidden = showSignIn;
+
+  const ready = !showSignIn && stage === 'ready';
+  const exams = activeKind === 'exams' || (ready && examSchedule !== null);
   $('workflowStep').textContent = ready ? tr('popup.stepReady') : tr('popup.step1');
   const title = $('workflowTitle');
   const hint = $('workflowHint');
@@ -251,25 +359,27 @@ function updateWorkflow(stage, { preserveStatus = false } = {}) {
   els.weekStrip.hidden = !ready || exams;
   $('dayViewTools').hidden = !ready || exams;
   els.dayViewHint.hidden = !ready || exams || !selectedDayKey;
-  syncModeToggleUI();
+  els.examTabStrip.hidden = !ready || !exams || examTabs.length <= 1;
+  syncControlsUI();
 
-  if (!ready && SETTINGS.automaticTimetable) {
-    title.textContent = tr(activePage === 'exam' ? 'popup.autoExamTitle' : 'popup.autoTitle');
-    hint.textContent = tr(activePage === 'exam' ? 'popup.autoExamHint' : 'collection.signInPrompt');
-    els.notOnPortal.hidden = true;
-    els.fetchBtn.hidden = false;
-    els.fetchBtn.textContent = tr('popup.startAutoBtn');
-    setStatus('idle', tr(activePage === 'exam' ? 'exam.statusIdle' : 'popup.statusIdle'));
-    document.body.dataset.stage = stage;
-    document.body.dataset.page = activePage;
+  document.body.dataset.stage = showSignIn ? 'signin' : stage;
+  document.body.dataset.page = exams ? 'exam' : 'schedule';
+
+  if (showSignIn) {
+    els.fetchBtn.hidden = true;
+    els.exportBtns.hidden = true;
+    if (!preserveStatus) {
+      setStatus('idle', tr('collection.signInRequired'));
+    }
     return;
   }
+
+  els.fetchBtn.hidden = false;
   if (exams) {
-    const kindKeys = { midterm: 'exam.midterm', final: 'exam.final', 'second-final': 'exam.secondFinal' };
     title.textContent = ready
-      ? [tr(kindKeys[examSchedule.kind] || 'exam.title'), examSchedule.termName].filter(Boolean).join(' · ')
-      : tr('exam.getBtn');
-    hint.textContent = tr(ready ? 'exam.hintReview' : 'exam.hintSelect');
+      ? [tr(EXAM_KIND_KEYS[examSchedule.kind] || 'exam.title'), examSchedule.termName].filter(Boolean).join(' · ')
+      : tr('popup.examsTitle');
+    hint.textContent = tr(ready ? 'exam.hintReview' : 'popup.examsHint');
   } else {
     title.textContent = ready
       ? (() => {
@@ -278,32 +388,29 @@ function updateWorkflow(stage, { preserveStatus = false } = {}) {
             ? tr('popup.weekTitle', { from: fmtShortIso(r.from), to: fmtShortIso(offsetCalendarDate(r.to, -1)) })
             : tr('popup.scheduleLabel');
         })()
-      : stage === 'outside' ? tr('popup.openScheduleTitle')
-      : stage === 'portal' ? tr('popup.portalTitle') : tr('popup.weeklyTitle');
-    hint.textContent = ready
-      ? tr('popup.readyHint')
-      : stage === 'outside' ? tr('popup.openScheduleHint')
-      : stage === 'portal' ? tr('popup.portalHint') : tr('popup.weeklyHint');
+      : tr('popup.classesTitle');
+    hint.textContent = tr(ready ? 'popup.readyHint' : 'popup.classesHint');
   }
-  document.body.dataset.stage = stage;
-  document.body.dataset.page = activePage;
+
   $('exportDivider').hidden = false;
   els.downloadBtn.hidden = false;
   els.exportPNG.hidden = exams;
   els.downloadBtnLabel.textContent = tr(exams ? 'popup.downloadExamBtn' : 'popup.downloadBtn');
   els.exportDialogHint.textContent = tr(exams ? 'dialog.hintExams' : 'dialog.hintWeek');
-  els.notOnPortal.hidden = stage !== 'outside';
-  els.fetchBtn.hidden = stage === 'outside';
 
   if (!ready) {
-    setStatus('idle', tr(exams ? 'exam.statusIdle' : 'popup.statusIdle'));
-    els.fetchBtn.textContent = tr(stage === 'portal' ? 'popup.checkPageBtn' : (exams ? 'exam.getBtn' : 'popup.getScheduleBtn'));
+    if (!preserveStatus) {
+      setStatus('idle', tr(exams ? 'exam.statusIdle' : 'popup.statusIdle'));
+    }
+    els.fetchBtn.textContent = tr(exams ? 'popup.getExamsBtn' : 'popup.getThisWeekBtn');
   } else {
     els.fetchBtn.textContent = tr('common.refresh');
     if (exams) {
       const hasExams = visibleExams().length > 0;
-      if (!examSchedule.complete) setStatus('error', tr('exam.partialRead'));
-      else setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'exam.statusReady' : 'exam.allHidden'));
+      if (!preserveStatus) {
+        if (!examSchedule.complete) setStatus('error', tr('exam.partialRead'));
+        else setStatus(hasExams ? 'success' : 'idle', tr(hasExams ? 'exam.statusReady' : 'exam.allHidden'));
+      }
       els.syncGoogleBtn.disabled = !examSchedule.complete || !hasExams || isReadingSchedule || syncCtrl.isRunning();
     } else if (!preserveStatus) {
       if (!scheduleRange) setStatus('error', tr('popup.partialWeek'));
@@ -317,12 +424,10 @@ function updateWorkflow(stage, { preserveStatus = false } = {}) {
 
 function setReadingState(reading) {
   isReadingSchedule = reading;
-  const busy = reading || syncCtrl.isRunning();
+  const busy = reading || syncCtrl.isRunning() || signingOut;
   document.querySelectorAll('.week-day, #allDaysBtn').forEach(button => { button.disabled = reading; });
-  document.querySelector('.timetable-panel').setAttribute('aria-busy', String(reading));
-  els.fetchBtn.disabled = busy;
-  els.staleCacheRefreshBtn.disabled = busy;
-  syncModeToggleUI();
+  els.timetablePanel.setAttribute('aria-busy', String(reading));
+  syncControlsUI();
   const isExam = examSchedule !== null;
   const hasExportable = isExam ? visibleExams().length > 0 : visibleData().length > 0;
   els.syncGoogleBtn.disabled = busy || (isExam ? !examSchedule.complete || !visibleExams().length : !scheduleRange);
@@ -334,11 +439,13 @@ function setReadingState(reading) {
   if (reading && els.exportDialog.open) els.exportDialog.close();
 }
 
-function clearScheduleView() {
+function clearScheduleView({ preserveStatus = false } = {}) {
   if (els.exportDialog.open) els.exportDialog.close();
   colorPopover.close(false);
   scheduleData = [];
   scheduleRange = null;
+  examTabs = [];
+  activeExamTabIndex = 0;
   examSchedule = null;
   selectedDayKey = null;
   lastOverlapCount = 0;
@@ -353,11 +460,13 @@ function clearScheduleView() {
   document.body.classList.remove('schedule-ready');
   els.scheduleContainer.classList.remove('visible');
   els.exportBtns.hidden = true;
+  els.examTabStrip.replaceChildren();
+  els.examTabStrip.hidden = true;
   els.weekStrip.replaceChildren();
   els.weekStrip.hidden = true;
   $('dayViewTools').hidden = true;
   els.dayViewHint.hidden = true;
-  updateWorkflow(activePage);
+  updateWorkflow('idle', { preserveStatus });
 }
 
 function selectScheduleDay(key) {
@@ -371,57 +480,220 @@ function selectScheduleDay(key) {
   setStatus('idle', tr(key === null ? 'popup.statusAllWeek' : 'popup.statusOneDay'));
 }
 
-async function handleFetchClick() {
-  if (isSavingMode || els.fetchBtn.disabled) return;
-  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
-  activePage = schedulePage(tab ? tab.url : '');
-  if (SETTINGS.automaticTimetable) {
-    await ext.tabs.create({ url: ext.runtime.getURL(activePage === 'exam' ? 'collection.html?mode=exams' : 'collection.html') });
+function setActiveKind(nextKind) {
+  if (isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning() || activeKind === nextKind) return;
+  activeKind = nextKind;
+  if (scheduleData.length || examSchedule) {
+    clearScheduleView();
+  } else {
+    updateWorkflow('idle');
+  }
+}
+
+function clearPopupForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
+  fetchRunId++;
+  wipePopupPassword();
+  setSignInError('');
+  if (activeRequestId) {
+    const cancelId = activeRequestId;
+    activeRequestId = null;
+    ext.runtime?.sendMessage?.({ type: 'tdtu:cancel', requestId: cancelId })?.catch?.(() => {});
+  }
+  isReadingSchedule = false;
+  currentSession = null;
+  forceSignInPanel = true;
+  clearScheduleView({ preserveStatus: true });
+  setStatus('idle', statusMsg);
+}
+
+async function handleSignInSubmit(event) {
+  event.preventDefault();
+  if (isSigningIn || signingOut) return;
+
+  const username = els.popupStudentId.value.trim();
+  const password = els.popupPassword.value;
+  const saveToVault = Boolean(els.popupSaveVault.checked);
+
+  // Immediately wipe password from the DOM before validation return or async IPC.
+  wipePopupPassword();
+  setSignInError('');
+
+  if (!username || !password) {
+    setSignInError(tr('auth.errEmpty'));
+    (!username ? els.popupStudentId : els.popupPassword).focus();
     return;
   }
-  if (activePage === 'outside') {
-    els.notOnPortal.hidden = false;
-    els.fetchBtn.hidden = true;
-    setStatus('error', tr('popup.outsideError'));
-    return;
-  }
-  if (activePage === 'portal') {
-    showGuideMessage();
-    setStatus('error', tr('popup.portalError'));
+  if (saveToVault && (username.length < 3 || username.length > 32 || CTRL_CHAR_RE.test(username) || password.length > 128 || CTRL_CHAR_RE.test(password))) {
+    setSignInError(tr('auth.errInvalid'));
+    els.popupStudentId.focus();
     return;
   }
 
-  els.notOnPortal.hidden = true;
-  hideGuideMessage();
+  isSigningIn = true;
+  syncControlsUI();
+  setStatus('loading', tr('auth.signingIn'));
+
+  try {
+    const res = await ext.runtime.sendMessage({
+      type: 'tdtu:login',
+      username,
+      password,
+      saveToVault,
+      pin: ''
+    });
+    if (signingOut) return;
+    if (res?.ok === true) {
+      reportDiagnostic('auth.login-ok');
+      currentSession = toPublicSessionSummary(res.session);
+      if (res.vault) vaultStatus = res.vault;
+      forceSignInPanel = false;
+      els.popupSaveVault.checked = false;
+      setSignInError('');
+      updateWorkflow('idle', { preserveStatus: true });
+      setStatus('success', tr('popup.signedInStatus'));
+      els.fetchBtn.focus();
+      return;
+    }
+    reportDiagnostic('auth.login-failed');
+    const msg = !res
+      ? tr('auth.errNetwork')
+      : (typeof res.error === 'string' && res.error.trim())
+        ? res.error
+        : res.code === 'NETWORK_ERROR'
+          ? tr('auth.errNetwork')
+          : tr('auth.errInvalid');
+    setSignInError(msg);
+    setStatus('error', msg);
+    els.popupPassword.focus();
+  } catch {
+    if (signingOut) return;
+    reportDiagnostic('auth.login-failed');
+    setSignInError(tr('auth.errNetwork'));
+    setStatus('error', tr('auth.errNetwork'));
+    els.popupPassword.focus();
+  } finally {
+    wipePopupPassword();
+    isSigningIn = false;
+    syncControlsUI();
+  }
+}
+
+async function handleSignOutClick() {
+  if (signingOut || syncCtrl.isRunning()) return;
+  signingOut = true;
+  clearPopupForSignOut();
+  syncControlsUI();
+  try {
+    await ext.runtime.sendMessage({ type: 'tdtu:logout' }).catch(() => {});
+    reportDiagnostic('auth.logout');
+  } finally {
+    signingOut = false;
+    syncControlsUI();
+  }
+}
+
+async function handleFetchClick() {
+  if (isReadingSchedule || isSigningIn || signingOut || syncCtrl.isRunning() || els.fetchBtn.disabled) return;
+  const runId = ++fetchRunId;
+  const isCurrent = () => runId === fetchRunId && !signingOut;
+  const readingExams = activeKind === 'exams';
+
   setReadingState(true);
-  const readingExams = activePage === 'exam';
   els.fetchBtn.replaceChildren();
-  if (readingExams) els.fetchBtn.textContent = tr('exam.reading');
-  else els.fetchBtn.append(h('div', { class: 'spinner' }), document.createTextNode(' ' + tr('popup.readingWeekly')));
+  els.fetchBtn.append(
+    h('div', { class: 'spinner' }),
+    document.createTextNode(' ' + tr(readingExams ? 'exam.reading' : 'popup.readingWeekly'))
+  );
   setStatus('loading', tr(readingExams ? 'exam.reading' : 'popup.readingWeekly'));
   syncCtrl.hideStatus();
 
+  let vaultAttempted = false;
+
   try {
-    const result = await ext.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: readingExams ? scrapeExamSchedule : scrapeWeeklyCalendar,
-      args: readingExams ? [] : ['manual']
-    });
-    const rawData = result[0] && result[0].result;
-    if (readingExams) {
-      const exams = sanitizeExamSchedule(rawData);
-      if (exams?.complete) {
-        await cacheReadSchedule({ exams: exams.exams, replaceExamScopes: [{ termId: exams.termId, kind: exams.kind }] });
+    let res = null;
+    while (true) {
+      const requestId = newJobId('pop');
+      activeRequestId = requestId;
+      const payload = readingExams
+        ? { type: 'tdtu:collect-exams', requestId }
+        : { type: 'tdtu:collect-weeks', requestId, count: 1 };
+      res = await Promise.resolve(ext.runtime?.sendMessage?.(payload)).catch(() => null);
+      if (activeRequestId === requestId) activeRequestId = null;
+      if (!isCurrent()) return;
+
+      if (!res) {
+        reportDiagnostic('collection.api-error');
+        throw new Error(tr('collection.workerUnavailable'));
       }
-      if (!exams?.exams.length) {
-        clearScheduleView();
-        setStatus('error', tr('exam.noneInTab'));
+      if (res.ok === true) break;
+
+      const code = typeof res.code === 'string' ? res.code : 'API_ERROR';
+      if (code === 'ABORTED') return;
+
+      if (code === 'VAULT_LOCKED' && !vaultAttempted) {
+        vaultAttempted = true;
+        setStatus('loading', tr('collection.signInRequired'));
+        const unlocked = await vaultDialog.requestUnlock();
+        if (!isCurrent()) return;
+        if (unlocked) {
+          reportDiagnostic('auth.vault-relogin');
+          vaultStatus = await getPortalVaultStatus().catch(() => vaultStatus);
+          if (!isCurrent()) return;
+          continue;
+        }
+        currentSession = null;
+        forceSignInPanel = true;
+        clearScheduleView({ preserveStatus: true });
+        setStatus('idle', tr('collection.signInRequired'));
+        els.popupStudentId.focus();
+        return;
+      }
+
+      if (code === 'AUTH_REQUIRED' || code === 'VAULT_FAILED' || code === 'VAULT_KEY_MISSING' || code === 'VAULT_LOCKED') {
+        if (code === 'AUTH_REQUIRED') reportDiagnostic('auth.token-expired');
+        currentSession = null;
+        forceSignInPanel = true;
+        vaultStatus = await getPortalVaultStatus().catch(() => vaultStatus);
+        if (!isCurrent()) return;
+        clearScheduleView({ preserveStatus: true });
+        if (code === 'VAULT_FAILED') setSignInError(tr('collection.autoLoginFailed'));
+        setStatus('idle', tr('collection.signInRequired'));
+        els.popupStudentId.focus();
+        return;
+      }
+
+      reportDiagnostic('collection.api-error');
+      throw new Error(res.error || tr(readingExams ? 'collection.examReadFailed' : 'collection.readFailed'));
+    }
+
+    if (res.session) {
+      currentSession = toPublicSessionSummary(res.session);
+      forceSignInPanel = false;
+      renderAccountBar();
+    }
+
+    if (readingExams) {
+      const tabs = Array.isArray(res.examTabs) ? res.examTabs : [];
+      const completeTabs = tabs.filter(tab => tab.complete);
+      if (completeTabs.length) {
+        await cacheReadSchedule({
+          exams: completeTabs.flatMap(tab => tab.exams),
+          replaceExamScopes: completeTabs.map(({ termId, kind }) => ({ termId, kind }))
+        });
+        if (!isCurrent()) return;
+      }
+      if (!tabs.length || !tabs.some(tab => Array.isArray(tab.exams) && tab.exams.length > 0)) {
+        clearScheduleView({ preserveStatus: true });
+        setStatus('idle', tr('exam.noneFound'));
         els.fetchBtn.textContent = tr('popup.retryBtn');
         return;
       }
       scheduleData = [];
       scheduleRange = null;
-      examSchedule = exams;
+      examTabs = tabs;
+      const firstEligibleIdx = tabs.findIndex(tab => visibleExamsForTab(tab).length > 0);
+      activeExamTabIndex = firstEligibleIdx >= 0 ? firstEligibleIdx : 0;
+      examSchedule = examTabs[activeExamTabIndex];
       renderExamSchedule();
       document.body.classList.add('schedule-ready');
       els.scheduleContainer.open = true;
@@ -430,31 +702,41 @@ async function handleFetchClick() {
       updateWorkflow('ready');
       return;
     }
-    if (rawData && rawData.view === 'general') {
-      clearScheduleView();
-      $('workflowTitle').textContent = tr('popup.switchWeeklyTitle');
-      $('workflowHint').textContent = tr('popup.switchWeeklyHint');
-      setStatus('idle', tr('popup.switchWeeklyStatus'));
-      els.fetchBtn.textContent = tr('popup.retryBtn');
-      return;
-    }
-    const scraped = rawData?.classes || [];
-    const data = scraped.slice(0, 200).map(sanitizeClass).filter(Boolean);
+
+    const weeks = Array.isArray(res.weeks) ? res.weeks : [];
+    const firstWeek = weeks[0] || null;
+    const rawClasses = Array.isArray(firstWeek?.classes) ? firstWeek.classes : [];
+    const data = rawClasses.slice(0, 200).map(sanitizeClass).filter(Boolean);
+    const verifiedRange = Boolean(
+      firstWeek?.complete &&
+      isValidIsoDate(firstWeek.range?.from) &&
+      isValidIsoDate(firstWeek.range?.to)
+    ) ? firstWeek.range : null;
+
     if (!data.length) {
-      clearScheduleView();
-      setStatus('error', tr('popup.noDataError'));
-      els.fetchBtn.disabled = false;
-      els.fetchBtn.textContent = tr('popup.retryBtn');
+      if (verifiedRange) {
+        await cacheReadSchedule({ classes: [], replaceRanges: [verifiedRange] });
+        if (!isCurrent()) return;
+        clearScheduleView({ preserveStatus: true });
+        setStatus('idle', tr('popup.noClassesWeek'));
+      } else {
+        clearScheduleView({ preserveStatus: true });
+        setStatus('error', tr('popup.noDataError'));
+        els.fetchBtn.textContent = tr('popup.retryBtn');
+      }
       return;
     }
+
     selectedDayKey = null;
+    examTabs = [];
+    activeExamTabIndex = 0;
     examSchedule = null;
     scheduleData = data;
-    const { from, last } = rawData;
-    const verified = isValidIsoDate(from) && last === offsetCalendarDate(from, 6) && data.length === scraped.length &&
-      data.every(cls => cls.exactDate && cls.exactDate >= from && cls.exactDate <= last);
-    scheduleRange = verified ? { from, to: offsetCalendarDate(from, 7) } : null;
-    if (scheduleRange) await cacheReadSchedule({ classes: data });
+    scheduleRange = verifiedRange;
+    if (scheduleRange) {
+      await cacheReadSchedule({ classes: data, replaceRanges: [scheduleRange] });
+      if (!isCurrent()) return;
+    }
     renderSchedule(data);
     document.body.classList.add('schedule-ready');
     els.scheduleContainer.open = lastOverlapCount > 0 || !visibleData().length;
@@ -462,29 +744,41 @@ async function handleFetchClick() {
     if (lastOverlapCount) setStatus('error', tr('popup.conflictStatus'));
     else if (!scheduleRange) setStatus('error', tr('popup.partialWeek'));
     else setStatus('success', tr('popup.loadedClasses', { count: classCount(visibleData().length) }));
-    els.fetchBtn.disabled = false;
     els.exportBtns.hidden = false;
     els.scheduleContainer.classList.add('visible');
   } catch (err) {
-    clearScheduleView();
-    setStatus('error', tr('common.errorPrefix', { msg: err.message || tr('popup.readPageError') }));
-    els.fetchBtn.disabled = false;
+    if (!isCurrent()) return;
+    clearScheduleView({ preserveStatus: true });
+    setStatus('error', tr('common.errorPrefix', { msg: err?.message || tr('collection.readFailed') }));
     els.fetchBtn.textContent = tr('popup.retryBtn');
   } finally {
-    setReadingState(false);
+    if (runId === fetchRunId) {
+      activeRequestId = null;
+      setReadingState(false);
+    }
   }
 }
 
-els.openPortalBtn.addEventListener('click', () => { ext.tabs.create({ url: PORTAL_URL }); window.close(); });
+els.popupSignInForm.addEventListener('submit', handleSignInSubmit);
+els.popupStudentId.addEventListener('input', () => setSignInError(''));
+els.popupPassword.addEventListener('input', () => setSignInError(''));
+els.popupSignOutBtn.addEventListener('click', handleSignOutClick);
 els.fetchBtn.addEventListener('click', handleFetchClick);
 els.allDaysBtn.addEventListener('click', () => selectScheduleDay(null));
 $('settingsBtn').addEventListener('click', () => ext.runtime.openOptionsPage());
-els.modeAutoBtn.addEventListener('click', () => setPopupAutoMode(true));
-els.modeManualBtn.addEventListener('click', () => setPopupAutoMode(false));
-wireSegmentedKeys([els.modeAutoBtn, els.modeManualBtn]);
+els.kindClassesBtn.addEventListener('click', () => setActiveKind('classes'));
+els.kindExamsBtn.addEventListener('click', () => setActiveKind('exams'));
+wireSegmentedKeys([els.kindClassesBtn, els.kindExamsBtn]);
+
+els.openWorkspaceBtn.addEventListener('click', async () => {
+  if (signingOut) return;
+  const page = activeKind === 'exams' ? 'collection.html?mode=exams' : 'collection.html';
+  await ext.tabs.create({ url: ext.runtime.getURL(page) });
+  window.close();
+});
 
 els.staleCacheRefreshBtn.addEventListener('click', async () => {
-  if (isSavingMode || els.staleCacheRefreshBtn.disabled) return;
+  if (isReadingSchedule || isSigningIn || signingOut || els.staleCacheRefreshBtn.disabled) return;
   if (scheduleAlert?.kind === 'changes') {
     scheduleAlert = null;
     await ext.storage?.local?.remove?.('scheduleAlert')?.catch?.(() => {});
@@ -493,7 +787,7 @@ els.staleCacheRefreshBtn.addEventListener('click', async () => {
     return;
   }
   if (!els.fetchBtn.disabled && !els.fetchBtn.hidden) { els.fetchBtn.click(); return; }
-  await ext.tabs.create({ url: ext.runtime.getURL(activePage === 'exam' ? 'collection.html?mode=exams' : 'collection.html') });
+  await ext.tabs.create({ url: ext.runtime.getURL(activeKind === 'exams' ? 'collection.html?mode=exams' : 'collection.html') });
 });
 
 els.downloadBtn.addEventListener('click', () => {
@@ -501,7 +795,35 @@ els.downloadBtn.addEventListener('click', () => {
   if (!els.downloadBtn.disabled && hasItems) exportModal.open();
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) wipePopupPassword();
+});
+
+window.addEventListener('pagehide', () => {
+  wipePopupPassword();
+  if (activeRequestId) {
+    const cancelId = activeRequestId;
+    activeRequestId = null;
+    ext.runtime?.sendMessage?.({ type: 'tdtu:cancel', requestId: cancelId })?.catch?.(() => {});
+  }
+});
+
 ext.storage.onChanged.addListener((ch, area) => {
+  if (area === 'session') {
+    if (ch[MOBILE_API_SESSION_KEY]) {
+      const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
+      const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
+      if (!nextRaw && hadOld && !signingOut) {
+        clearPopupForSignOut();
+      } else if (!signingOut) {
+        currentSession = toPublicSessionSummary(nextRaw);
+        if (currentSession) forceSignInPanel = false;
+        const hasLoaded = Boolean(examSchedule || scheduleData.length);
+        updateWorkflow(hasLoaded ? 'ready' : 'idle', { preserveStatus: hasLoaded });
+      }
+    }
+    return;
+  }
   if (area !== 'local') return;
   syncCtrl.handleStorageChange(ch);
   if (ch.scheduleAlert) { scheduleAlert = ch.scheduleAlert.newValue || null; renderStale(); }
@@ -515,6 +837,14 @@ ext.storage.onChanged.addListener((ch, area) => {
       else if (scheduleData.length) renderSchedule(scheduleData);
     });
   }
+  if (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX))) {
+    getPortalVaultStatus().then(next => {
+      vaultStatus = next;
+      if (!currentSession && !signingOut) {
+        updateWorkflow('idle', { preserveStatus: true });
+      }
+    }).catch(() => {});
+  }
   if (ch.settings) {
     const incomingSnapshot = snapshotSettings(sanitizeSettings(ch.settings.newValue));
     if (incomingSnapshot === settingsSaver.getSnapshot()) return;
@@ -523,12 +853,12 @@ ext.storage.onChanged.addListener((ch, area) => {
       settingsSaver.setSnapshot(SETTINGS);
       applyAppearancePrefs(SETTINGS);
       applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+      popupPassReveal.syncLabels();
       renderUpNext();
       renderStale();
-      if (SETTINGS.automaticTimetable && (examSchedule || scheduleData.length)) { clearScheduleView(); return; }
       if (examSchedule) renderExamSchedule();
       else if (scheduleData.length) renderSchedule(scheduleData);
-      updateWorkflow(examSchedule || scheduleData.length ? 'ready' : activePage);
+      updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle');
     }).catch(() => {
       reportDiagnostic('settings.load-failed');
       setStatus('error', tr('settings.loadFailed'));
@@ -546,15 +876,15 @@ async function clearTransientActionBadge(alert) {
 Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus, loadSettings });
 
 (async function init() {
-  const [stored, tabs, cache] = await Promise.all([
+  const [stored, cache, sessionRes] = await Promise.all([
     ext.storage.local.get(['settings', 'syncStatus', 'syncJob', 'scheduleData', 'scheduleAlert']).catch(() => null),
-    ext.tabs.query({ active: true, currentWindow: true }).catch(() => []),
-    loadCachedSchedule()
+    loadCachedSchedule(),
+    ext.runtime.sendMessage({ type: 'tdtu:session' }).catch(() => null)
   ]);
   if (!stored) {
     reportDiagnostic('settings.load-failed');
     setStatus('error', tr('settings.loadFailed'));
-    els.fetchBtn.disabled = els.modeAutoBtn.disabled = els.modeManualBtn.disabled = true;
+    els.fetchBtn.disabled = els.kindClassesBtn.disabled = els.kindExamsBtn.disabled = true;
     return;
   }
   await clearTransientActionBadge(stored?.scheduleAlert);
@@ -565,10 +895,17 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   applyAppearancePrefs(SETTINGS);
   bindSystemThemeListener(() => SETTINGS);
   applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+  popupPassReveal.syncLabels();
   renderUpNext();
   renderStale();
-  activePage = schedulePage(tabs[0] ? tabs[0].url : '');
-  updateWorkflow(activePage);
+
+  currentSession = sessionRes?.authenticated ? toPublicSessionSummary(sessionRes.session) : null;
+  if (sessionRes?.vault) {
+    vaultStatus = sessionRes.vault;
+  } else {
+    vaultStatus = await getPortalVaultStatus().catch(() => vaultStatus);
+  }
+  updateWorkflow('idle');
   syncCtrl.hydrate(stored);
   if (stored?.scheduleData !== undefined) ext.storage.local.remove('scheduleData');
 })();

@@ -15,7 +15,7 @@
   <nav class="settings-nav" aria-label="Settings sections" data-i18n-aria-label="settings.navLabel">
     <a href="#appearance"><span data-icon="sliders" aria-hidden="true"></span><span data-i18n="settings.navAppearance">Appearance</span></a>
     <a href="#colors"><span data-icon="palette" aria-hidden="true"></span><span data-i18n="settings.navColors">Subject colors</span></a>
-    <a href="#portal"><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.navPortal">Collection &amp; Portal</span></a>
+    <a href="#portal"><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.navPortal">Collection &amp; TDTU</span></a>
     <a href="#classes"><span data-icon="filter" aria-hidden="true"></span><span data-i18n="settings.navFilters">Filters</span></a>
     <a href="#calendar"><span data-icon="calendar" aria-hidden="true"></span><span data-i18n="settings.navCalendar">Google Calendar</span></a>
     <a href="#backup-section"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.navBackup">Backup &amp; reset</span></a>
@@ -145,9 +145,21 @@
   </section>
 
   <section id="portal" tabindex="-1">
-    <h2><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.portalSectionTitle">Collection &amp; Student Portal</span></h2>
-    <p class="hint"><span data-i18n="settings.portalSectionHint">Configure automatic multi-week collection, optional encrypted portal sign-in, and cache alerts.</span></p>
-    <label class="filter-toggle" for="automaticTimetable"><span><strong data-i18n="settings.autoCollect">Automatic timetable collection</strong><small data-i18n="settings.autoCollectHint">Start from the current week. Shortcut: Alt+Shift+S.</small></span><input type="checkbox" id="automaticTimetable" role="switch"></label>
+    <h2><span data-icon="lock" aria-hidden="true"></span><span data-i18n="settings.portalSectionTitle">Collection &amp; TDTU Account</span></h2>
+    <p class="hint"><span data-i18n="settings.portalSectionHint">Manage your TDTU sign-in, multi-week collection, optional encrypted auto re-sign-in, and cache alerts.</span></p>
+    <div id="tdtuAccountCard" class="tdtu-account-card">
+      <div class="tdtu-account-header">
+        <div class="tdtu-account-copy">
+          <h3 data-i18n="settings.accountTitle">TDTU account</h3>
+          <p id="tdtuAccountStatus" class="hint tdtu-account-status" aria-live="polite" data-i18n="account.notSignedIn">Not signed in</p>
+        </div>
+        <span id="tdtuAccountDualMajor" class="settings-count" data-i18n="account.dualMajorBadge" hidden>Dual major</span>
+      </div>
+      <div class="tdtu-account-actions">
+        <button type="button" class="btn" id="tdtuAccountSignInBtn"><span data-icon="user" aria-hidden="true"></span><span data-i18n="account.signInBtn">Sign in</span></button>
+        <button type="button" class="btn btn-danger" id="tdtuAccountSignOutBtn" hidden><span data-icon="logOut" aria-hidden="true"></span><span data-i18n="account.signOutBtn">Sign out</span></button>
+      </div>
+    </div>
     <label class="filter-toggle" for="showPastSemesters"><span><strong data-i18n="settings.showPastSemesters">Show past semesters</strong><small data-i18n="settings.showPastSemestersHint">Include past semesters in the Classes and Exams pickers.</small></span><input type="checkbox" id="showPastSemesters" role="switch"></label>
     <div class="filter-setting" id="weeksSetting">
       <div class="filter-setting-copy">
@@ -162,10 +174,10 @@
     </div>
     <div id="portalLoginPanel" class="portal-login-panel">
       <div class="portal-login-header">
-        <h3 id="portalLoginTitle" data-i18n="settings.portalLoginTitle">Student Portal auto sign-in</h3>
+        <h3 id="portalLoginTitle" data-i18n="settings.portalLoginTitle">TDTU auto re-sign-in vault</h3>
         <span id="portalVaultStatus" class="settings-count" aria-live="polite">Not configured</span>
       </div>
-      <label class="filter-toggle portal-login-toggle" for="autoPortalLogin"><span><strong data-i18n="settings.portalLoginToggle">Auto sign-in to Student Portal</strong><small data-i18n="settings.portalLoginToggleHint">Sign in automatically when collecting schedules if your TDTU session has expired. Off by default.</small></span><input type="checkbox" id="autoPortalLogin" role="switch"></label>
+      <label class="filter-toggle portal-login-toggle" for="autoPortalLogin"><span><strong data-i18n="settings.portalLoginToggle">Auto re-sign-in with encrypted vault</strong><small data-i18n="settings.portalLoginToggleHint">Automatically sign in to TDTU when your session expires or during silent background checks. Off by default.</small></span><input type="checkbox" id="autoPortalLogin" role="switch"></label>
       <p class="hint portal-security-note" data-i18n="settings.portalSecurityNote">Encrypted locally with AES-GCM-256. Never synced to cloud or included in JSON backups. Set a vault PIN on shared computers.</p>
       <form id="portalLoginForm" class="portal-login-form" autocomplete="off" aria-labelledby="portalLoginTitle">
         <div class="portal-login-grid">
@@ -174,9 +186,9 @@
             <input type="text" class="full" id="portalStudentId" autocomplete="username" spellcheck="false" maxlength="32" placeholder="e.g. 52200123" data-i18n-placeholder="settings.portalStudentIdPlaceholder">
           </div>
           <div class="portal-field">
-            <label for="portalPassword" data-i18n="settings.portalPasswordLabel">Portal password</label>
+            <label for="portalPassword" data-i18n="settings.portalPasswordLabel">TDTU password</label>
             <div class="secret-field">
-              <input type="password" class="full" id="portalPassword" autocomplete="new-password" maxlength="128" placeholder="Enter your Student Portal password" data-i18n-placeholder="settings.portalPasswordPlaceholder">
+              <input type="password" class="full" id="portalPassword" autocomplete="new-password" maxlength="128" placeholder="Enter your TDTU password" data-i18n-placeholder="settings.portalPasswordPlaceholder">
               <button type="button" id="togglePortalPassword" class="reveal" aria-label="Show password" data-i18n-aria-label="settings.showPassword" aria-pressed="false" title="Show password" data-i18n-title="settings.showPassword"><span data-icon="eye" aria-hidden="true"></span></button>
             </div>
           </div>
@@ -209,7 +221,7 @@
       <div class="filter-setting recheck-interval-row">
         <div class="filter-setting-copy">
           <label for="autoRecheckHours" data-i18n="settings.autoRecheckLabel">Silent background auto-recheck</label>
-          <small id="autoRecheckHint" data-i18n="settings.autoRecheckHint">Quietly re-read up to 4 upcoming weeks in the background (when signed in or using Device auto-unlock) and alert on room or schedule changes.</small>
+          <small id="autoRecheckHint" data-i18n="settings.autoRecheckHint">Quietly re-fetch up to 4 upcoming weeks via TDTU Mobile API (when signed in or using Device auto-unlock) and alert on room or schedule changes.</small>
         </div>
         <select id="autoRecheckHours" class="freshness-select" aria-describedby="autoRecheckHint">
           <option value="0" data-i18n="settings.freshnessOff">Off</option>
@@ -379,7 +391,7 @@
 
   <section id="backup-section" tabindex="-1">
     <h2><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.backupTitle">Backup &amp; restore</span></h2>
-    <p class="hint" data-i18n="settings.backupHint">Export or import subject colors, filters, and schedule preferences (excludes Client ID and Portal login).</p>
+    <p class="hint" data-i18n="settings.backupHint">Export or import subject colors, filters, and schedule preferences (excludes Client ID and saved TDTU login).</p>
     <div class="backup-actions">
       <button type="button" class="btn" id="exportSettingsBtn"><span data-icon="download" aria-hidden="true"></span><span data-i18n="settings.exportBtn">Export settings (.json)</span></button>
       <button type="button" class="btn" id="importSettingsBtn"><span data-icon="upload" aria-hidden="true"></span><span data-i18n="settings.importBtn">Import settings (.json)</span></button>
@@ -401,6 +413,32 @@
   <form method="dialog" class="confirm-dialog-actions">
     <button type="submit" id="confirmDialogCancelBtn" class="format-cancel" value="cancel" autofocus data-i18n="common.cancel">Cancel</button>
     <button type="submit" id="confirmDialogConfirmBtn" class="btn btn-danger" value="confirm" data-i18n="common.confirm">Confirm</button>
+  </form>
+</dialog>
+<dialog id="tdtuAuthDialog" class="format-dialog vault-unlock-dialog auth-dialog" closedby="any" aria-labelledby="authDialogTitle" aria-describedby="authDialogHint">
+  <h2 id="authDialogTitle" class="vault-unlock-title" data-i18n="auth.title">Sign in to TDTU</h2>
+  <p id="authDialogHint" data-i18n="auth.hint">Sign in with your TDTU Student ID and password to fetch your timetable and exams directly.</p>
+  <form id="tdtuAuthForm" class="vault-unlock-form" autocomplete="off" aria-labelledby="authDialogTitle">
+    <label class="vault-unlock-label" for="authStudentId" data-i18n="auth.studentIdLabel">Student ID</label>
+    <input type="text" id="authStudentId" class="vault-unlock-input" data-i18n-placeholder="auth.studentIdPlaceholder" placeholder="e.g. 52200123" autocomplete="username" spellcheck="false" maxlength="32" autofocus>
+    <label class="vault-unlock-label" for="authPassword" data-i18n="auth.passwordLabel">Password</label>
+    <div class="auth-secret-field">
+      <input type="password" id="authPassword" class="vault-unlock-input" data-i18n-placeholder="auth.passwordPlaceholder" placeholder="Enter your TDTU password" autocomplete="current-password" maxlength="128">
+      <button type="button" id="authTogglePassword" class="auth-secret-toggle" data-i18n-aria-label="settings.showPassword" aria-label="Show password" data-i18n-title="settings.showPassword" title="Show password" aria-pressed="false"><span data-icon="eye" aria-hidden="true"></span></button>
+    </div>
+    <label class="auth-save-vault" for="authSaveVault">
+      <input type="checkbox" id="authSaveVault">
+      <span data-i18n="auth.saveVaultLabel">Save encrypted login for auto re-sign-in</span>
+    </label>
+    <div id="authPinWrap" class="auth-pin-wrap" hidden>
+      <label class="vault-unlock-label" for="authPin" data-i18n="auth.pinLabel">Vault PIN (optional)</label>
+      <input type="password" id="authPin" class="vault-unlock-input" data-i18n-placeholder="auth.pinPlaceholder" placeholder="Optional PIN (4–64 chars; leave blank for auto-unlock)" autocomplete="off" maxlength="64" enterkeyhint="done">
+    </div>
+    <p id="authError" class="field-error" role="status" hidden></p>
+    <div class="vault-unlock-actions">
+      <button type="submit" id="authSubmitBtn" class="btn btn-primary" data-i18n="auth.signInBtn">Sign in</button>
+      <button type="button" id="authCancelBtn" class="format-cancel" data-i18n="common.cancel">Cancel</button>
+    </div>
   </form>
 </dialog>
 <script type="module" src="options.js"></script>

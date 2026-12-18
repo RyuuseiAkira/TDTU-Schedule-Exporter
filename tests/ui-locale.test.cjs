@@ -98,13 +98,13 @@ test('new and legacy settings default to English; only supported languages survi
 test('tr() supports interpolation and both languages', async () => {
   const { i18n } = await modPromise;
   i18n.setCurrentLanguage('en');
-  assert.equal(i18n.tr('popup.weeklyTitle'), 'Get this week’s schedule');
+  assert.equal(i18n.tr('popup.getScheduleBtn'), 'Get schedule →');
   assert.equal(i18n.tr('collection.weekPos', { week: 2, total: 5 }), 'Week 2 of 5');
   assert.equal(i18n.classCount(1), '1 class');
   assert.equal(i18n.examCount(2), '2 exams');
 
   i18n.setCurrentLanguage('vi');
-  assert.equal(i18n.tr('popup.weeklyTitle'), 'Lấy lịch của tuần này');
+  assert.equal(i18n.tr('popup.getScheduleBtn'), 'Lấy lịch học →');
   assert.equal(i18n.tr('collection.weekPos', { week: 2, total: 5 }), 'Tuần 2/5');
   assert.equal(i18n.classCount(2), '2 lớp học');
   assert.equal(i18n.examCount(1), '1 ca thi');

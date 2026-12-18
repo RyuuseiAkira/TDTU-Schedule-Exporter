@@ -434,6 +434,322 @@
     }
   }
 
+  .popup-account-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    background: var(--bg-surface);
+  }
+
+  .popup-account-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .popup-account-icon {
+    flex: none;
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+
+    & .ui-icon {
+      width: 15px;
+      height: 15px;
+    }
+  }
+
+  .popup-account-name {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .popup-account-dual {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--accent-soft-bg);
+    color: var(--accent-soft-ink);
+    font-size: 10px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+
+  .popup-signout-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 26px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 7px;
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    transition: background 140ms, border-color 140ms, color 140ms;
+
+    & .ui-icon {
+      width: 13px;
+      height: 13px;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-ink);
+    }
+
+    &:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+  }
+
+  .popup-signin-panel {
+    position: relative;
+    padding: 14px;
+    margin-bottom: 12px;
+    border: 1.5px solid var(--border-subtle);
+    border-radius: 14px;
+    background: var(--bg-surface);
+
+    & h2 {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.35;
+      letter-spacing: -.2px;
+      margin: 0 0 4px;
+      color: var(--ink);
+    }
+  }
+
+  .popup-signin-hint {
+    margin: 0 0 12px;
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--ink-muted);
+  }
+
+  .popup-signin-form {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+
+    & .field-error {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+  }
+
+  .popup-signin-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+
+    & label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+  }
+
+  .popup-signin-input {
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--ink);
+    font-size: 12px;
+    line-height: 1.35;
+
+    &::placeholder {
+      color: var(--ink-muted);
+    }
+
+    &:focus {
+      border-color: var(--accent);
+    }
+
+    &:disabled {
+      opacity: .6;
+    }
+  }
+
+  .popup-secret-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+
+    & .popup-signin-input {
+      padding-right: 36px;
+    }
+  }
+
+  .popup-secret-toggle {
+    position: absolute;
+    right: 3px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: grid;
+    place-items: center;
+    transition: background 140ms, color 140ms;
+
+    & .ui-icon {
+      width: 15px;
+      height: 15px;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--bg-elevated);
+      color: var(--ink);
+    }
+  }
+
+  .popup-save-vault {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ink);
+    cursor: pointer;
+
+    & input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      accent-color: var(--accent);
+      flex: none;
+    }
+  }
+
+  .exam-tab-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 10px 0 8px;
+  }
+
+  .exam-tab-pill {
+    flex: 1 1 auto;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.3;
+    text-align: center;
+    white-space: nowrap;
+    transition: background 140ms, border-color 140ms, color 140ms;
+
+    &:hover:not(:disabled):not([aria-pressed="true"]) {
+      background: var(--bg-elevated);
+      color: var(--ink);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    &:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+  }
+
+  .popup-workspace-btn {
+    min-height: 36px;
+    padding: 8px 12px;
+    font-size: 11.5px;
+  }
+
+  /* Vault PIN unlock modal inside popup */
+  .vault-unlock-title {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.4;
+    margin: 0 0 6px;
+    color: var(--ink);
+  }
+
+  .vault-unlock-dialog {
+    & .vault-unlock-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+    }
+
+    & .field-error {
+      margin: 2px 0 0;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+  }
+
+  .vault-unlock-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+
+  .vault-unlock-input {
+    width: 100%;
+    min-height: 38px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--ink);
+    font-size: 12.5px;
+    line-height: 1.4;
+
+    &:focus-visible {
+      border-color: var(--accent);
+    }
+  }
+
+  .vault-unlock-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+
+    & .btn {
+      min-height: 38px;
+      font-size: 12px;
+    }
+  }
+
   .timetable-panel {
     position: relative;
     overflow: visible;
@@ -469,7 +785,8 @@
   }
 
   .popup-mode-switch {
-    display: inline-grid;
+    display: grid;
+    width: 100%;
     grid-template-columns: 1fr 1fr;
     padding: 4px;
     border-radius: 10px;
@@ -504,14 +821,6 @@
       opacity: .5;
       cursor: not-allowed;
     }
-  }
-
-  .popup-mode-meta {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ink-muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
   }
 
   .popup-page {
@@ -967,17 +1276,6 @@
       color: var(--ink-muted);
       line-height: 1.6;
       margin: 0 0 8px;
-    }
-
-    & .guide-msg {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-      padding: 10px 12px;
-      margin-bottom: 10px;
-      font-size: 12px;
-      color: var(--ink-muted);
-      line-height: 1.6;
     }
 
     & .empty-day-card {
