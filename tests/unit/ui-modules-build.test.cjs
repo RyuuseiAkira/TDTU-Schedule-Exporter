@@ -2137,6 +2137,49 @@ test('lib/term-picker.mjs filters past semesters, formats Auto labels, builds pr
     assert.equal(ctrl.getRequestScope('classes').termId, null);
     assert.equal(termSelect.value, '');
 
+    // Auto-promoted currentTermId in classes mode MUST NOT regress on explicit term fetch with un-promoted opts.currentTermId
+    const promotedTerms = [
+      { value: '501', label: 'HK1/2026-2027', selected: false },
+      { value: '502', label: 'HK2/2026-2027', selected: true },
+      { value: '503', label: 'HK hè/2026-2027', selected: false }
+    ];
+    ctrl.applyPortalOptions('classes', {
+      terms: promotedTerms,
+      currentTermId: '502',
+      weeks: [{ value: '1', label: 'Week 1', fromIso: '2027-01-11', selected: true }]
+    });
+    ctrl.render();
+    assert.equal(termSelect.children[0].textContent, 'Auto · HK2/2026-2027');
+    assert.deepEqual(termSelect.children.map(o => o.value), ['', '502', '503']);
+
+    // Explicitly select HK hè ('503') and apply manual-mode portalOptions whose un-promoted currentTermId is '501'
+    termSelect.value = '503';
+    for (const l of (listeners.change || [])) if (l.target === termSelect) l.fn();
+    ctrl.applyPortalOptions('classes', {
+      terms: [
+        { value: '501', label: 'HK1/2026-2027', selected: false },
+        { value: '502', label: 'HK2/2026-2027', selected: false },
+        { value: '503', label: 'HK hè/2026-2027', selected: true }
+      ],
+      currentTermId: '501',
+      weeks: [{ value: '1', label: 'Summer W1', fromIso: '2027-06-14', selected: true }]
+    });
+    ctrl.render();
+    assert.equal(ctrl.getSnapshot().portalOptions.classes.currentTermId, '502', 'explicit classes fetch must retain auto-promoted currentTermId');
+    assert.equal(termSelect.children[0].textContent, 'Auto · HK2/2026-2027');
+    assert.deepEqual(termSelect.children.map(o => o.value), ['', '502', '503'], 'ended HK1 must stay hidden');
+
+    // If previously retained currentTermId disappears from portal terms, fall back cleanly to incoming currentTermId
+    ctrl.applyPortalOptions('classes', {
+      terms: [
+        { value: '501', label: 'HK1/2026-2027', selected: false },
+        { value: '503', label: 'HK hè/2026-2027', selected: true }
+      ],
+      currentTermId: '501',
+      weeks: []
+    });
+    assert.equal(ctrl.getSnapshot().portalOptions.classes.currentTermId, '501');
+
     // Hidden past class term must never leak into preferredTerm for exams when showPastSemesters is false
     ctrl.hydrateSnapshot({
       portalOptions: {

@@ -623,6 +623,65 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#popupSignOutBtn').click();
     await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
     assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_popupTermState')), null);
+
+    // Mismatched-mssv popupTermState is ignored on init() and removed from session storage
+    await open('en', { authenticated: true });
+    await page.evaluate(() => {
+      sessionStorage.setItem('ext_session_popupTermState', JSON.stringify({
+        mssv: '52200999',
+        portalOptions: {
+          classes: {
+            terms: [{ value: '20262', label: 'HK2/2026-2027', selected: true }],
+            currentTermId: '20262'
+          },
+          exams: { terms: [], currentTermId: '' }
+        },
+        selectedTermId: { classes: '20262', exams: '' }
+      }));
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.body.dataset.stage === 'idle');
+    assert.equal(await page.locator('#popupTermRow').isVisible(), false, 'mismatched mssv popupTermState must not hydrate picker');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_popupTermState')), null);
+    await page.evaluate(lesson => {
+      window.tdtuRequests.length = 0;
+      window.setMockApiState({
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [lesson], complete: true }],
+        portalOptions: {
+          classes: {
+            terms: [
+              { value: '20262', label: 'HK2/2026-2027', selected: true },
+              { value: '20263', label: 'HK hè/2026-2027', selected: false }
+            ],
+            currentTermId: '20262',
+            weeks: []
+          }
+        }
+      });
+    }, base);
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    assert.equal(await page.evaluate(() => window.tdtuRequests.at(-1)?.termId), null, 'first fetch after mismatch must stay in Auto mode');
+    await page.locator('#popupTermRow').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.evaluate(() => JSON.parse(sessionStorage.getItem('ext_session_popupTermState') || '{}').mssv),
+      '52200123'
+    );
+
+    // AUTH_REQUIRED during fetch clears popupTermState and hides #popupTermRow
+    await page.evaluate(() => {
+      window.setMockApiState({
+        failCode: 'AUTH_REQUIRED',
+        failError: 'Authentication required',
+        failOnce: true,
+        evictSessionOnFail: true,
+        slow: false
+      });
+    });
+    await page.locator('#fetchBtn').click();
+    await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#popupTermRow').isVisible(), false);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_popupTermState')), null);
     checks++;
 
     assert.deepEqual(errors, []);

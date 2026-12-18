@@ -1453,6 +1453,39 @@ test('Auto mode collectWeeks & runSilentRecheck roll over across finished/break/
   assert.equal(truncatedWeeks.length, 1);
   assert.deepEqual(truncatedWeeks[0].range, { from: '2027-01-25', to: '2027-02-01' });
   assert.equal(truncatedWeeks[0].classes[0].name, 'Post-Truncated Class');
+
+  // (F) Programmatic explicit startIso > maxTermMonday with ZERO classes at/after targetMonday still triggers cross-semester continuation
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 501, Semester: 1, Year: 2026, DisplayName: 'HK1/2026-2027', strYear: '2026', TermID: 20261, intTermID: 136, Selected: true },
+          { ID: 502, Semester: 2, Year: 2026, DisplayName: 'HK2/2026-2027', strYear: '2026', TermID: 20262, intTermID: 137 }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 17, NgayBatDau: '2026-12-07T00:00:00', NgayKetThuc: '2026-12-13T00:00:00', TuanStr: 'Tuần 17', HocKy: 136, NamHoc: 2026 },
+          { ThuTuTheoNamHoc: 20, NgayBatDau: '2027-01-11T00:00:00', NgayKetThuc: '2027-01-17T00:00:00', TuanStr: 'Tuần 20', HocKy: 137, NamHoc: 2026 }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      if (body.cn === '2') return jsonResponse({ lstThoiKhoaBieu: [] });
+      if (body.termID === '137') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            { MaMH: '502099', TenMonHoc: 'Cross-Term Explicit Start', Nhom: '01', TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '20', Phong: 'C202', ScheduldeType: 'Regular', BeginDate: '0001-01-01T00:00:00' }
+          ]
+        });
+      }
+      return jsonResponse({ lstThoiKhoaBieu: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  const continuedWeeks = await collector.collectWeeks({ termId: '501', startIso: '2027-01-11', count: 1 });
+  assert.equal(continuedWeeks.length, 1);
+  assert.deepEqual(continuedWeeks[0].range, { from: '2027-01-11', to: '2027-01-18' });
+  assert.equal(continuedWeeks[0].classes[0].name, 'Cross-Term Explicit Start');
 });
 
 test('collectAllExamTabs in Auto mode scans forward (HK1 -> HK2 -> HK hè -> next year HK1) before backward fallback and updates portalOptions', async t => {

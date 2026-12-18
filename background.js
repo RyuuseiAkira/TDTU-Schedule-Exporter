@@ -287,10 +287,16 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   if (message?.type === 'tdtu:login') {
     if (!isAllowedSender(sender, ['popup.html', 'collection.html', 'options.html'])) return false;
     (async () => {
+      const prevSession = await readApiSession().catch(() => null);
       const { session } = await apiLogin({
         username: message.username,
         password: message.password
       });
+      const switchedAccount = Boolean(prevSession?.mssv && session?.mssv && prevSession.mssv !== session.mssv);
+      if (!prevSession || switchedAccount) {
+        const keysToRemove = switchedAccount ? ['lastCollection', POPUP_TERM_STATE_KEY] : [POPUP_TERM_STATE_KEY];
+        await Promise.resolve(ext.storage?.session?.remove?.(keysToRemove)).catch(() => {});
+      }
       if (message.saveToVault === true) {
         try {
           await savePortalCredentials({

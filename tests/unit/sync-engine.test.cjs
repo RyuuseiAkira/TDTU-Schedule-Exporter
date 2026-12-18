@@ -2565,3 +2565,88 @@ test('v9 Task 1: getToken rejects OAuth redirect prefix spoofing and manifest ta
   }
 });
 
+test('tdtu:login clears popupTermState on fresh login after expiry and clears popupTermState + lastCollection on mssv switch', async () => {
+  const { config } = await modPromise;
+  const realFetch = globalThis.fetch;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+
+  const localData = { tdtuDeviceId: 'dev-login-iso-1', settings: { language: 'en' } };
+  const sessionData = {};
+
+  mockChrome.storage.local = {
+    get: async keys => {
+      if (keys === undefined || keys === null) return { ...localData };
+      if (typeof keys === 'string') return { [keys]: localData[keys] };
+      return Object.fromEntries([keys].flat().map(k => [k, localData[k]]));
+    },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async keys => {
+      if (keys === undefined || keys === null) return { ...sessionData };
+      if (typeof keys === 'string') return { [keys]: sessionData[keys] };
+      return Object.fromEntries([keys].flat().map(k => [k, sessionData[k]]));
+    },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  const sendMsg = msg => new Promise(resolve => {
+    const ret = getListeners().messageListener(
+      msg,
+      { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+      resolve
+    );
+    if (ret === false) resolve('__REJECTED__');
+  });
+
+  let activeStudent = { mssv: '52200123', fullName: 'STUDENT A' };
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({
+        login: true,
+        id_token: 'tok-' + activeStudent.mssv,
+        username: activeStudent.mssv,
+        email: `${activeStudent.mssv}@student.tdtu.edu.vn`
+      }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({
+        sinhVien: { MSSV: activeStudent.mssv, HoTen: activeStudent.fullName, LopCN2: '' }
+      }), { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  try {
+    // 1) Fresh login when no prior session exists (!prevSession) clears stale popupTermState
+    sessionData[config.POPUP_TERM_STATE_KEY] = { mssv: '52200123', selectedTermId: { classes: '20262', exams: '' } };
+    sessionData.lastCollection = { kind: 'classes', scope: { termId: '20262' } };
+    const firstRes = await sendMsg({ type: 'tdtu:login', username: '52200123', password: 'pw1' });
+    assert.equal(firstRes.ok, true);
+    assert.equal(sessionData[config.POPUP_TERM_STATE_KEY], undefined, 'fresh login must clear stale popupTermState');
+    assert.ok(sessionData.lastCollection, 'fresh login without prior session keeps lastCollection');
+
+    // 2) Same-account re-login preserves popupTermState and lastCollection
+    sessionData[config.POPUP_TERM_STATE_KEY] = { mssv: '52200123', selectedTermId: { classes: '20262', exams: '' } };
+    const sameRes = await sendMsg({ type: 'tdtu:login', username: '52200123', password: 'pw1' });
+    assert.equal(sameRes.ok, true);
+    assert.equal(sessionData[config.POPUP_TERM_STATE_KEY]?.selectedTermId?.classes, '20262');
+    assert.ok(sessionData.lastCollection);
+
+    // 3) Switching to a different mssv clears BOTH popupTermState AND lastCollection
+    activeStudent = { mssv: '52200999', fullName: 'STUDENT B' };
+    const switchRes = await sendMsg({ type: 'tdtu:login', username: '52200999', password: 'pw2' });
+    assert.equal(switchRes.ok, true);
+    assert.equal(switchRes.session.mssv, '52200999');
+    assert.equal(sessionData[config.POPUP_TERM_STATE_KEY], undefined, 'account switch must clear popupTermState');
+    assert.equal(sessionData.lastCollection, undefined, 'account switch must clear lastCollection');
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+

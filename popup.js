@@ -326,6 +326,7 @@ function normalizePopupPortalEntry(entry) {
 function savePopupTermState() {
   ext.storage?.session?.set?.({
     [POPUP_TERM_STATE_KEY]: {
+      mssv: currentSession?.mssv || '',
       portalOptions: {
         classes: {
           terms: popupPortalOptions.classes.terms,
@@ -339,6 +340,21 @@ function savePopupTermState() {
       selectedTermId: { ...selectedTermId }
     }
   })?.catch?.(() => {});
+}
+
+function resetPopupTermState({ removeStorage = true } = {}) {
+  popupPortalOptions = {
+    classes: { terms: [], currentTermId: '' },
+    exams: { terms: [], currentTermId: '' }
+  };
+  selectedTermId = { classes: '', exams: '' };
+  els.popupTermSelect.dataset.sig = '';
+  els.popupTermSelect.replaceChildren();
+  els.popupTermSelect.value = '';
+  els.popupTermRow.hidden = true;
+  if (removeStorage) {
+    ext.storage?.session?.remove?.(POPUP_TERM_STATE_KEY)?.catch?.(() => {});
+  }
 }
 
 function renderPopupTermPicker() {
@@ -384,10 +400,11 @@ function renderPopupTermPicker() {
 function applyPopupPortalOptions(kind, opts) {
   const terms = Array.isArray(opts?.terms) ? opts.terms : [];
   const sel = terms.find(t => t?.selected)?.value || '';
-  const previousDefault = selectedTermId[kind] && popupPortalOptions[kind]?.currentTermId;
+  const previousDefault = popupPortalOptions[kind]?.currentTermId || '';
+  const hasPrevDefault = Boolean(previousDefault) && terms.some(t => t?.value === previousDefault);
   popupPortalOptions[kind] = {
     terms,
-    currentTermId: previousDefault || opts?.currentTermId || sel
+    currentTermId: (selectedTermId[kind] && hasPrevDefault) ? previousDefault : (opts?.currentTermId || sel)
   };
   if (selectedTermId[kind] && !terms.some(t => t?.value === selectedTermId[kind])) {
     selectedTermId[kind] = sel || '';
@@ -582,16 +599,7 @@ function clearPopupForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
   els.timetablePanel.setAttribute('aria-busy', 'false');
   currentSession = null;
   forceSignInPanel = true;
-  popupPortalOptions = {
-    classes: { terms: [], currentTermId: '' },
-    exams: { terms: [], currentTermId: '' }
-  };
-  selectedTermId = { classes: '', exams: '' };
-  els.popupTermSelect.dataset.sig = '';
-  els.popupTermSelect.replaceChildren();
-  els.popupTermSelect.value = '';
-  els.popupTermRow.hidden = true;
-  ext.storage?.session?.remove?.(POPUP_TERM_STATE_KEY)?.catch?.(() => {});
+  resetPopupTermState();
   clearScheduleView({ preserveStatus: true });
   setStatus('idle', statusMsg);
 }
@@ -617,7 +625,12 @@ async function handleSignInSubmit(event) {
     const res = await submitTdtuLogin({ username, password, saveToVault, pin: '' });
     if (signingOut) return;
     if (res.ok) {
-      currentSession = toPublicSession(res.session);
+      const prevMssv = currentSession?.mssv || '';
+      const nextSession = toPublicSession(res.session);
+      currentSession = nextSession;
+      if (!prevMssv || (nextSession?.mssv && nextSession.mssv !== prevMssv)) {
+        resetPopupTermState();
+      }
       if (res.vault) vaultStatus = res.vault;
       forceSignInPanel = false;
       els.popupSaveVault.checked = false;
@@ -741,6 +754,7 @@ async function handleFetchClick() {
         }
         currentSession = null;
         forceSignInPanel = true;
+        resetPopupTermState();
         clearScheduleView({ preserveStatus: true });
         setStatus('idle', tr('collection.signInRequired'));
         els.popupStudentId.focus();
@@ -751,6 +765,7 @@ async function handleFetchClick() {
         if (code === 'AUTH_REQUIRED') reportDiagnostic('auth.token-expired');
         currentSession = null;
         forceSignInPanel = true;
+        resetPopupTermState();
         vaultStatus = await getPortalVaultStatus().catch(() => vaultStatus);
         if (!isCurrent()) return;
         clearScheduleView({ preserveStatus: true });
@@ -921,11 +936,17 @@ window.addEventListener('pagehide', () => {
 ext.storage.onChanged.addListener((ch, area) => {
   if (area === 'session') {
     if (ch[MOBILE_API_SESSION_KEY]) {
+      const prevRaw = ch[MOBILE_API_SESSION_KEY].oldValue;
       const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
-      const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
+      const prevSession = toPublicSession(prevRaw) || currentSession;
+      const nextSession = toPublicSession(nextRaw);
+      const prevMssv = prevSession?.mssv || '';
+      const nextMssv = nextSession?.mssv || '';
+      const hadOld = Boolean(prevRaw);
       if (isReadingSchedule) {
         if (!signingOut) {
-          currentSession = toPublicSession(nextRaw);
+          if (prevMssv && nextMssv && nextMssv !== prevMssv) resetPopupTermState();
+          currentSession = nextSession;
           if (currentSession) forceSignInPanel = false;
           renderAccountBar();
           syncControlsUI();
@@ -933,11 +954,17 @@ ext.storage.onChanged.addListener((ch, area) => {
       } else if (!nextRaw && hadOld && !signingOut) {
         clearPopupForSignOut();
       } else if (!signingOut && !isSigningIn) {
-        currentSession = toPublicSession(nextRaw);
+        const accountChanged = Boolean(nextMssv && nextMssv !== prevMssv);
+        currentSession = nextSession;
         if (currentSession) forceSignInPanel = false;
-        const hasLoaded = Boolean(examSchedule || scheduleData.length);
-        const preserveStatus = hasLoaded || els.statusText.textContent === tr('popup.signedInStatus');
-        updateWorkflow(hasLoaded ? 'ready' : 'idle', { preserveStatus });
+        if (accountChanged) {
+          resetPopupTermState();
+          clearScheduleView();
+        } else {
+          const hasLoaded = Boolean(examSchedule || scheduleData.length);
+          const preserveStatus = hasLoaded || els.statusText.textContent === tr('popup.signedInStatus');
+          updateWorkflow(hasLoaded ? 'ready' : 'idle', { preserveStatus });
+        }
       }
     }
     return;
@@ -1028,14 +1055,19 @@ Object.assign(globalThis, { SETTINGS, visibleData, buildGoogleEvents, setStatus,
   if (currentSession || canAutoUnlockVault()) {
     const savedTerms = sessionStored?.[POPUP_TERM_STATE_KEY];
     if (savedTerms && typeof savedTerms === 'object') {
-      popupPortalOptions = {
-        classes: normalizePopupPortalEntry(savedTerms.portalOptions?.classes),
-        exams: normalizePopupPortalEntry(savedTerms.portalOptions?.exams)
-      };
-      selectedTermId = {
-        classes: typeof savedTerms.selectedTermId?.classes === 'string' ? savedTerms.selectedTermId.classes : '',
-        exams: typeof savedTerms.selectedTermId?.exams === 'string' ? savedTerms.selectedTermId.exams : ''
-      };
+      const savedMssv = typeof savedTerms.mssv === 'string' ? savedTerms.mssv : '';
+      if (currentSession?.mssv && savedMssv !== currentSession.mssv) {
+        resetPopupTermState();
+      } else {
+        popupPortalOptions = {
+          classes: normalizePopupPortalEntry(savedTerms.portalOptions?.classes),
+          exams: normalizePopupPortalEntry(savedTerms.portalOptions?.exams)
+        };
+        selectedTermId = {
+          classes: typeof savedTerms.selectedTermId?.classes === 'string' ? savedTerms.selectedTermId.classes : '',
+          exams: typeof savedTerms.selectedTermId?.exams === 'string' ? savedTerms.selectedTermId.exams : ''
+        };
+      }
     } else if (sessionStored?.lastCollection?.scope?.portalOptions) {
       const po = sessionStored.lastCollection.scope.portalOptions;
       popupPortalOptions = {
