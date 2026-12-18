@@ -80,6 +80,7 @@ function installChromeExtensionMock() {
     failCode: '',
     failError: '',
     failOnce: false,
+    evictSessionOnFail: false,
     slow: false,
     loginFail: false,
     loginNetworkFail: false,
@@ -468,10 +469,18 @@ function installChromeExtensionMock() {
           if (window.mockApiState.failCode) {
             const code = window.mockApiState.failCode;
             const error = window.mockApiState.failError || 'Mock API error';
+            const evictSession = Boolean(window.mockApiState.evictSessionOnFail);
             if (window.mockApiState.failOnce) {
               window.mockApiState.failCode = '';
               window.mockApiState.failError = '';
               window.mockApiState.failOnce = false;
+              window.mockApiState.evictSessionOnFail = false;
+            }
+            if (evictSession) {
+              window.mockApiState.authenticated = false;
+              window.mockApiState.session = null;
+              sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
+              await sessionStore.remove('tdtuApiSession');
             }
             return { ok: false, code, error };
           }
@@ -496,10 +505,18 @@ function installChromeExtensionMock() {
           if (window.mockApiState.failCode) {
             const code = window.mockApiState.failCode;
             const error = window.mockApiState.failError || 'Mock API error';
+            const evictSession = Boolean(window.mockApiState.evictSessionOnFail);
             if (window.mockApiState.failOnce) {
               window.mockApiState.failCode = '';
               window.mockApiState.failError = '';
               window.mockApiState.failOnce = false;
+              window.mockApiState.evictSessionOnFail = false;
+            }
+            if (evictSession) {
+              window.mockApiState.authenticated = false;
+              window.mockApiState.session = null;
+              sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
+              await sessionStore.remove('tdtuApiSession');
             }
             return { ok: false, code, error };
           }

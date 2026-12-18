@@ -383,6 +383,8 @@ async function startWorkspace() {
     vaultDialog,
     authDialog,
     onSessionChange: renderAccountPill,
+    hasSession: () => Boolean(currentSession),
+    onExternalSignOut: () => clearWorkspaceForSignOut(),
     viewCtx,
     setStatus,
     setCollectProgress,
@@ -739,7 +741,7 @@ async function startWorkspace() {
         if (ch[MOBILE_API_SESSION_KEY]) {
           const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
           const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
-          if (!nextRaw && hadOld && !signingOut && !syncCtrl.isBusy()) {
+          if (!nextRaw && hadOld && !signingOut && !syncCtrl.isBusy() && !runner.isCollecting()) {
             clearWorkspaceForSignOut();
           } else if (!signingOut) {
             renderAccountPill(nextRaw || null);

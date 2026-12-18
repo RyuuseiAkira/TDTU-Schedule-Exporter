@@ -2040,9 +2040,13 @@ test('tdtu:session, tdtu:login, tdtu:logout, tdtu:collect-weeks/exams/cancel pro
       false
     );
 
-    // 2) Sender gating on tdtu:session and tdtu:collect-weeks
+    // 2) Sender gating on tdtu:session, tdtu:login, tdtu:logout, and tdtu:collect-*
     assert.equal(await sendMsg({ type: 'tdtu:session' }, 'https://evil.example/'), '__REJECTED__');
     assert.equal(await sendMsg({ type: 'tdtu:session' }, 'popup.html', 'other-ext'), '__REJECTED__');
+    assert.equal(await sendMsg({ type: 'tdtu:login', username: '52200123', password: 'x' }, 'https://evil.example/'), '__REJECTED__');
+    assert.equal(await sendMsg({ type: 'tdtu:login', username: '52200123', password: 'x' }, 'popup.html', 'other-ext'), '__REJECTED__');
+    assert.equal(await sendMsg({ type: 'tdtu:logout' }, 'https://evil.example/'), '__REJECTED__');
+    assert.equal(await sendMsg({ type: 'tdtu:logout' }, 'popup.html', 'other-ext'), '__REJECTED__');
     assert.equal(await sendMsg({ type: 'tdtu:collect-weeks', requestId: 'r0', count: 1 }, 'options.html'), '__REJECTED__');
     assert.equal(await sendMsg({ type: 'tdtu:collect-exams', requestId: 'r0' }, 'options.html'), '__REJECTED__');
     assert.equal(await sendMsg({ type: 'tdtu:cancel', requestId: 'r0' }, 'options.html'), '__REJECTED__');
@@ -2215,6 +2219,64 @@ test('tdtu:session, tdtu:login, tdtu:logout, tdtu:collect-weeks/exams/cancel pro
     assert.equal(expiredRes.authenticated, false);
     assert.equal(expiredRes.session, null);
     assert.equal('tdtuApiSession' in sessionData, false);
+
+    // 8b) tdtu:login rolls back session via apiLogout if savePortalCredentials or saveSettings throws
+    let rollbackLogoutCalls = 0;
+    globalThis.fetch = async url => {
+      if (url.endsWith('login/checklogin')) {
+        return new Response(JSON.stringify({ login: true, id_token: 'tok-rollback', username: '52200123' }), { status: 200 });
+      }
+      if (url.endsWith('StudentInfo/GetInfo')) {
+        return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123', HoTen: 'NGUYEN VAN A' } }), { status: 200 });
+      }
+      if (url.endsWith('Login/Logout')) {
+        rollbackLogoutCalls++;
+        return new Response('OK', { status: 200 });
+      }
+      throw new Error('Unexpected URL: ' + url);
+    };
+    vault.setVaultKeyStoreForTests({
+      get: async () => null,
+      set: async () => { throw new Error('IndexedDB unavailable'); },
+      del: async () => {}
+    });
+    const vaultFailRes = await sendMsg({
+      type: 'tdtu:login',
+      username: '52200123',
+      password: 'SecretPassword!',
+      saveToVault: true,
+      pin: ''
+    }, 'popup.html');
+    assert.equal(vaultFailRes.ok, false);
+    assert.equal(rollbackLogoutCalls, 1, 'tdtu:login must call apiLogout when savePortalCredentials throws');
+    assert.equal('tdtuApiSession' in sessionData, false, 'session must be rolled back on savePortalCredentials failure');
+
+    // Restore working vault keystore and simulate saveSettings throwing
+    vault.setVaultKeyStoreForTests({
+      get: async id => keyMap.get(id) ?? null,
+      set: async (id, val) => { keyMap.set(id, val); },
+      del: async id => { keyMap.delete(id); }
+    });
+    localData.settings.autoPortalLogin = false;
+    const prevLocalSet = mockChrome.storage.local.set;
+    mockChrome.storage.local.set = async obj => {
+      if ('settings' in obj) throw new Error('Quota exceeded');
+      return prevLocalSet(obj);
+    };
+    try {
+      const settingsFailRes = await sendMsg({
+        type: 'tdtu:login',
+        username: '52200123',
+        password: 'SecretPassword!',
+        saveToVault: true,
+        pin: ''
+      }, 'popup.html');
+      assert.equal(settingsFailRes.ok, false);
+      assert.equal(rollbackLogoutCalls, 2, 'tdtu:login must call apiLogout when saveSettings throws');
+      assert.equal('tdtuApiSession' in sessionData, false, 'session must be rolled back on saveSettings failure');
+    } finally {
+      mockChrome.storage.local.set = prevLocalSet;
+    }
 
     // 9) commands.onCommand('open-collection') opens collection.html directly without querying active tab
     const createdUrls = [];

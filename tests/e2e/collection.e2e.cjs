@@ -627,6 +627,69 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await noOverflow();
     checks++;
 
+    // 20. Mid-collection 401 session eviction (storage.onChanged before response) still opens #vaultUnlockDialog & #tdtuAuthDialog, and external tdtu:logout wipes stale workspace
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.evaluate(async () => {
+      sessionStorage.clear();
+      sessionStorage.setItem('collectionLanguage', 'en');
+      sessionStorage.setItem('collectionWeeks', '2');
+      sessionStorage.setItem('collectionAutoLogin', '1');
+      const { savePortalCredentials, lockPortalVault } = await import('/lib/portal-vault.mjs');
+      await savePortalCredentials({ studentId: '52200123', password: 'MyTdtuSecret#99', pin: '4829' });
+      await lockPortalVault();
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({
+        authenticated: true,
+        session,
+        autoLoginFail: false,
+        failCode: 'VAULT_LOCKED',
+        failError: 'Credential vault is locked',
+        failOnce: true,
+        evictSessionOnFail: true,
+        slow: false
+      });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-exp-vault', ...session }));
+    });
+    await page.goto('http://localhost/collection.html');
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
+    await page.locator('#vaultUnlockPin').fill('4829');
+    await page.locator('#vaultUnlockSubmit').click();
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'hidden' });
+    await page.locator('.review-week-body:visible').waitFor();
+    await page.locator('#accountPill').waitFor({ state: 'visible' });
+
+    // 401 eviction -> AUTH_REQUIRED while recollecting still opens #tdtuAuthDialog and retries cleanly
+    await page.evaluate(() => {
+      localStorage.removeItem('portalVault');
+      sessionStorage.setItem('collectionAutoLogin', '0');
+      window.setMockApiState({
+        failCode: 'AUTH_REQUIRED',
+        failError: 'Authentication required',
+        failOnce: true,
+        evictSessionOnFail: true,
+        slow: false
+      });
+    });
+    await page.locator('#recollectBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
+    await page.locator('#authStudentId').fill('52200123');
+    await page.locator('#authPassword').fill('ValidSecret#99');
+    await page.locator('#authSubmitBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
+    await page.locator('.review-week-body:visible').waitFor();
+    await page.locator('#accountPill').waitFor({ state: 'visible' });
+
+    // External tdtu:logout mid-collection aborts with ABORTED + !currentSession and wipes stale workspace cleanly
+    await page.evaluate(() => { window.mockApiState.slow = 500; });
+    await page.locator('#recollectBtn').click();
+    await page.locator('#workspace[data-phase="collecting"]').waitFor();
+    await page.evaluate(() => chrome.runtime.sendMessage({ type: 'tdtu:logout' }));
+    await page.locator('#signInBtn').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#accountPill').isVisible(), false);
+    assert.equal(await page.locator('.review-week-item').count(), 0);
+    await page.getByRole('status').filter({ hasText: 'Signed out of TDTU.' }).waitFor();
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

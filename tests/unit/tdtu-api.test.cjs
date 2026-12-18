@@ -453,3 +453,115 @@ test('single-flight recovery reuses already-rotated token, isolates per-caller a
   assert.deepEqual(explicitInvalid, { valid: false, session: null });
   assert.equal(sessionData.tdtuApiSession, undefined);
 });
+
+test('Final Review Fixes: apiLogout clears immediately and sessionEpoch prevents stale apiValidateToken/runVaultRecovery/apiLogin resurrection, aborted GetInfo, and secret straddling char 200', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  // 1) sanitizeErrorMessage scrubs secret BEFORE slicing to 200 chars (straddling char 200)
+  installMemoryStorage();
+  const straddlingPass = 'MySecretPass99!';
+  const rawServerMsg = 'X'.repeat(195) + straddlingPass + ' extra details';
+  globalThis.fetch = async () => new Response(JSON.stringify({ login: false, message: rawServerMsg }), { status: 200 });
+  await assert.rejects(
+    () => api.apiLogin({ username: '52200123', password: straddlingPass }),
+    err => err.code === 'INVALID_CREDENTIALS' && !err.message.includes('MySec') && !err.message.includes(straddlingPass) && err.message.includes('***') && err.message.length <= 200
+  );
+
+  // 2) Aborted StudentInfo/GetInfo inside apiLogin rethrows ABORTED and does NOT persist session
+  const { sessionData: abortSession } = installMemoryStorage();
+  const ac = new AbortController();
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-aborted-info', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      ac.abort();
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  await assert.rejects(
+    () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9', signal: ac.signal }),
+    err => err.code === 'ABORTED'
+  );
+  assert.equal(abortSession.tdtuApiSession, undefined);
+
+  // 3) apiLogout clears local session IMMEDIATELY before slow/hung Login/Logout finishes
+  const { sessionData: logoutSession } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-logout-1' },
+    { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  let releaseLogoutFetch;
+  globalThis.fetch = async url => {
+    if (url.endsWith('Login/Logout')) {
+      await new Promise(r => { releaseLogoutFetch = r; });
+      return new Response('OK', { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  const logoutPromise = api.apiLogout();
+  while (!releaseLogoutFetch) await new Promise(r => setTimeout(r, 5));
+  assert.equal(logoutSession.tdtuApiSession, undefined, 'tdtuApiSession must be cleared before Login/Logout network call completes');
+  releaseLogoutFetch();
+  assert.deepEqual(await logoutPromise, { ok: true });
+
+  // 4) apiLogout racing in-flight apiValidateToken rotation must NOT resurrect logged-out session
+  const { sessionData: valSession } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-val-race' },
+    { tdtuApiSession: { token: 'tok-before-logout', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  let releaseValidate;
+  globalThis.fetch = async url => {
+    if (url.endsWith('Login/RefeshValidateToken')) {
+      await new Promise(r => { releaseValidate = r; });
+      return new Response(JSON.stringify({ id_token: 'tok-rotated-stale' }), { status: 200 });
+    }
+    if (url.endsWith('Login/Logout')) {
+      return new Response('OK', { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  const valPromise = api.apiValidateToken();
+  while (!releaseValidate) await new Promise(r => setTimeout(r, 5));
+  await api.apiLogout();
+  assert.equal(valSession.tdtuApiSession, undefined);
+  releaseValidate();
+  const valRes = await valPromise;
+  assert.deepEqual(valRes, { valid: false, session: null });
+  assert.equal(valSession.tdtuApiSession, undefined, 'stale apiValidateToken rotation must not resurrect session after apiLogout');
+
+  // 5) apiLogout racing in-flight runVaultRecovery must NOT resurrect session or trip failure fuse
+  const { sessionData: recSession } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-rec-race', settings: { schemaVersion: 6, autoPortalLogin: true } },
+    { tdtuApiSession: { token: 'tok-expired-race', mssv: '52200123', fullName: '', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  let releaseRecoveryLogin;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('login/checklogin')) {
+      await new Promise(r => { releaseRecoveryLogin = r; });
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-resurrected', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    }
+    if (url.endsWith('Login/Logout')) {
+      return new Response('OK', { status: 200 });
+    }
+    if (init.headers?.Authorization === 'Bearer tok-expired-race') {
+      return new Response('', { status: 401 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const recPromise = api.fetchTimetableTerms();
+  while (!releaseRecoveryLogin) await new Promise(r => setTimeout(r, 5));
+  await api.apiLogout();
+  assert.equal(recSession.tdtuApiSession, undefined);
+  releaseRecoveryLogin();
+  await assert.rejects(() => recPromise, err => err.code === 'ABORTED');
+  assert.equal(recSession.tdtuApiSession, undefined, 'stale runVaultRecovery must not resurrect session after apiLogout');
+  assert.equal((await vault.getPortalVaultStatus()).failed, false, 'logout race must not trip vault failure fuse');
+});

@@ -425,6 +425,112 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
     checks++;
 
+    // 10. Cold-start locked PIN vault keeps #timetablePanel/#fetchBtn accessible and opens #vaultUnlockDialog on click
+    await open('en', { authenticated: false });
+    await page.evaluate(async lesson => {
+      const s = JSON.parse(localStorage.getItem('settings'));
+      s.autoPortalLogin = true;
+      localStorage.setItem('settings', JSON.stringify(s));
+      const { savePortalCredentials, lockPortalVault } = await import('/lib/portal-vault.mjs');
+      await savePortalCredentials({ studentId: '52200123', password: 'MyTdtuSecret#99', pin: '4829' });
+      await lockPortalVault();
+      window.setMockApiState({
+        authenticated: false,
+        session: null,
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [lesson], complete: true }],
+        failCode: '',
+        evictSessionOnFail: false,
+        slow: false
+      });
+    }, base);
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && !!document.body.dataset.stage);
+    assert.equal(await page.locator('#popupSignInPanel').isVisible(), false, 'Cold-start PIN-locked vault must not hide timetablePanel behind inline sign-in');
+    assert.equal(await page.locator('#timetablePanel').isVisible(), true);
+    assert.equal(await page.locator('#fetchBtn').isVisible(), true);
+    await page.locator('#fetchBtn').click();
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
+    await page.locator('#vaultUnlockPin').fill('4829');
+    await page.locator('#vaultUnlockSubmit').click();
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled && document.querySelectorAll('.class-card').length === 1);
+    assert.equal(await page.locator('#popupAccountBar').isVisible(), true);
+    checks++;
+
+    // 11. Mid-fetch 401 session eviction (storage.onChanged before response) still opens #vaultUnlockDialog / #popupSignInPanel, and external tdtu:logout wipes stale state
+    // (a) 401 eviction -> VAULT_LOCKED still opens #vaultUnlockDialog and retries cleanly
+    await page.evaluate(async lesson => {
+      const { lockPortalVault } = await import('/lib/portal-vault.mjs');
+      await lockPortalVault();
+      window.setMockApiState({
+        failCode: 'VAULT_LOCKED',
+        failError: 'Credential vault is locked',
+        failOnce: true,
+        evictSessionOnFail: true,
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [lesson], complete: true }],
+        slow: false
+      });
+    }, base);
+    await page.locator('#fetchBtn').click();
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
+    await page.locator('#vaultUnlockPin').fill('4829');
+    await page.locator('#vaultUnlockSubmit').click();
+    await page.locator('#vaultUnlockDialog').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled && document.querySelectorAll('.class-card').length === 1);
+    assert.equal(await page.locator('#popupAccountBar').isVisible(), true);
+
+    // (b) 401 eviction -> AUTH_REQUIRED transitions cleanly to sign-in panel and logs auth.token-expired (not "Signed out of TDTU.")
+    await open('en', { authenticated: true });
+    await page.evaluate(async () => {
+      localStorage.removeItem('diagnosticLog');
+      window.setMockApiState({
+        failCode: 'AUTH_REQUIRED',
+        failError: 'Authentication required',
+        failOnce: true,
+        evictSessionOnFail: true,
+        slow: false
+      });
+    });
+    await page.locator('#fetchBtn').click();
+    await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#statusText').innerText(), /Sign in with your TDTU account/);
+    await page.waitForFunction(async () => {
+      const res = await chrome.runtime.sendMessage({ type: 'diagnostics:read' });
+      return Array.isArray(res?.entries) && res.entries.some(e => e.event === 'auth.token-expired');
+    });
+
+    // (c) External tdtu:logout mid-fetch wipes stale schedule and shows signed-out status
+    await open('en', { authenticated: true });
+    await fetchClasses([base]);
+    assert.equal(await page.locator('.class-card').count(), 1);
+    await page.evaluate(() => { window.mockApiState.slow = 500; });
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => document.querySelector('#fetchBtn').disabled === true);
+    await page.evaluate(() => chrome.runtime.sendMessage({ type: 'tdtu:logout' }));
+    await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#popupAccountBar').isVisible(), false);
+    assert.equal(await page.locator('.class-card').count(), 0);
+    assert.match(await page.locator('#statusText').innerText(), /Signed out of TDTU/);
+    checks++;
+
+    // 12. Empty-but-incomplete exam tab surfaces error / exam.partialRead instead of idle / exam.noneFound
+    await open('en', { authenticated: true });
+    await page.locator('#kindExamsBtn').click();
+    await page.evaluate(() => {
+      window.mockApiState.examTabs = [{
+        termId: '136',
+        termName: 'HK1/2026-2027',
+        kind: 'second-final',
+        complete: false,
+        exams: []
+      }];
+    });
+    await page.locator('#fetchBtn').click();
+    await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    assert.equal(await page.locator('#statusBanner').evaluate(el => el.classList.contains('error')), true);
+    assert.match(await page.locator('#statusText').innerText(), /Some exam data could not be read/);
+    checks++;
+
     assert.deepEqual(errors, []);
     return { checks, errors, artifactDir: outDir };
   } finally {

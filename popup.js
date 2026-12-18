@@ -71,8 +71,7 @@ function canAutoUnlockVault() {
   return Boolean(
     SETTINGS.autoPortalLogin &&
     vaultStatus?.configured &&
-    !vaultStatus.failed &&
-    (vaultStatus.mode === 'device' || vaultStatus.unlocked)
+    !vaultStatus.failed
   );
 }
 
@@ -505,6 +504,7 @@ function clearPopupForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
     ext.runtime?.sendMessage?.({ type: 'tdtu:cancel', requestId: cancelId })?.catch?.(() => {});
   }
   isReadingSchedule = false;
+  els.timetablePanel.setAttribute('aria-busy', 'false');
   currentSession = null;
   forceSignInPanel = true;
   clearScheduleView({ preserveStatus: true });
@@ -638,7 +638,11 @@ async function handleFetchClick() {
 
       const code = typeof res.code === 'string' ? res.code : 'API_ERROR';
       if (code === 'ABORTED') {
-        updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle');
+        if (!currentSession) {
+          clearPopupForSignOut();
+        } else {
+          updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle');
+        }
         return;
       }
 
@@ -695,8 +699,9 @@ async function handleFetchClick() {
         if (!isCurrent()) return;
       }
       if (!tabs.length || !tabs.some(tab => Array.isArray(tab.exams) && tab.exams.length > 0)) {
+        const hasIncomplete = tabs.some(tab => !tab.complete);
         clearScheduleView({ preserveStatus: true });
-        setStatus('idle', tr('exam.noneFound'));
+        setStatus(hasIncomplete ? 'error' : 'idle', tr(hasIncomplete ? 'exam.partialRead' : 'exam.noneFound'));
         els.fetchBtn.textContent = tr('popup.retryBtn');
         return;
       }
@@ -825,7 +830,14 @@ ext.storage.onChanged.addListener((ch, area) => {
     if (ch[MOBILE_API_SESSION_KEY]) {
       const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
       const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
-      if (!nextRaw && hadOld && !signingOut) {
+      if (isReadingSchedule) {
+        if (!signingOut) {
+          currentSession = toPublicSessionSummary(nextRaw);
+          if (currentSession) forceSignInPanel = false;
+          renderAccountBar();
+          syncControlsUI();
+        }
+      } else if (!nextRaw && hadOld && !signingOut) {
         clearPopupForSignOut();
       } else if (!signingOut && !isSigningIn) {
         currentSession = toPublicSessionSummary(nextRaw);
@@ -853,7 +865,7 @@ ext.storage.onChanged.addListener((ch, area) => {
   if (ch[VAULT_STORAGE_KEY] || Object.keys(ch).some(key => key.startsWith(VAULT_FAILURE_PREFIX))) {
     getPortalVaultStatus().then(next => {
       vaultStatus = next;
-      if (!currentSession && !signingOut) {
+      if (!currentSession && !signingOut && !isReadingSchedule) {
         updateWorkflow('idle', { preserveStatus: true });
       }
     }).catch(() => {});

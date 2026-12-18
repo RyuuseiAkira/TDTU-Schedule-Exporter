@@ -268,15 +268,20 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         password: message.password
       });
       if (message.saveToVault === true) {
-        await savePortalCredentials({
-          studentId: typeof message.username === 'string' ? message.username.trim() : '',
-          password: message.password,
-          pin: typeof message.pin === 'string' ? message.pin : ''
-        });
-        await markPortalLoginFailed(false).catch(() => {});
-        await loadSettings();
-        if (!SETTINGS.autoPortalLogin) {
-          await saveSettings({ ...SETTINGS, autoPortalLogin: true });
+        try {
+          await savePortalCredentials({
+            studentId: typeof message.username === 'string' ? message.username.trim() : '',
+            password: message.password,
+            pin: typeof message.pin === 'string' ? message.pin : ''
+          });
+          await markPortalLoginFailed(false).catch(() => {});
+          await loadSettings();
+          if (!SETTINGS.autoPortalLogin) {
+            await saveSettings({ ...SETTINGS, autoPortalLogin: true });
+          }
+        } catch (vaultError) {
+          await apiLogout().catch(() => {});
+          throw vaultError;
         }
       }
       const vault = await getPortalVaultStatus().catch(() => defaultVaultStatus());
