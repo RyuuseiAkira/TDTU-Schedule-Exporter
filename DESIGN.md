@@ -1,4 +1,4 @@
-# Miku Helper interface (`v2.1.8`)
+# Miku Helper interface (`v2.1.9`)
 
 This browser extension fetches TDTU weekly timetables and exam schedules directly from the TDTU Student Mobile API (`https://mobile-api.tdtu.edu.vn/TDT/`), lets students review sessions and conflicts, recolor subjects inline, preview Google Calendar diffs, and sync or export `.ics`/`.csv`/`.png` files (`OffscreenCanvas` 2x HiDPI). Built for Chrome/Edge `123+` and Firefox `140+` (`142+` Android) with vanilla HTML, modern CSS (`light-dark()`, `@layer`, `@container`, nesting, `content-visibility: auto`), and native ES modules (`lib/*.mjs`, `styles/*.css`), local assets only, and strict MV3 CSP. English is the default; Vietnamese (`vi`) shares the exact same component tree, layout, and semantic i18n key set. Event identities remain independent of UI language.
 
@@ -18,7 +18,7 @@ A unified WCAG AA working surface across all three extension surfaces (`popup.ht
 ## Surfaces & Components
 
 ### 1. Toolbar Popup (`popup.html`, `styles/popup.css`, 320px)
-- **Header & Account Bar:** Miku Helper title, compact subtitle, pink version capsule (`v2.1.8`), settings icon button, and signed-in `#popupAccountBar` showing student name + MSSV, optional **Dual major** badge, and **Sign out** button.
+- **Header & Account Bar:** Miku Helper title, compact subtitle, pink version capsule (`v2.1.9`), settings icon button, and signed-in `#popupAccountBar` showing student name + MSSV, optional **Dual major** badge, and **Sign out** button.
 - **Inline TDTU Sign-In (`#popupSignInPanel`):** Shown when unauthenticated and no auto-unlock vault is ready; collects MSSV + password (with password visibility toggle and immediate DOM wipe on submit/hide) plus optional **Remember login on this device** checkbox.
 - **Quick Insights & Alerts:** **Up Next** card with expandable **Today's remaining classes**, next exam `D-N` countdown line, and D-1 exam (`!`) / stale cache (`•`) / background changes (`is-changes-alert`) banners.
 - **Schedule Mode Switch (`#popupKindSwitch`):** Segmented **Classes | Exams** switcher (`#kindClassesBtn` / `#kindExamsBtn`) with keyboard arrow navigation; fetches 1 week of classes or all exam periods directly via `tdtu:*` worker messages, with an `#examTabStrip` period selector when multiple exam periods exist.

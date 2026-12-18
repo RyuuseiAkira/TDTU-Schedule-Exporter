@@ -6,7 +6,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.8**). Đăng nhập trực tiếp bằng MSSV qua TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—không cần mở tab nền hay cào HTML—rồi xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học (hỗ trợ cả sinh viên song ngành) và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
+Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.9**). Đăng nhập trực tiếp bằng MSSV qua TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—không cần mở tab nền hay cào HTML—rồi xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học (hỗ trợ cả sinh viên song ngành) và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
 
 [Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
 
@@ -262,7 +262,7 @@ Chạy `node build.js` trong thư mục mã nguồn để build và tự động
 
 Xem tài liệu kiến trúc kỹ thuật, giao thức Mobile API, Schema v6, cơ chế đồng bộ, thiết kế bảo mật khoá đăng nhập và lệnh chạy test cục bộ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json`, `package.json`, các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động) và phiên bản hiện tại trong `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` (được kiểm tra bởi `npm test`), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.1.8`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
+GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json`, `package.json`, các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động) và phiên bản hiện tại trong `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` (được kiểm tra bởi `npm test`), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.1.9`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 
 ## Giấy phép
 
