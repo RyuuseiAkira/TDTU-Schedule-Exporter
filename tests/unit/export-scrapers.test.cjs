@@ -3,7 +3,7 @@ const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { installChromeMock } = require('../helpers/chrome-mock.cjs');
 
-const { reset } = installChromeMock();
+const { mockChrome, reset } = installChromeMock();
 
 const modPromise = (async () => {
   const settings = await import('../../lib/settings.mjs');
@@ -12,7 +12,9 @@ const modPromise = (async () => {
   const parser = await import('../../lib/tdtu-parser.mjs');
   const analytics = await import('../../lib/analytics.mjs');
   const png = await import('../../lib/timetable-png.mjs');
-  return { settings, shared, exp, parser, analytics, png };
+  const scheduleCache = await import('../../lib/schedule-cache.mjs');
+  const syncEngine = await import('../../lib/sync-engine.mjs');
+  return { settings, shared, exp, parser, analytics, png, scheduleCache, syncEngine };
 })();
 
 beforeEach(async () => {
@@ -171,7 +173,7 @@ test('v5: parseRoomInfo + buildDescription append personal subject note and room
 });
 
 test('Review Focus #4: Mobile API parser preserves v2.1.7 Google Calendar sync keys and skip-key continuity', async () => {
-  const { settings, exp, parser } = await modPromise;
+  const { settings, exp, parser, scheduleCache, syncEngine } = await modPromise;
   const s = settings.sanitizeSettings({ language: 'en' });
 
   const weeksTable = parser.normalizeWeeksTable([
@@ -281,6 +283,81 @@ test('Review Focus #4: Mobile API parser preserves v2.1.7 Google Calendar sync k
   assert.equal(apiGoogleExams[0].key, legacyGoogleExams[0].key);
   assert.equal(apiGoogleExams[0].body.start.dateTime, legacyGoogleExams[0].body.start.dateTime);
   assert.equal(apiGoogleExams[0].body.end.dateTime, legacyGoogleExams[0].body.end.dateTime);
+
+  // Leading-dash Tuan + BeginDate with empty weeksTable preserves exact Google Calendar sync key and sessionSkipKey
+  const leadingDashClasses = parser.expandTimetableClasses({
+    weeksTable: [],
+    items: [
+      {
+        MaMH: '501042',
+        TenMonHoc: 'Phương pháp lập trình',
+        TenMonHocEn: 'Programming Methodology',
+        Nhom: '01',
+        ToTH: '00',
+        Phong: 'F307',
+        Thu: 2,
+        TietBatDau: 1,
+        SoTiet: 3,
+        Tuan: '--------------------1',
+        BeginDate: '2026-11-09T00:00:00'
+      }
+    ]
+  });
+  assert.equal(leadingDashClasses.length, 1);
+  const leadingDashEvents = exp.buildGoogleEvents(leadingDashClasses, s);
+  assert.equal(leadingDashEvents[0].key, legacyGoogleEvents[0].key);
+  assert.equal(leadingDashEvents[0].subjectKey, legacyGoogleEvents[0].subjectKey);
+  assert.equal(leadingDashEvents[0].body.start.dateTime, legacyGoogleEvents[0].body.start.dateTime);
+  assert.equal(settings.sessionSkipKey(leadingDashClasses[0]), settings.sessionSkipKey(legacyClasses[0]));
+
+  // Non-numeric termId + hyphenated exam code round-trip through schedule-cache and prepareExamSync
+  const flexExamTabs = parser.normalizeExams({
+    termId: '2026-2027-1',
+    termName: 'HK1/2026-2027',
+    items: [
+      {
+        MonHocID: '502-045',
+        TenMonHoc: 'Công nghệ phần mềm',
+        NhomThi: '01',
+        Phong: 'A707',
+        NgayThi: '2026-12-20T00:00:00',
+        GioThi: '08:00',
+        ThoiLuong: '90',
+        LoaiKyThi: 'CK'
+      }
+    ]
+  });
+  assert.equal(flexExamTabs.length, 1);
+  assert.equal(flexExamTabs[0].exams[0].code, '502-045');
+  assert.equal(flexExamTabs[0].exams[0].termId, '2026-2027-1');
+
+  const localData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  await scheduleCache.saveCachedSchedule({
+    exams: flexExamTabs[0].exams,
+    replaceExamScopes: [{ termId: '2026-2027-1', kind: 'final' }],
+    now: new Date('2026-12-01T00:00:00Z')
+  });
+  const cached = await scheduleCache.loadCachedSchedule();
+  assert.equal(cached.exams.length, 1);
+  assert.equal(cached.exams[0].termId, '2026-2027-1');
+  assert.equal(cached.exams[0].code, '502-045');
+
+  const flexGoogleExams = exp.buildGoogleExamEvents(cached.exams, s);
+  const prepared = syncEngine.prepareExamSync({
+    rawEvents: flexGoogleExams,
+    cutoff: '',
+    termId: '',
+    examKind: '',
+    complete: true
+  });
+  assert.equal(prepared.resolvedTerm, '2026-2027-1');
+  assert.equal(prepared.resolvedKind, 'final');
+  assert.equal(prepared.items.length, 1);
 });
 
 test('Task 3: renderTimetablePngBlob uses dynamic P1-P12/P1-P16 grid, light/dark themes, room helper, and shared downloadBlob', async () => {

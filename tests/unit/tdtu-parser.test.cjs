@@ -313,7 +313,8 @@ test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, a
   assert.deepEqual(brokenSecond?.exams, []);
 
   // Invalid termId or null items returns []
-  assert.deepEqual(parser.normalizeExams({ termId: 'bad-id', termName: 'X', items: [] }), []);
+  assert.deepEqual(parser.normalizeExams({ termId: 'bad|id', termName: 'X', items: [] }), []);
+  assert.deepEqual(parser.normalizeExams({ termId: '', termName: 'X', items: [] }), []);
   assert.deepEqual(parser.normalizeExams({ termId: '20251', termName: 'HK1', items: null }), []);
 
   const profileDual = parser.normalizeStudentProfile({
@@ -347,7 +348,11 @@ test('empty and whitespace primary DTO keys fall through cleanly across normaliz
       { TermID: '', intTermID: 20251, DisplayName: '  ', TenDayDu: 'HK1/2025-2026', strYear: '', Year: '2025-2026' }
     ]
   });
-  assert.deepEqual(terms, [{ value: '20251', label: 'HK1/2025-2026', year: '2025-2026', selected: false }]);
+  assert.deepEqual(terms, [{
+    value: '20251', id: '20251', termId: '20251', intTermId: '20251',
+    semester: '', strYear: '2025-2026', year: '2025-2026',
+    label: 'HK1/2025-2026', selected: false
+  }]);
 
   const weeks = parser.normalizeWeeksTable({
     lstTuanHoc: [
@@ -428,4 +433,114 @@ test('empty and whitespace primary DTO keys fall through cleanly across normaliz
   assert.equal(capTabs[0].exams.length, 300);
   assert.equal(capTabs[0].complete, true);
   assert.equal(capTabs[0].exams.find(e => e.code === 'SUB000').room, 'B101');
+});
+
+test('v2.1.9 libapp.so parity: 7-field Term, integer HocKy/NamHoc filter, BeginDate + left-trimmed Tuan, ScheduldeType P/BaoVang, defensive dates', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+
+  // 1) 7-field Term.fromJson preserves distinct ID, TermID, intTermID, Semester, strYear
+  const terms = parser.normalizeTerms({
+    terms: [
+      { ID: 502, Semester: 2, Year: 2025, DisplayName: 'HK2/2025-2026', strYear: '2025', TermID: 20252, intTermID: 172 },
+      { ID: 501, Semester: 1, Year: 2025, DisplayName: 'HK1/2025-2026', strYear: '2025', TermID: 20251, intTermID: 171 }
+    ]
+  });
+  assert.deepEqual(terms[0], {
+    value: '502', id: '502', termId: '20252', intTermId: '172',
+    semester: '2', strYear: '2025', year: '2025', label: 'HK2/2025-2026', selected: false
+  });
+  assert.equal(parser.normalizeTerms({ Terms: [{ ID: 9, DisplayName: 'HK1' }] })[0].value, '9');
+
+  // 2) TuanHoc sorts by ThuTuTheoNamHoc ascending when present and filters via exact HocKy === intTermId && NamHoc === strYear
+  const liveWeeks = parser.normalizeWeeksTable({
+    LstTuanHoc: [
+      { ThuTuTheoNamHoc: 22, NgayBatDau: '2026-01-12T00:00:00', NgayKetThuc: '2026-01-18T00:00:00', TuanStr: 'Tuần 22', HocKy: 172, NamHoc: 2025 },
+      { ThuTuTheoNamHoc: 21, NgayBatDau: '2026-01-05T00:00:00', NgayKetThuc: '2026-01-11T00:00:00', TuanStr: 'Tuần 21', HocKy: 172, NamHoc: 2025 },
+      { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', NgayKetThuc: '2025-08-24T00:00:00', TuanStr: 'Tuần 1', HocKy: 171, NamHoc: 2025 }
+    ]
+  });
+  assert.deepEqual(liveWeeks.map(w => w.order), [1, 21, 22]);
+  const hk2Weeks = parser.filterWeeksForTerm(liveWeeks, terms[0]);
+  assert.deepEqual(hk2Weeks.map(w => w.fromIso), ['2026-01-05', '2026-01-12']);
+
+  // Zero-padded secondary fallback + allowYearFallback:false isolates unpublished summer term
+  const paddedWeeks = parser.normalizeWeeksTable([
+    { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', HocKy: '01', NamHoc: 'NH2025-2026' },
+    { ThuTuTheoNamHoc: 2, NgayBatDau: '2026-01-05T00:00:00', HocKy: 'HK02', NamHoc: '2025' }
+  ]);
+  assert.equal(parser.filterWeeksForTerm(paddedWeeks, terms[1]).length, 1);
+  assert.equal(parser.filterWeeksForTerm(paddedWeeks, terms[0]).length, 1);
+  const summerTerm = { value: '503', id: '503', intTermId: '173', termId: '20253', semester: '3', strYear: '2025', year: '2025', label: 'Học kỳ hè/2025-2026' };
+  assert.equal(parser.filterWeeksForTerm(liveWeeks, summerTerm, { allowYearFallback: false }).length, 0);
+  assert.equal(parser.filterWeeksForTerm(liveWeeks, summerTerm, { allowYearFallback: true }).length, 3);
+
+  // 3) Exact libapp.so BeginDate + left-trimmed Tuan works with 20 leading dashes, mid-week BeginDate, numeric Tuan, and empty weeksTable
+  const expanded = parser.expandTimetableClasses({
+    weeksTable: [],
+    items: [
+      {
+        MaMH: '503001', TenMonHoc: 'Mạng máy tính', Nhom: '01', ToTH: '0',
+        TietBatDau: 1, SoTiet: 3, Thu: 4, Tuan: '--------------------12-4---------',
+        Phong: 'F301', ScheduldeType: 'P', BeginDate: '2026-01-05T00:00:00'
+      },
+      {
+        // Mid-week BeginDate (Wednesday 2026-01-07) with Thu=2 (Mon -> -2d) and Sunday Thu=8 (+4d)
+        MaMH: '503002', TenMonHoc: 'Hệ điều hành', Nhom: '02', ToTH: '',
+        TietBatDau: 4, SoTiet: 2, Thu: 2, Tuan: '---1',
+        Phong: 'B102', ScheduldeType: 'KhongBaoVang', BeginDate: '2026-01-07T00:00:00'
+      },
+      {
+        MaMH: '503003', TenMonHoc: 'P', Nhom: '01',
+        TietBatDau: 7, SoTiet: 2, Thu: 8, Tuan: 12,
+        Phong: 'C201', ScheduldeType: '', BeginDate: '2026-01-07T00:00:00'
+      }
+    ]
+  });
+  assert.deepEqual(expanded.filter(c => c.code === '503001').map(c => c.exactDate), ['2026-01-07', '2026-01-14', '2026-01-28']);
+  assert.equal(expanded.find(c => c.code === '503001').note, 'GV dạy bù');
+  assert.equal(expanded.find(c => c.code === '503001').absent, false);
+  assert.equal(expanded.find(c => c.code === '503002').exactDate, '2026-01-05');
+  assert.equal(expanded.find(c => c.code === '503002').absent, false);
+  assert.deepEqual(expanded.filter(c => c.code === '503003').map(c => c.exactDate), ['2026-01-11', '2026-01-18']);
+  assert.equal(expanded.find(c => c.code === '503003').note, '');
+
+  // 4) ScheduldeType word-boundary & P safety
+  assert.deepEqual(parser.classifyScheduleEntry({ ScheduldeType: 'P', TenMonHoc: 'Algorithms' }), { absent: false, makeup: true, note: 'GV dạy bù' });
+  assert.deepEqual(parser.classifyScheduleEntry({ ScheduldeType: 'BaoVang', TenMonHoc: 'Algorithms' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ ScheduldeType: 'KhongBaoVang', TenMonHoc: 'Algorithms' }), { absent: false, makeup: false, note: '' });
+  assert.deepEqual(parser.classifyScheduleEntry({ ScheduldeType: 'CoBaoVang', TenMonHoc: 'Algorithms' }), { absent: false, makeup: false, note: '' });
+  assert.deepEqual(parser.classifyScheduleEntry({ ScheduldeType: '', TenMonHoc: 'P' }), { absent: false, makeup: false, note: '' });
+
+  // 5) Defensive parseApiDate formats, out-of-range timestamps, & PascalCase SinhVien wrapper
+  assert.equal(parser.parseApiDate('/Date(1755475200000)/'), '2025-08-18');
+  assert.equal(parser.parseApiDate('/Date(1755450000000+0700)/'), '2025-08-18');
+  assert.equal(parser.parseApiDate('/Date(-62135596800000)/'), null);
+  assert.equal(parser.isSentinelDate('/Date(-62135596800000)/'), true);
+  assert.equal(parser.parseApiDate('/Date(99999999999999999)/'), null);
+  assert.equal(parser.parseApiDate('18-08-2025'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025/08/18'), '2025-08-18');
+  assert.equal(parser.parseApiDate('2025-08-18Z'), '2025-08-18');
+  assert.equal(parser.isSentinelDate('01-01-0001'), true);
+  assert.equal(parser.isSentinelDate('0001/01/01'), true);
+  assert.equal(parser.parseApiDate('01-01-0001'), null);
+  assert.equal(parser.normalizeStudentProfile({ SinhVien: { MSSV: '52200123', HoTen: 'TRAN B', LopCN2: '22CN2' } }).hasSecondMajor, true);
+
+  // 6) Relaxed exam termId, hyphenated/dotted exam code, and flexible GioThi formats
+  assert.deepEqual(parser.normalizeExams({ termId: 'bad|id', termName: 'X', items: [] }), []);
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '7h309', '60'), null);
+  const flexExams = parser.normalizeExams({
+    termId: '2025-2026-1',
+    termName: 'HK1/2025-2026',
+    items: [
+      { MonHocID: '502-045', TenMonHoc: 'CNPM', NhomThi: '01', NgayThi: '2025-12-20T00:00:00', GioThi: '7h', ThoiLuong: '60', LoaiKyThi: 'GK' },
+      { MonHocID: '502_046.A', TenMonHoc: 'CSDL', NhomThi: '01', NgayThi: '2025-12-21T00:00:00', GioThi: '07.30', ThoiLuong: '90', LoaiKyThi: 'CK' },
+      { MonHocID: '502047', TenMonHoc: 'MMT', NhomThi: '01', NgayThi: '2025-12-22T00:00:00', GioThi: 'Ca 1 (07:30)', ThoiLuong: '90', LoaiKyThi: 'CK' }
+    ]
+  });
+  assert.equal(flexExams.find(t => t.kind === 'midterm')?.exams[0]?.start, '2025-12-20T07:00:00');
+  assert.equal(flexExams.find(t => t.kind === 'final')?.complete, true);
+  assert.deepEqual(
+    flexExams.find(t => t.kind === 'final')?.exams.map(e => [e.code, e.start]),
+    [['502_046.A', '2025-12-21T07:30:00'], ['502047', '2025-12-22T07:30:00']]
+  );
 });
