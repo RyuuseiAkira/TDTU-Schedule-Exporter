@@ -556,6 +556,7 @@ test('Chrome and Firefox ZIP archives use the manifest version, forward-slash pa
       assert(names.includes('lib/tdtu-session.mjs'), `${target} zip missing lib/tdtu-session.mjs`);
       assert(names.includes('lib/tdtu-parser.mjs'), `${target} zip missing lib/tdtu-parser.mjs`);
       assert(names.includes('lib/tdtu-auth-dialog.mjs'), `${target} zip missing lib/tdtu-auth-dialog.mjs`);
+      assert(names.includes('lib/term-picker.mjs'), `${target} zip missing lib/term-picker.mjs`);
       assert.equal(names.includes('lib/scrapers.mjs'), false, `${target} zip must not include legacy lib/scrapers.mjs`);
       assert.equal(manifestJson.version, version);
       assert.equal(manifestJson.permissions.includes('activeTab'), false, `${target} permissions must not include activeTab`);
@@ -1987,5 +1988,177 @@ test('Task 3: createTdtuAuthDialog clears secrets on visibilitychange and pagehi
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
+  }
+});
+
+test('lib/term-picker.mjs filters past semesters, formats Auto labels, builds preferredTerm, and collection-scope renders Auto value="" option', async () => {
+  const picker = await import('../../lib/term-picker.mjs');
+  const { createCollectionScopeController } = await import('../../lib/collection-scope.mjs');
+  const { i18n } = await modPromise;
+
+  const terms = [
+    { value: '20251', label: 'HK1/2025-2026', selected: false },
+    { value: '20259', label: 'HK2 dự thính/2025-2026', selected: false },
+    { value: '20261', label: 'HK1/2026-2027', selected: true },
+    { value: '20262', label: 'HK2/2026-2027', selected: false },
+    { value: '20263', label: 'HK hè/2026-2027', selected: false }
+  ];
+
+  // Classes past filter hides 20251, 20259 (audit), and 20261 when currentTermId is 20262; clamps hidden explicit selection to currentTermId
+  const hiddenRes = picker.filterVisibleTerms(terms, {
+    mode: 'classes', currentTermId: '20262', selectedTermId: '20261', showPastSemesters: false
+  });
+  assert.deepEqual(hiddenRes.terms.map(t => t.value), ['20262', '20263']);
+  assert.equal(hiddenRes.effectiveSelectedId, '20262');
+
+  // Empty terms list (no cutoff) preserves explicit selectedTermId without clearing it
+  assert.equal(
+    picker.filterVisibleTerms([], { mode: 'classes', currentTermId: '', selectedTermId: '20262', showPastSemesters: false }).effectiveSelectedId,
+    '20262'
+  );
+
+  // Auto selection ('') stays '' even when showPastSemesters is false
+  const autoRes = picker.filterVisibleTerms(terms, {
+    mode: 'classes', currentTermId: '20262', selectedTermId: '', showPastSemesters: false
+  });
+  assert.equal(autoRes.effectiveSelectedId, '');
+
+  // Exams mode retains immediate previous regular semester (20261), excludes audit term (20259)
+  const examRes = picker.filterVisibleTerms(terms, {
+    mode: 'exams', currentTermId: '20262', selectedTermId: '', showPastSemesters: false
+  });
+  assert.deepEqual(examRes.terms.map(t => t.value), ['20261', '20262', '20263']);
+
+  // Exams mode skips audit term when choosing immediate previous regular semester
+  const examAuditTerms = [
+    { value: '20251', label: 'HK1/2025-2026', selected: false },
+    { value: '20261a', label: 'HK1 dự thính/2026-2027', selected: false },
+    { value: '20262', label: 'HK2/2026-2027', selected: true }
+  ];
+  const examAuditRes = picker.filterVisibleTerms(examAuditTerms, {
+    mode: 'exams', currentTermId: '20262', selectedTermId: '', showPastSemesters: false
+  });
+  assert.deepEqual(examAuditRes.terms.map(t => t.value), ['20262']);
+
+  // Structured-only term (semester + strYear) is ordered properly by termSemesterOrder
+  const structuredTerms = [
+    { value: 's1', label: 'Semester 1', semester: '1', strYear: '2025-2026', selected: false },
+    { value: 's2', label: 'Semester 2', semester: '2', strYear: '2026-2027', selected: true }
+  ];
+  const structuredRes = picker.filterVisibleTerms(structuredTerms, {
+    mode: 'classes', currentTermId: 's2', selectedTermId: 's1', showPastSemesters: false
+  });
+  assert.deepEqual(structuredRes.terms.map(t => t.value), ['s2']);
+  assert.equal(structuredRes.effectiveSelectedId, 's2');
+
+  // Format Auto labels in EN and VI
+  i18n.setCurrentLanguage('en');
+  assert.equal(picker.formatAutoTermLabel([], ''), 'Auto');
+  assert.equal(picker.formatAutoTermLabel(terms, '20262'), 'Auto · HK2/2026-2027');
+  i18n.setCurrentLanguage('vi');
+  assert.equal(picker.formatAutoTermLabel([], ''), 'Tự động');
+  assert.equal(picker.formatAutoTermLabel(terms, '20262'), 'Tự động · HK2/2026-2027');
+  i18n.setCurrentLanguage('en');
+
+  // buildPreferredTermSummary matches selectedClassTermId -> selected -> currentTermId
+  assert.deepEqual(
+    picker.buildPreferredTermSummary({
+      terms: [
+        { value: '20261', id: '20261', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027', selected: true },
+        { value: '20262', id: '20262', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027', selected: false }
+      ],
+      currentTermId: '20262'
+    }, '20262'),
+    { id: '20262', value: '20262', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027' }
+  );
+  assert.equal(picker.buildPreferredTermSummary({ terms: [] }, ''), null);
+
+  // Collection scope controller prepends <option value=""> Auto and switches back to Auto (termId: null)
+  const prevDoc = globalThis.document;
+  const createdOpts = [];
+  const listeners = {};
+  const makeSelect = value => ({
+    value,
+    dataset: {},
+    disabled: false,
+    hidden: false,
+    children: [],
+    addEventListener(type, fn) { (listeners[type] ||= []).push({ target: this, fn }); },
+    replaceChildren() { this.children = []; },
+    appendChild(child) { this.children.push(child); return child; }
+  });
+  globalThis.document = {
+    createElement: tag => {
+      const node = { tagName: tag, value: '', textContent: '' };
+      if (tag === 'option') createdOpts.push(node);
+      return node;
+    }
+  };
+  try {
+    const scopeControls = { hidden: false };
+    const termSelectWrap = { hidden: false };
+    const termSelect = makeSelect('');
+    const startWeekWrap = { hidden: false };
+    const startWeekSelect = makeSelect('');
+    const ctrl = createCollectionScopeController({
+      els: { scopeControls, termSelectWrap, termSelect, startWeekWrap, startWeekSelect },
+      getMode: () => 'classes',
+      getSettings: () => ({ weeksToCollect: 2, showPastSemesters: false }),
+      isBusy: () => false,
+      isCollecting: () => false,
+      hasData: () => true
+    });
+    ctrl.applyPortalOptions('classes', {
+      terms: [
+        { value: '20261', label: 'HK1/2026-2027', selected: true },
+        { value: '20262', label: 'HK2/2026-2027', selected: false }
+      ],
+      currentTermId: '20261',
+      weeks: [{ value: '1', label: 'Week 1', fromIso: '2026-08-17', selected: true }]
+    });
+    ctrl.render();
+    assert.deepEqual(termSelect.children.map(o => o.value), ['', '20261', '20262']);
+    assert.equal(termSelect.children[0].textContent, 'Auto · HK1/2026-2027');
+    assert.equal(termSelect.value, '');
+    assert.equal(startWeekWrap.hidden, false, 'Auto mode must keep #startWeekSelect visible for auto-resolved term');
+    assert.equal(ctrl.getRequestScope('classes').termId, null);
+
+    // Auto mode with explicit startWeekSelect pins loadedTerm.value so start week stays bound to loaded term
+    startWeekSelect.value = '2026-08-17';
+    for (const l of (listeners.change || [])) if (l.target === startWeekSelect) l.fn();
+    assert.deepEqual(ctrl.getRequestScope('classes'), { count: 2, termId: '20261', startIso: '2026-08-17' });
+
+    // Select explicit term, then return to Auto ('')
+    termSelect.value = '20262';
+    for (const l of (listeners.change || [])) if (l.target === termSelect) l.fn();
+    assert.equal(ctrl.getRequestScope('classes').termId, '20262');
+    termSelect.value = '';
+    for (const l of (listeners.change || [])) if (l.target === termSelect) l.fn();
+    assert.equal(ctrl.getRequestScope('classes').termId, null);
+    assert.equal(termSelect.value, '');
+
+    // Hidden past class term must never leak into preferredTerm for exams when showPastSemesters is false
+    ctrl.hydrateSnapshot({
+      portalOptions: {
+        classes: {
+          terms: [
+            { value: '20261', id: '20261', intTermId: '136', strYear: '2026', label: 'HK1/2026-2027', selected: true },
+            { value: '20262', id: '20262', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027', selected: false }
+          ],
+          currentTermId: '20262',
+          weeks: []
+        },
+        exams: { terms: [] }
+      },
+      selectedTermId: { classes: '20261', exams: '' },
+      requestedExamTermId: '',
+      selectedStartIso: ''
+    });
+    assert.deepEqual(ctrl.getRequestScope('exams'), {
+      termId: null,
+      preferredTerm: { id: '20262', value: '20262', intTermId: '137', strYear: '2026', label: 'HK2/2026-2027' }
+    });
+  } finally {
+    globalThis.document = prevDoc;
   }
 });

@@ -467,11 +467,12 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.reload();
     await page.locator('#scopeControls').waitFor({ state: 'visible' });
     const termOptions = page.locator('#termSelect option');
-    assert.deepEqual(await termOptions.evaluateAll(opts => opts.map(opt => opt.value)), ['20262', '20263', '20271']);
+    assert.deepEqual(await termOptions.evaluateAll(opts => opts.map(opt => opt.value)), ['', '20262', '20263', '20271']);
+    assert.match(await termOptions.first().innerText(), /Auto · HK2\/2026-2027/);
     assert.equal(await page.locator('#termSelect').inputValue(), '20262');
     assert.equal(await page.locator('#startWeekSelect').isVisible(), false);
     await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, showPastSemesters: true }));
-    await termOptions.nth(4).waitFor({ state: 'attached' });
+    await termOptions.nth(5).waitFor({ state: 'attached' });
     assert.equal(await page.locator('#termSelect').inputValue(), '20261');
     assert.equal(await page.locator('#startWeekSelect').inputValue(), '2026-11-16');
     assert.equal(await page.locator('#scopeWeeksInput').inputValue(), '4');
