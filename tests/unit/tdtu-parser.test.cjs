@@ -1,0 +1,324 @@
+// tests/unit/tdtu-parser.test.cjs — Mobile API config constants, dates summer term, and pure parser/normalizer.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+test('sentinel dates, ISO/dd-MM-yyyy parsing, Thu mapping, and formatGroupLabel continuity', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+  const dates = await import('../../lib/dates.mjs');
+
+  assert.equal(parser.isSentinelDate('0001-01-01T00:00:00'), true);
+  assert.equal(parser.isSentinelDate('0001-01-01'), true);
+  assert.equal(parser.isSentinelDate('01/01/0001'), true);
+  assert.equal(parser.isSentinelDate('1899-12-30T00:00:00'), true);
+  assert.equal(parser.isSentinelDate('2025-08-18T00:00:00'), false);
+  assert.equal(parser.isSentinelDate(''), false);
+  assert.equal(parser.isSentinelDate(null), false);
+
+  assert.equal(parser.parseApiDate('0001-01-01T00:00:00'), null);
+  assert.equal(parser.parseApiDate('01/01/0001'), null);
+  assert.equal(parser.parseApiDate('2025-08-18T00:00:00'), '2025-08-18');
+  assert.equal(parser.parseApiDate('20/12/2025'), '2025-12-20');
+  assert.equal(parser.parseApiDate('31/02/2025'), null);
+  assert.equal(parser.parseApiDate('29/02/2024'), '2024-02-29');
+  assert.equal(parser.parseApiDate('29/02/2025'), null);
+  assert.equal(parser.parseApiDate(null), null);
+
+  assert.equal(parser.mapThuToDayOfWeek(2), 1);
+  assert.equal(parser.mapThuToDayOfWeek('7'), 6);
+  assert.equal(parser.mapThuToDayOfWeek(8), 0);
+  assert.equal(parser.mapThuToDayOfWeek('CN'), 0);
+  assert.equal(parser.mapThuToDayOfWeek('Chủ nhật'), 0);
+  assert.equal(parser.mapThuToDayOfWeek('Thứ 4'), 3);
+  assert.equal(parser.mapThuToDayOfWeek(1), null);
+  assert.equal(parser.mapThuToDayOfWeek(9), null);
+  assert.equal(parser.mapThuToDayOfWeek(2.5), null);
+  assert.equal(parser.mapThuToDayOfWeek(''), null);
+
+  // Review Focus #4: strip leading zeros so group strings match legacy Google Calendar keys
+  assert.equal(parser.formatGroupLabel('01', ''), 'Nhóm 1');
+  assert.equal(parser.formatGroupLabel('05', '02'), 'Nhóm 5 - Tổ 2');
+  assert.equal(parser.formatGroupLabel('05', '00'), 'Nhóm 5');
+  assert.equal(parser.formatGroupLabel('05', '0'), 'Nhóm 5');
+  assert.equal(parser.formatGroupLabel('', '03'), 'Tổ 3');
+  assert.equal(parser.formatGroupLabel('', ''), '');
+  assert.equal(parser.formatGroupLabel('00', '00'), '');
+  assert.equal(parser.formatGroupLabel(2, 1), 'Nhóm 2 - Tổ 1');
+
+  // Summer term compatibility with lib/dates.mjs
+  assert.deepEqual(dates.semesterPeriod('HK1/2025-2026'), { year: 25, part: 1 });
+  assert.deepEqual(dates.semesterPeriod('HK Hè/2025-2026'), { year: 25, part: 3 });
+  assert.deepEqual(dates.semesterPeriod('Học kỳ hè/2025-2026'), { year: 25, part: 3 });
+  assert.deepEqual(dates.semesterPeriod('Học kỳ hè năm học 2025-2026'), { year: 25, part: 3 });
+});
+
+test('Mobile API config constants exist and PERIOD_TIMES 1..16 remain unchanged', async () => {
+  const cfg = await import('../../lib/config.mjs');
+
+  assert.equal(cfg.MOBILE_API_BASE, 'https://mobile-api.tdtu.edu.vn/TDT/');
+  assert.equal(cfg.MOBILE_API_DEVICE_ID_KEY, 'tdtuDeviceId');
+  assert.equal(cfg.MOBILE_API_SESSION_KEY, 'tdtuApiSession');
+  assert.equal(cfg.MOBILE_API_TIMEOUT_MS, 15000);
+  assert.deepEqual(cfg.MOBILE_API_CLIENT, {
+    model: 'TDTU-Schedule-Exporter',
+    systemversion: '14',
+    devicetype: 'Android',
+    deviceName: 'TDTU Schedule Exporter'
+  });
+  assert.equal(Object.isFrozen(cfg.MOBILE_API_CLIENT), true);
+
+  // Review Focus #4: PERIOD_TIMES 1..16 preserved verbatim
+  assert.deepEqual(cfg.PERIOD_TIMES[1], { s: '06:50', e: '07:40' });
+  assert.deepEqual(cfg.PERIOD_TIMES[13], { s: '18:05', e: '18:55' });
+  assert.deepEqual(cfg.PERIOD_TIMES[16], { s: '20:35', e: '21:25' });
+  assert.equal(Object.keys(cfg.PERIOD_TIMES).length, 16);
+});
+
+test('Review Focus #1 & #2: Tuan mask takes precedence over non-sentinel BeginDate; multi-term lstTuanHoc filters to active term; TenMonHoc primary; ScheduldeType typo', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+  const terms = parser.normalizeTerms({
+    terms: [
+      { Year: '2025-2026', DisplayName: 'HK1/2025-2026', strYear: '2025-2026', TermID: '20251', intTermID: 20251 },
+      { Year: '2025-2026', DisplayName: 'HK2/2025-2026', strYear: '2025-2026', TermID: '20252', intTermID: 20252 }
+    ]
+  });
+  assert.equal(terms.length, 2);
+  assert.equal(terms[0].value, '20251');
+  assert.equal(terms[0].label, 'HK1/2025-2026');
+  assert.equal(terms[0].year, '2025-2026');
+  assert.equal(terms[0].selected, false);
+
+  const allWeeks = parser.normalizeWeeksTable({
+    lstTuanHoc: [
+      { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', NgayKetThuc: '2025-08-24T00:00:00', TuanStr: 'Tuần 1', HocKy: '1', NamHoc: '2025-2026' },
+      { ThuTuTheoNamHoc: 2, NgayBatDau: '2025-08-25T00:00:00', NgayKetThuc: '2025-08-31T00:00:00', TuanStr: 'Tuần 2', HocKy: '1', NamHoc: '2025-2026' },
+      { ThuTuTheoNamHoc: 20, NgayBatDau: '2026-01-05T00:00:00', NgayKetThuc: '2026-01-11T00:00:00', TuanStr: 'Tuần 20', HocKy: '2', NamHoc: '2025-2026' }
+    ]
+  });
+  const hk1Weeks = parser.filterWeeksForTerm(allWeeks, terms[0]);
+  assert.equal(hk1Weeks.length, 2);
+  assert.equal(hk1Weeks[0].fromIso, '2025-08-18');
+
+  const classes = parser.expandTimetableClasses({
+    term: terms[0],
+    weeksTable: hk1Weeks,
+    items: [
+      {
+        MaMH: '502045', TenMonHoc: 'Công nghệ phần mềm', Nhom: '01', ToTH: '01',
+        TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '12---', Phong: 'C403',
+        ScheduldeType: 'Regular', BeginDate: '2025-08-18T00:00:00'
+      },
+      {
+        MaMH: '502045', TenMonHoc: 'Công nghệ phần mềm', Nhom: '01', ToTH: '',
+        TietBatDau: 4, SoTiet: 2, Thu: 4, Tuan: '-----', Phong: 'F307',
+        ScheduldeType: 'BaoVang (GV báo vắng)', BeginDate: '2025-08-20T00:00:00'
+      },
+      {
+        MaMH: '502045', TenMonHoc: 'Công nghệ phần mềm', Nhom: '01', ToTH: '',
+        TietBatDau: 7, SoTiet: 3, Thu: 6, Tuan: '', Phong: 'A401',
+        ScheduldeType: '(GV dạy bù)', BeginDateStr: '22/08/2025'
+      }
+    ]
+  });
+
+  // First item expands BOTH weeks 0 & 1 despite real BeginDate
+  const regular = classes.filter(c => c.periodStart === 1);
+  assert.deepEqual(regular.map(c => c.exactDate), ['2025-08-18', '2025-08-25']);
+  assert.equal(regular[0].name, 'Công nghệ phần mềm');
+  assert.equal(regular[0].group, 'Nhóm 1 - Tổ 1');
+  assert.equal(regular[0].dayOfWeek, 1);
+  assert.equal(regular[0].periodEnd, 3);
+
+  // Absent & makeup classification matches analytics.mjs regexes
+  const absentCls = classes.find(c => c.exactDate === '2025-08-20');
+  assert.equal(absentCls.absent, true);
+  assert.match(absentCls.note, /GV báo vắng/i);
+  const makeupCls = classes.find(c => c.exactDate === '2025-08-22');
+  assert.equal(makeupCls.absent, false);
+  assert.match(makeupCls.note, /GV dạy bù/i);
+
+  // Dual-major dedup prefers non-empty room/note; groupClassesIntoWeeks emits contiguous Mon->next-Mon ranges
+  const merged = parser.dedupeClasses([
+    { ...regular[0], room: '', note: '' },
+    { ...regular[0], room: 'C403', note: 'GV dạy bù' },
+    regular[1]
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].room, 'C403');
+  assert.equal(merged[0].note, 'GV dạy bù');
+
+  const weeks = parser.groupClassesIntoWeeks({ classes: merged, weeksTable: hk1Weeks, startIso: '2025-08-18', count: 2 });
+  assert.equal(weeks.length, 2);
+  assert.deepEqual(weeks[0].range, { from: '2025-08-18', to: '2025-08-25' });
+  assert.equal(weeks[0].complete, true);
+  assert.equal(weeks[0].classes.length, 1);
+});
+
+test('timetable edge cases: embedded status suffix strip, colorLegend fallback, out-of-bounds Tuan, period clamping, and empty weeksTable fallback', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+
+  // filterWeeksForTerm falls back to sorted full weeksTable when HocKy/NamHoc metadata is absent
+  const noMetaWeeks = parser.normalizeWeeksTable([
+    { NgayBatDau: '2025-08-25T00:00:00', NgayKetThuc: '2025-08-31T00:00:00', TuanStr: 'Tuần 2' },
+    { NgayBatDau: '2025-08-18T00:00:00', NgayKetThuc: '2025-08-24T00:00:00', TuanStr: 'Tuần 1' }
+  ]);
+  const fallbackFiltered = parser.filterWeeksForTerm(noMetaWeeks, { value: '20251', label: 'HK1/2025-2026', year: '2025-2026' });
+  assert.deepEqual(fallbackFiltered.map(w => w.fromIso), ['2025-08-18', '2025-08-25']);
+
+  // classifyScheduleEntry inspects colorLegend and BaoVang flag
+  const legend = [
+    { ScheduldeType: 'BaoVang', ColorCode: '#DC2626' },
+    { ScheduldeType: 'DayBu', ColorCode: '#16A34A' }
+  ];
+  assert.deepEqual(parser.classifyScheduleEntry({ ColorCode: '#dc2626' }, legend), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ ColorCode: '#16A34A' }, legend), { absent: false, makeup: true, note: 'GV dạy bù' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: true }), { absent: true, makeup: false, note: 'GV báo vắng' });
+
+  // expandTimetableClasses handles embedded status suffixes, fallback names, out-of-bounds Tuan, period clamping, and one-off dayOfWeek derivation
+  const expanded = parser.expandTimetableClasses({
+    weeksTable: fallbackFiltered,
+    colorLegend: legend,
+    items: [
+      {
+        MaMH: '501042', TenMonHoc: 'Lập trình (GV dạy bù)', Nhom: '02',
+        TietBatDau: 15, SoTiet: 4, Thu: 8, Tuan: '1-345', Phong: 'B101',
+        ScheduldeType: 'Regular', BeginDate: '0001-01-01T00:00:00'
+      },
+      {
+        MaMH: '501043', TenMH: 'Toán rời rạc', Nhom: '01',
+        TietBatDau: 2, SoTiet: 2, Thu: 2, Tuan: '---', Phong: 'C202',
+        ColorCode: '#DC2626', BeginDate: '2025-08-21T00:00:00' // Thursday (dayOfWeek = 4), despite Thu=2
+      }
+    ]
+  });
+
+  // Only week index 0 is in bounds (index 2,3,4 skipped because weeksTable has length 2)
+  assert.equal(expanded.length, 2);
+  const sundayCls = expanded.find(c => c.code === '501042');
+  assert.equal(sundayCls.name, 'Lập trình');
+  assert.equal(sundayCls.exactDate, '2025-08-24'); // Sunday of week starting 2025-08-18
+  assert.equal(sundayCls.dayOfWeek, 0);
+  assert.equal(sundayCls.periodStart, 15);
+  assert.equal(sundayCls.periodEnd, 16); // Clamped to 16
+  assert.equal(sundayCls.note, 'GV dạy bù');
+
+  const oneOffCls = expanded.find(c => c.code === '501043');
+  assert.equal(oneOffCls.name, 'Toán rời rạc');
+  assert.equal(oneOffCls.exactDate, '2025-08-21');
+  assert.equal(oneOffCls.dayOfWeek, 4); // Derived from 2025-08-21 (Thursday), not Thu=2
+  assert.equal(oneOffCls.absent, true);
+
+  // groupClassesIntoWeeks clamps when weeksTable is non-empty and shorter than count
+  const clampedWeeks = parser.groupClassesIntoWeeks({ classes: expanded, weeksTable: fallbackFiltered, startIso: '2025-08-18', count: 5 });
+  assert.equal(clampedWeeks.length, 2);
+  assert.deepEqual(clampedWeeks.map(w => w.range), [
+    { from: '2025-08-18', to: '2025-08-25' },
+    { from: '2025-08-25', to: '2025-09-01' }
+  ]);
+
+  // groupClassesIntoWeeks still emits contiguous windows when weeksTable is empty (never [])
+  const emptyTableWeeks = parser.groupClassesIntoWeeks({ classes: [], weeksTable: [], startIso: '2025-08-20', count: 3 });
+  assert.equal(emptyTableWeeks.length, 3);
+  assert.deepEqual(emptyTableWeeks.map(w => w.range), [
+    { from: '2025-08-18', to: '2025-08-25' },
+    { from: '2025-08-25', to: '2025-09-01' },
+    { from: '2025-09-01', to: '2025-09-08' }
+  ]);
+  assert.equal(emptyTableWeeks.every(w => w.complete === true), true);
+
+  // Null-safe inputs never throw; empty/null TietBatDau is skipped rather than coerced to period 1
+  assert.deepEqual(parser.normalizeTerms(null), []);
+  assert.deepEqual(parser.normalizeWeeksTable(null), []);
+  assert.deepEqual(parser.expandTimetableClasses({ items: null, weeksTable: null }), []);
+  assert.deepEqual(parser.expandTimetableClasses({
+    weeksTable: fallbackFiltered,
+    items: [
+      { MaMH: '501042', TenMonHoc: 'Missing Period', TietBatDau: null, SoTiet: 2, Thu: 2, Tuan: '1-' },
+      { MaMH: '501042', TenMonHoc: 'Blank Period', TietBatDau: '', SoTiet: 2, Thu: 2, Tuan: '1-' }
+    ]
+  }), []);
+  assert.deepEqual(parser.dedupeClasses(null), []);
+  assert.equal(parser.parseExamStartEnd('2025-12-20', '07:309', '90'), null);
+});
+
+test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, and StudentInfo unwrapping', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+  const tabs = parser.normalizeExams({
+    termId: '20251',
+    termName: 'HK1/2025-2026',
+    items: [
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', ToThi: '02', NgayThi: '2025-12-20T00:00:00', GioThi: '07g30', ThoiLuong: '90', Phong: 'A0401', LoaiKyThi: 'CK', LoaiKyThiStr: 'Cuối kỳ', GhiChu: 'Mang theo thẻ SV' },
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', ToThi: '02', NgayThi: '2025-12-20T00:00:00', GioThi: '07:30', ThoiLuong: '90', Phong: '', LoaiKyThi: 'CK', LoaiKyThiStr: 'Cuối kỳ' },
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', ToThi: '', NgayThiStr: '15/10/2025', GioThi: '13:30', ThoiLuong: '', Phong: 'B202', LoaiKyThi: 'GK', LoaiKyThiStr: 'Giữa kỳ' },
+      { MonHocID: '501042', TenMonHoc: 'PPLT', NhomThi: '03', ToThi: '', NgayThi: '2026-01-10T00:00:00', GioThi: '23h30', ThoiLuong: '90', Phong: 'C101', LoaiKyThi: 'CK2', LoaiKyThiStr: 'Cuối kỳ lần 2' }
+    ]
+  });
+  assert.deepEqual(tabs.map(t => t.kind), ['midterm', 'final', 'second-final']);
+  assert.equal(tabs[0].complete, true);
+  assert.equal(tabs[0].exams[0].end, '2025-10-15T14:30:00'); // default 60 min fallback
+  assert.equal(tabs[0].exams[0].termId, '20251');
+  assert.equal(tabs[0].exams[0].examKind, 'midterm');
+
+  assert.equal(tabs[1].exams.length, 1); // deduplicated dual-major duplicate
+  assert.equal(tabs[1].exams[0].key, '20251|final|502045|Nhóm 1 - Tổ 2|1');
+  assert.equal(tabs[1].exams[0].start, '2025-12-20T07:30:00');
+  assert.equal(tabs[1].exams[0].end, '2025-12-20T09:00:00');
+  assert.equal(tabs[1].exams[0].room, 'A0401');
+  assert.equal(tabs[1].exams[0].note, 'Mang theo thẻ SV');
+  assert.equal(tabs[1].exams[0].termId, '20251');
+  assert.equal(tabs[1].exams[0].examKind, 'final');
+
+  assert.equal(tabs[2].exams[0].end, '2026-01-10T23:59:00'); // clamped to 23:59
+
+  // Multiple occurrences of the same exam subject in one tab get deterministic |1 and |2 keys
+  const multiOccTabs = parser.normalizeExams({
+    termId: '20251',
+    termName: 'HK1/2025-2026',
+    items: [
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', NgayThi: '2025-12-20T00:00:00', GioThi: '07:30', ThoiLuong: '60', LoaiKyThi: 'CK' },
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', NgayThi: '2025-12-21T00:00:00', GioThi: '09:30', ThoiLuong: '60', LoaiKyThi: 'CK' }
+    ]
+  });
+  assert.deepEqual(multiOccTabs[0].exams.map(e => e.key), [
+    '20251|final|502045|Nhóm 1|1',
+    '20251|final|502045|Nhóm 1|2'
+  ]);
+
+  // Malformed row marks only its tab complete = false
+  const partialTabs = parser.normalizeExams({
+    termId: '20251',
+    termName: 'HK1/2025-2026',
+    items: [
+      { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', NgayThi: '2025-12-20T00:00:00', GioThi: '07:30', ThoiLuong: '90', LoaiKyThi: 'CK' },
+      { MonHocID: '502046', TenMonHoc: 'Broken Exam', NhomThi: '01', NgayThi: '0001-01-01T00:00:00', GioThi: 'invalid', LoaiKyThi: 'CK' },
+      { MonHocID: '501042', TenMonHoc: 'PPLT', NhomThi: '01', NgayThi: '2025-10-15T00:00:00', GioThi: '09:00', ThoiLuong: '60', LoaiKyThi: 'GK' }
+    ]
+  });
+  assert.equal(partialTabs.find(t => t.kind === 'midterm').complete, true);
+  assert.equal(partialTabs.find(t => t.kind === 'final').complete, false);
+
+  // Invalid termId or null items returns []
+  assert.deepEqual(parser.normalizeExams({ termId: 'bad-id', termName: 'X', items: [] }), []);
+  assert.deepEqual(parser.normalizeExams({ termId: '20251', termName: 'HK1', items: null }), []);
+
+  const profileDual = parser.normalizeStudentProfile({
+    sinhVien: {
+      MSSV: '52200123', HoTen: 'NGUYEN VAN A', Email: '52200123@student.tdtu.edu.vn',
+      Lop: '22050201', Khoa: 'CNTT', Nganh: 'KTPM', LopCN2: '22060101'
+    }
+  });
+  assert.deepEqual(profileDual, {
+    mssv: '52200123',
+    fullName: 'NGUYEN VAN A',
+    email: '52200123@student.tdtu.edu.vn',
+    classCode: '22050201',
+    faculty: 'CNTT',
+    major: 'KTPM',
+    hasSecondMajor: true,
+    secondMajorClass: '22060101'
+  });
+
+  const profileSingle = parser.normalizeStudentProfile({ MSSV: '52200123', HoLot: 'NGUYEN VAN', Ten: 'A', LopCN2: '  ' });
+  assert.equal(profileSingle.fullName, 'NGUYEN VAN A');
+  assert.equal(profileSingle.hasSecondMajor, false);
+  assert.equal(profileSingle.secondMajorClass, '');
+});
