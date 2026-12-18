@@ -612,4 +612,26 @@ test('rawPost unwraps double-encoded JSON strings, strips duplicate Bearer prefi
   const validated = await api.apiValidateToken();
   assert.equal(validated.valid, true);
   assert.equal(sessionData.tdtuApiSession.token, 'tok-rotated-2');
+
+  // Bare 'Bearer ' in id_token must strip to '' and fall through to access_token
+  globalThis.fetch = async (url, init) => {
+    authHeaders.push(init.headers?.Authorization || '');
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, id_token: 'Bearer ', access_token: 'tok-real', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  await api.apiLogin({ username: '52200123', password: 'SecretPassword!9' });
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-real');
+  assert.equal(authHeaders.at(-1), 'Bearer tok-real');
+
+  // Bare 'Bearer' with no fallback token rejects as API_ERROR instead of storing 'Bearer'
+  globalThis.fetch = async () => new Response(JSON.stringify({ login: true, id_token: 'Bearer ' }), { status: 200 });
+  await assert.rejects(
+    () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9' }),
+    err => err.code === 'API_ERROR'
+  );
 });

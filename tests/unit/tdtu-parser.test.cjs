@@ -463,6 +463,25 @@ test('v2.1.9 libapp.so parity: 7-field Term, integer HocKy/NamHoc filter, BeginD
   const hk2Weeks = parser.filterWeeksForTerm(liveWeeks, terms[0]);
   assert.deepEqual(hk2Weeks.map(w => w.fromIso), ['2026-01-05', '2026-01-12']);
 
+  // sortWeeks strict weak ordering: ordered (order > 0) always partition before unordered (order === 0),
+  // and order-first precedence beats fromIso even for an out-of-date-order pair across all permutations
+  const mixedA = { ThuTuTheoNamHoc: 2, NgayBatDau: '2025-08-18T00:00:00', TuanStr: 'O2-early' };
+  const mixedB = { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-25T00:00:00', TuanStr: 'O1-late' };
+  const mixedC = { ThuTuTheoNamHoc: 0, NgayBatDau: '2025-08-11T00:00:00', TuanStr: 'U0-later' };
+  const mixedD = { NgayBatDau: '2025-08-04T00:00:00', TuanStr: 'U0-earlier' };
+  for (const perm of [
+    [mixedA, mixedB, mixedC, mixedD],
+    [mixedD, mixedC, mixedB, mixedA],
+    [mixedC, mixedA, mixedD, mixedB],
+    [mixedB, mixedD, mixedA, mixedC]
+  ]) {
+    const sortedMixed = parser.normalizeWeeksTable(perm);
+    assert.deepEqual(
+      sortedMixed.map(w => [w.order, w.fromIso]),
+      [[1, '2025-08-25'], [2, '2025-08-18'], [0, '2025-08-04'], [0, '2025-08-11']]
+    );
+  }
+
   // Zero-padded secondary fallback + allowYearFallback:false isolates unpublished summer term
   const paddedWeeks = parser.normalizeWeeksTable([
     { ThuTuTheoNamHoc: 1, NgayBatDau: '2025-08-18T00:00:00', HocKy: '01', NamHoc: 'NH2025-2026' },
