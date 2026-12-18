@@ -51,6 +51,8 @@ async function run() {
   const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('../lib/dates.mjs');
   const todayIso = vietnamDate();
   const monday = mondayOfIso(todayIso);
+  const startYear = Number(monday.slice(0, 4));
+  const yearSpan = `${startYear}-${startYear + 1}`;
   const dmy = iso => iso.split('-').reverse().join('/');
   const extension = path.resolve(__dirname, '../dist/chrome');
   assert(fs.existsSync(path.join(extension, 'manifest.json')), 'Build dist/chrome first (npm run build)');
@@ -145,33 +147,33 @@ async function run() {
 
     if (pathname === '/TDT/ThoiKhoaBieu/GetListTerm') {
       const terms = [
-        { TermID: '136', DisplayName: 'HK1/2026-2027', strYear: '2026-2027', Selected: true }
+        { ID: 501, Semester: 1, Year: startYear, DisplayName: `HK1/${yearSpan}`, strYear: String(startYear), TermID: 20261, intTermID: 136 }
       ];
       const lstTuanHoc = [
         {
           ThuTuTheoNamHoc: 1,
-          HocKy: '1',
-          NamHoc: '2026-2027',
+          HocKy: 136,
+          NamHoc: startYear,
           NgayBatDau: `${monday}T00:00:00`,
           NgayKetThuc: `${offsetCalendarDate(monday, 6)}T00:00:00`,
           TuanStr: `Tuần 1 (${dmy(monday)} - ${dmy(offsetCalendarDate(monday, 6))})`
         }
       ];
       if (!unpublishedNextTerm) {
-        terms.push({ TermID: '137', DisplayName: 'HK2/2026-2027', strYear: '2026-2027', Selected: false });
+        terms.push({ ID: 502, Semester: 2, Year: startYear, DisplayName: `HK2/${yearSpan}`, strYear: String(startYear), TermID: 20262, intTermID: 137 });
         lstTuanHoc.push(
           {
             ThuTuTheoNamHoc: 2,
-            HocKy: '2',
-            NamHoc: '2026-2027',
+            HocKy: 137,
+            NamHoc: startYear,
             NgayBatDau: `${offsetCalendarDate(monday, 14)}T00:00:00`,
             NgayKetThuc: `${offsetCalendarDate(monday, 20)}T00:00:00`,
             TuanStr: `Tuần 2 (${dmy(offsetCalendarDate(monday, 14))} - ${dmy(offsetCalendarDate(monday, 20))})`
           },
           {
             ThuTuTheoNamHoc: 3,
-            HocKy: '2',
-            NamHoc: '2026-2027',
+            HocKy: 137,
+            NamHoc: startYear,
             NgayBatDau: `${offsetCalendarDate(monday, 21)}T00:00:00`,
             NgayKetThuc: `${offsetCalendarDate(monday, 27)}T00:00:00`,
             TuanStr: `Tuần 3 (${dmy(offsetCalendarDate(monday, 21))} - ${dmy(offsetCalendarDate(monday, 27))})`
@@ -183,9 +185,16 @@ async function run() {
 
     if (pathname === '/TDT/ThoiKhoaBieu/GetThoiKhoaBieuV2') {
       const termID = params.get('termID');
+      const year = params.get('year');
       const cn = params.get('cn') || '1';
-      cnCalls.push({ termID, cn });
+      cnCalls.push({ termID, year, cn });
+      if ((termID !== '136' && termID !== '137') || year !== String(startYear)) {
+        return sendJson(200, { lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+      }
       if (termID === '137') {
+        if (cn === '2') {
+          return sendJson(200, { lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+        }
         return sendJson(200, {
           lstThoiKhoaBieu: [
             {
@@ -198,15 +207,18 @@ async function run() {
               Thu: 3,
               TietBatDau: 1,
               SoTiet: 3,
-              Tuan: '12',
-              ScheduldeType: 'Học bình thường',
-              BeginDate: '0001-01-01T00:00:00'
+              Tuan: '--------------------12',
+              ScheduldeType: 'KhongBaoVang',
+              BeginDate: `${offsetCalendarDate(monday, 14)}T00:00:00`
             }
           ],
           lstThoiKhoaBieuColor: []
         });
       }
       if (cn === '2') {
+        if (!dualMajor) {
+          return sendJson(200, { lstThoiKhoaBieu: [], lstThoiKhoaBieuColor: [] });
+        }
         return sendJson(200, {
           lstThoiKhoaBieu: [
             // Intentional duplicate of cn=1 class to verify dedupeClasses()
@@ -220,9 +232,9 @@ async function run() {
               Thu: 2,
               TietBatDau: 1,
               SoTiet: 3,
-              Tuan: '1',
-              ScheduldeType: 'Học bình thường',
-              BeginDate: '0001-01-01T00:00:00'
+              Tuan: '----------1',
+              ScheduldeType: 'KhongBaoVang',
+              BeginDate: `${monday}T00:00:00`
             },
             {
               MaMH: '701099',
@@ -234,9 +246,9 @@ async function run() {
               Thu: 4,
               TietBatDau: 4,
               SoTiet: 3,
-              Tuan: '1',
-              ScheduldeType: 'GV dạy bù',
-              BeginDate: '0001-01-01T00:00:00'
+              Tuan: '----------1',
+              ScheduldeType: 'P',
+              BeginDate: `${monday}T00:00:00`
             }
           ],
           lstThoiKhoaBieuColor: []
@@ -254,9 +266,23 @@ async function run() {
             Thu: 2,
             TietBatDau: 1,
             SoTiet: 3,
-            Tuan: '1',
-            ScheduldeType: 'Học bình thường',
-            BeginDate: '0001-01-01T00:00:00'
+            Tuan: '----------1',
+            ScheduldeType: 'KhongBaoVang',
+            BeginDate: `${monday}T00:00:00`
+          },
+          {
+            MaMH: '502055',
+            TenMonHoc: 'Computer Networks',
+            TenMonHocEn: 'Computer Networks',
+            Nhom: '01',
+            ToTH: '',
+            Phong: 'E102',
+            Thu: 5,
+            TietBatDau: 7,
+            SoTiet: 3,
+            Tuan: '----------1',
+            ScheduldeType: 'BaoVang',
+            BeginDate: `${monday}T00:00:00`
           }
         ],
         lstThoiKhoaBieuColor: []
@@ -266,9 +292,9 @@ async function run() {
     if (pathname === '/TDT/LichThi/GetListTerm') {
       return sendJson(200, {
         terms: [
-          { TermID: '138', DisplayName: 'HK hè/2026-2027', strYear: '2026-2027' },
-          { TermID: '137', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' },
-          { TermID: '136', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' }
+          { ID: 803, Semester: 3, Year: startYear, DisplayName: `HK hè/${yearSpan}`, strYear: String(startYear), TermID: 20263, intTermID: 138 },
+          { ID: 802, Semester: 2, Year: startYear, DisplayName: `HK2/${yearSpan}`, strYear: String(startYear), TermID: 20262, intTermID: 137 },
+          { ID: 801, Semester: 1, Year: startYear, DisplayName: `HK1/${yearSpan}`, strYear: String(startYear), TermID: 20261, intTermID: 136 }
         ]
       });
     }
@@ -276,6 +302,9 @@ async function run() {
     if (pathname === '/TDT/LichThi/GetLichThi') {
       const termID = params.get('termID');
       examCalls.push(termID);
+      if (!['801', '802', '803'].includes(termID)) {
+        return sendJson(200, { lstLichThi: [] });
+      }
       const midIso = offsetCalendarDate(todayIso, 3);
       const finIso = offsetCalendarDate(todayIso, 7);
       const secIso = offsetCalendarDate(todayIso, 14);
@@ -403,21 +432,22 @@ async function run() {
 
       const cache = await page.evaluate(async () => (await chrome.storage.local.get('cachedSchedule')).cachedSchedule);
       assert(cache.updatedAt >= started);
-      assert(cache.classes.some(c => c.code === '502044' && c.group === 'Nhóm 1'));
+      assert(cache.classes.some(c => c.code === '502044' && c.group === 'Nhóm 1' && c.absent === false));
+      assert(cache.classes.some(c => c.code === '502055' && c.absent === true && c.note === 'GV báo vắng'));
+      assert(cnCalls.some(c => c.cn === '1') && cnCalls.some(c => c.cn === '2'), 'both cn=1 and cn=2 must be fetched');
 
       if (dualMajor) {
         assert.equal(await page.locator('#dualMajorBadge').isVisible(), true);
         assert.equal(cache.classes.filter(c => c.code === '502044').length, 1, 'dual-major duplicate class must be deduped');
-        assert(cache.classes.some(c => c.code === '701099' && c.group === 'Nhóm 2 - Tổ 1'), 'dual-major cn=2 class must be merged');
-        assert(cnCalls.some(c => c.cn === '1') && cnCalls.some(c => c.cn === '2'), 'both cn=1 and cn=2 must be fetched');
+        assert(cache.classes.some(c => c.code === '701099' && c.group === 'Nhóm 2 - Tổ 1' && c.note === 'GV dạy bù'), 'dual-major cn=2 makeup class must be merged');
       } else {
         assert.equal(await page.locator('#dualMajorBadge').isVisible(), false);
-        assert.equal(cnCalls.some(c => c.cn === '2'), false, 'single-major student must not fetch cn=2');
+        assert.equal(cache.classes.some(c => c.code === '701099'), false, 'single-major student must not have dual-major class');
       }
 
       // Exercise concurrent 401 on GetThoiKhoaBieuV2 (cn=1 & cn=2) -> single-flight vault auto-relogin
       const loginsBefore401 = loginCalls;
-      const expected401s = dualMajor ? 2 : 1;
+      const expected401s = 2;
       timetable401Count = 0;
       cnCalls.length = 0;
       expiredTokenTo401 = activeToken;
@@ -431,13 +461,19 @@ async function run() {
       assert.equal(loginCalls - loginsBefore401, 1, 'concurrent 401 recovery must coalesce into exactly 1 login/checklogin call');
       expiredTokenTo401 = '';
 
-      console.log(`PASS ${i + 1}/${runs} (${dualMajor ? 'dual-major + 401 single-flight vault re-login' : 'single-major + 401 vault re-login'})`);
+      console.log(`PASS ${i + 1}/${runs} (${dualMajor ? 'dual-major + 401 single-flight vault re-login' : 'single-major + 401 single-flight vault re-login'})`);
     }
 
-    // Verify diagnostic log recorded classes-read
+    // Verify diagnostic log recorded classes-read and api-parse-summary
     await page.waitForFunction(async () => {
       const { diagnosticLog } = await chrome.storage.local.get('diagnosticLog');
-      return diagnosticLog?.some(entry => entry.event === 'collection.classes-read' && entry.count === 1);
+      return diagnosticLog?.some(entry => entry.event === 'collection.classes-read' && entry.count === 1) &&
+        diagnosticLog?.some(entry =>
+          entry.event === 'collection.api-parse-summary' &&
+          entry.rawCount >= 1 &&
+          entry.parsedCount >= 1 &&
+          entry.weekCount === 1
+        );
     });
 
     // Real storage quota failure leaves collection usable and next save recovers
@@ -482,6 +518,7 @@ async function run() {
     console.log('PASS cross-semester week collection & partial week continuation');
 
     // Exam collection (midterm, final, second-final) + incomplete scope preservation
+    examCalls.length = 0;
     const examPage = await context.newPage();
     examPage.on('pageerror', err => pageErrors.push(err.message));
     await examPage.goto(extensionUrl + '/collection.html?mode=exams');
@@ -493,6 +530,8 @@ async function run() {
     );
     const completeExams = await readCachedExams();
     assert.deepEqual(completeExams.map(e => e.examKind).sort(), ['final', 'midterm', 'second-final']);
+    assert.equal(examCalls.includes('801'), true, 'exam collection must align to HK1 preferredTerm and route Term.ID 801');
+    assert.equal(examCalls.every(id => ['801', '802', '803'].includes(id)), true, 'exam collection must only route Term.ID values');
 
     incompleteSecondFinal = true;
     await examPage.locator('#recollectBtn').click();

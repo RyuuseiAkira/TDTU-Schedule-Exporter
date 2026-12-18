@@ -802,7 +802,8 @@ async function startWorkspace() {
 
   const snap = await syncCtrl.readSessionSnapshot();
   if (snap) {
-    const hasSnapWeeks = Array.isArray(snap.weeks) && snap.weeks.length > 0;
+    const hasSnapWeeks = Array.isArray(snap.weeks) &&
+      snap.weeks.some(w => Array.isArray(w?.classes) && w.classes.length > 0);
     const hasSnapExams = snap.scope?.requestedExamTermId !== undefined &&
       Array.isArray(snap.examTabs) && snap.examTabs.length > 0;
     if (hasSnapWeeks || hasSnapExams) {

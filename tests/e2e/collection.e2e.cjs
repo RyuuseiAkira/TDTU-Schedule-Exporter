@@ -214,6 +214,21 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.reload();
     await page.getByRole('status').filter({ hasText: 'Restored schedule from this session' }).waitFor();
     assert.equal(await page.locator('.review-week-item').count(), 2);
+
+    // An all-empty weeks session snapshot must not stick across reload and must trigger fresh collection
+    await page.evaluate(() => {
+      sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
+        ts: Date.now(),
+        weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [], complete: true }],
+        examTabs: [],
+        syncedClassPayloads: [],
+        syncedExamPayloads: []
+      }));
+    });
+    await page.reload();
+    await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 10000 });
+    assert.doesNotMatch(await page.locator('#statusText').innerText(), /Restored schedule from this session/);
+    assert.equal(await page.locator('.review-week-body').nth(1).locator('.class-card').count(), 3);
     checks++;
 
     // 6. Preview changes (sync:preview) shows breakdown + inline diff chips
