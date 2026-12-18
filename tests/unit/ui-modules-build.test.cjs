@@ -553,6 +553,7 @@ test('Chrome and Firefox ZIP archives use the manifest version, forward-slash pa
       assert(names.includes('lib/templates.mjs'), `${target} zip missing lib/templates.mjs`);
       assert(names.includes('lib/bg-recheck.mjs'), `${target} zip missing lib/bg-recheck.mjs`);
       assert(names.includes('lib/tdtu-api.mjs'), `${target} zip missing lib/tdtu-api.mjs`);
+      assert(names.includes('lib/tdtu-session.mjs'), `${target} zip missing lib/tdtu-session.mjs`);
       assert(names.includes('lib/tdtu-parser.mjs'), `${target} zip missing lib/tdtu-parser.mjs`);
       assert(names.includes('lib/tdtu-auth-dialog.mjs'), `${target} zip missing lib/tdtu-auth-dialog.mjs`);
       assert.equal(names.includes('lib/scrapers.mjs'), false, `${target} zip must not include legacy lib/scrapers.mjs`);
@@ -1797,6 +1798,7 @@ test('Task 3: submitTdtuLogin validates inputs/PIN, maps errors canonically, and
   const sent = [];
   let nextResponse = { ok: true, session: { mssv: '52200123', fullName: 'Nguyen Van A' }, vault: { configured: true, mode: 'device', unlocked: true, studentIdMask: '522•••23', failed: false, updatedAt: 1 } };
   let shouldThrow = false;
+  const prevSendMessage = mockChrome.runtime.sendMessage;
   mockChrome.runtime.sendMessage = async msg => {
     if (msg?.type === 'diagnostics:record') return { saved: true };
     sent.push(msg);
@@ -1804,65 +1806,69 @@ test('Task 3: submitTdtuLogin validates inputs/PIN, maps errors canonically, and
     return nextResponse;
   };
 
-  // 1) Empty fields fail without IPC
-  const emptyRes = await authMod.submitTdtuLogin({ username: '   ', password: '' });
-  assert.deepEqual(emptyRes, { ok: false, code: 'EMPTY_FIELDS', error: i18n.tr('auth.errEmpty') });
-  assert.equal(sent.length, 0);
+  try {
+    // 1) Empty fields fail without IPC
+    const emptyRes = await authMod.submitTdtuLogin({ username: '   ', password: '' });
+    assert.deepEqual(emptyRes, { ok: false, code: 'EMPTY_FIELDS', error: i18n.tr('auth.errEmpty') });
+    assert.equal(sent.length, 0);
 
-  // 2) saveToVault credential bounds fail without IPC
-  const shortUser = await authMod.submitTdtuLogin({ username: 'ab', password: 'secret', saveToVault: true });
-  assert.deepEqual(shortUser, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
-  const ctrlPass = await authMod.submitTdtuLogin({ username: '52200123', password: 'bad\npass', saveToVault: true });
-  assert.deepEqual(ctrlPass, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
-  assert.equal(sent.length, 0);
+    // 2) saveToVault credential bounds fail without IPC
+    const shortUser = await authMod.submitTdtuLogin({ username: 'ab', password: 'secret', saveToVault: true });
+    assert.deepEqual(shortUser, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+    const ctrlPass = await authMod.submitTdtuLogin({ username: '52200123', password: 'bad\npass', saveToVault: true });
+    assert.deepEqual(ctrlPass, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+    assert.equal(sent.length, 0);
 
-  // 3) saveToVault PIN bounds fail without IPC (when PIN is non-empty)
-  const shortPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '123' });
-  assert.deepEqual(shortPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
-  const longPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: 'x'.repeat(65) });
-  assert.deepEqual(longPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
-  assert.equal(sent.length, 0);
+    // 3) saveToVault PIN bounds fail without IPC (when PIN is non-empty)
+    const shortPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '123' });
+    assert.deepEqual(shortPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
+    const longPin = await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: 'x'.repeat(65) });
+    assert.deepEqual(longPin, { ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort') });
+    assert.equal(sent.length, 0);
 
-  // 4) INVALID_CREDENTIALS preserves server message or falls back to auth.errInvalid
-  nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' };
-  const badCreds = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
-  assert.deepEqual(badCreds, { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' });
-  nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: '' };
-  const badCredsFallback = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
-  assert.deepEqual(badCredsFallback, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
+    // 4) INVALID_CREDENTIALS preserves server message or falls back to auth.errInvalid
+    nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' };
+    const badCreds = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
+    assert.deepEqual(badCreds, { ok: false, code: 'INVALID_CREDENTIALS', error: 'Sai mật khẩu' });
+    nextResponse = { ok: false, code: 'INVALID_CREDENTIALS', error: '' };
+    const badCredsFallback = await authMod.submitTdtuLogin({ username: '52200123', password: 'wrong' });
+    assert.deepEqual(badCredsFallback, { ok: false, code: 'INVALID_CREDENTIALS', error: i18n.tr('auth.errInvalid') });
 
-  // 5) NETWORK_ERROR, ABORTED, null response, and IPC throw all map to auth.errNetwork
-  nextResponse = { ok: false, code: 'NETWORK_ERROR', error: 'Mobile API network request failed' };
-  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
-    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
-  });
-  nextResponse = { ok: false, code: 'ABORTED', error: 'Request aborted' };
-  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
-    ok: false, code: 'ABORTED', error: i18n.tr('auth.errNetwork')
-  });
-  nextResponse = null;
-  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
-    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
-  });
-  shouldThrow = true;
-  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
-    ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
-  });
-  shouldThrow = false;
+    // 5) NETWORK_ERROR, ABORTED, null response, and IPC throw all map to auth.errNetwork
+    nextResponse = { ok: false, code: 'NETWORK_ERROR', error: 'Mobile API network request failed' };
+    assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+      ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+    });
+    nextResponse = { ok: false, code: 'ABORTED', error: 'Request aborted' };
+    assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+      ok: false, code: 'ABORTED', error: i18n.tr('auth.errNetwork')
+    });
+    nextResponse = null;
+    assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+      ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+    });
+    shouldThrow = true;
+    assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret' }), {
+      ok: false, code: 'NETWORK_ERROR', error: i18n.tr('auth.errNetwork')
+    });
+    shouldThrow = false;
 
-  // 6) Server INVALID_PIN maps to settings.portalErrPinShort
-  nextResponse = { ok: false, code: 'INVALID_PIN', error: 'Bad pin' };
-  assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '1234' }), {
-    ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort')
-  });
+    // 6) Server INVALID_PIN maps to settings.portalErrPinShort
+    nextResponse = { ok: false, code: 'INVALID_PIN', error: 'Bad pin' };
+    assert.deepEqual(await authMod.submitTdtuLogin({ username: '52200123', password: 'secret', saveToVault: true, pin: '1234' }), {
+      ok: false, code: 'INVALID_PIN', error: i18n.tr('settings.portalErrPinShort')
+    });
 
-  // 7) Happy path returns { ok: true, session, vault }
-  const expectedSession = { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false };
-  const expectedVault = { configured: true, mode: 'device', unlocked: true, studentIdMask: '522•••23', failed: false, updatedAt: 42 };
-  nextResponse = { ok: true, session: expectedSession, vault: expectedVault };
-  const okRes = await authMod.submitTdtuLogin({ username: ' 52200123 ', password: 'secret', saveToVault: true, pin: '' });
-  assert.deepEqual(okRes, { ok: true, session: expectedSession, vault: expectedVault });
-  assert.deepEqual(sent.at(-1), { type: 'tdtu:login', username: '52200123', password: 'secret', saveToVault: true, pin: '' });
+    // 7) Happy path returns { ok: true, session, vault }
+    const expectedSession = { mssv: '52200123', fullName: 'Nguyen Van A', hasSecondMajor: false };
+    const expectedVault = { configured: true, mode: 'device', unlocked: true, studentIdMask: '522•••23', failed: false, updatedAt: 42 };
+    nextResponse = { ok: true, session: expectedSession, vault: expectedVault };
+    const okRes = await authMod.submitTdtuLogin({ username: ' 52200123 ', password: 'secret', saveToVault: true, pin: '' });
+    assert.deepEqual(okRes, { ok: true, session: expectedSession, vault: expectedVault });
+    assert.deepEqual(sent.at(-1), { type: 'tdtu:login', username: '52200123', password: 'secret', saveToVault: true, pin: '' });
+  } finally {
+    mockChrome.runtime.sendMessage = prevSendMessage;
+  }
 });
 
 test('Task 3: createTdtuAuthDialog clears secrets on visibilitychange and pagehide, and options-portal drops bindSecretReveal shim', async () => {

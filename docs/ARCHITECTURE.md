@@ -1,6 +1,6 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.1.9 / Schema v6)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.10 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, TDTU Student Mobile API HTTPS transport & JSON parser, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 credential vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.9`)**.
+This document describes the internal architecture, module dependency layers, TDTU Student Mobile API HTTPS transport & JSON parser, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 credential vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.10`)**.
 
 > **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'; ... connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn`), zero webpage DOM injection, cross-browser compatibility for Chrome/Edge 123+ (`manifest.json:minimum_chrome_version = "123"`) and Firefox 140+ (Firefox Android 142+).
 
@@ -10,7 +10,7 @@ This document describes the internal architecture, module dependency layers, TDT
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.1.9 (Chrome 123+ base; transformed by build.js for Firefox 140+)
+├── manifest.json                 # MV3 manifest v2.1.10 (Chrome 123+ base; transformed by build.js for Firefox 140+)
 ├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
 ├── background.js                 # MV3 ES-module service worker / event page (tdtu:* API, Sync Jobs, Alarms, Commands)
@@ -31,6 +31,7 @@ TDTU-Schedule-Exporter/
 │   ├── schedule-cache.mjs        # Serialized storage.local.cachedSchedule write queue (classes & exams)
 │   ├── diagnostics.mjs           # Bounded, sanitized diagnostic log queue (storage.local with session fallback)
 │   ├── portal-vault.mjs          # Web Crypto AES-GCM-256 vault (PBKDF2 PIN mode & IndexedDB non-extractable key)
+│   ├── tdtu-session.mjs          # Leaf: shared public session projection, AUTH_ERROR_CODES, formatAccountLabel & profile normalizer
 │   ├── tdtu-parser.mjs           # Pure TDTU Student Mobile API JSON normalizer (terms, weeks, Tuan mask, dual-major, exams, profile)
 │   ├── tdtu-api.mjs              # MV3 HTTPS Mobile API client, deviceid, RAM-only id_token session & single-flight 401/vault re-auth
 │   ├── analytics.mjs             # Up Next, weekly workload, free-slot finder, D-N countdown, diffs, clashes
@@ -58,7 +59,7 @@ TDTU-Schedule-Exporter/
 │   ├── options-portal.mjs        # Settings TDTU account card, collection weeks (1-20), freshness, silent recheck & vault UI
 │   └── options-calendar.mjs      # Settings OAuth wizard, connection test, calendar pickers, purge & sync history UI
 ├── styles/
-│   ├── tokens.css                # @layer + light-dark() WCAG AA tokens, mascot, notes, dialogs/popovers, motion
+│   ├── tokens.css                # @layer + light-dark() WCAG AA tokens, mascot, notes, shared .vault-unlock-*/.auth-* dialogs, popovers, motion
 │   ├── popup.css                 # @layer + @container 320px toolbar popup, inline sign-in, account bar, Up Next, Classes|Exams
 │   ├── collection.css            # @layer + @container + content-visibility rail/stage, account pill, Agenda, Grid, Inspect Popover
 │   └── options.css               # @layer + @container + content-visibility 6-section Settings IA, TDTU account card, vault & history
@@ -93,7 +94,7 @@ TDTU-Schedule-Exporter/
 ### Dependency Layers (Strict Acyclic DAG)
 
 ```text
-Layer 0 (Leaf)      : dates.mjs · config.mjs · icons.mjs · locales/{en,vi}.mjs
+Layer 0 (Leaf)      : dates.mjs · config.mjs · icons.mjs · locales/{en,vi}.mjs · tdtu-session.mjs
 Layer 1 (Core)      : i18n.mjs · settings.mjs
 Layer 2 (Domain)    : shared.mjs · templates.mjs · schedule-cache.mjs · portal-vault.mjs · tdtu-parser.mjs
 Layer 3 (Engines)   : tdtu-api.mjs · analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs · diagnostics.mjs
@@ -115,7 +116,7 @@ Layer 6 (Entries)   : background.js · popup.js · collection.js · options.js
 
 ### Transport & Token Isolation (`lib/tdtu-api.mjs`)
 - **Device identity:** Generates and persists a random non-secret UUID (`crypto.randomUUID()`) under `chrome.storage.local.tdtuDeviceId` with single-flight initialization.
-- **RAM-only session (`chrome.storage.session.tdtuApiSession`):** Stores `{ token, mssv, fullName, email, hasSecondMajor, authenticatedAt }` strictly in session RAM. Extension pages only ever receive `toPublicSession(session)` (never `token`/`id_token`).
+- **RAM-only session (`chrome.storage.session.tdtuApiSession`):** Stores `{ token, mssv, fullName, email, hasSecondMajor, authenticatedAt }` strictly in session RAM. Extension pages only ever receive `toPublicSession(session)` from `lib/tdtu-session.mjs` (never `token`/`id_token`), which also centralizes `AUTH_ERROR_CODES`, `formatAccountLabel()`, and `normalizeStudentProfile()`.
 - **Endpoints (`https://mobile-api.tdtu.edu.vn/TDT/`, verified against `libapp.so`):**
   - `POST login/checklogin` — authenticates with `application/x-www-form-urlencoded` fields (`username`, `password`, `deviceid`, `model`, `systemversion`, `devicetype`, `deviceName`), accepting `id_token` (or `data.access_token` fallback) and stripping accidental `Bearer ` prefixes, followed by best-effort `POST StudentInfo/GetInfo` to enrich `fullName`, `email`, and dual-major flag (`Boolean(sinhVien.LopCN2)`). `rawPost()` also unwraps ASP.NET double-encoded JSON strings.
   - `POST Login/RefeshValidateToken` — validates or rotates an active session token (preserving literal server endpoint spelling and `data.access_token` fallback).
@@ -315,7 +316,7 @@ Input Payload
 ## 8. UI Controllers, Hydration & Localization
 
 - **Strict CSP DOM construction & hydration:** Every UI module uses `document.createElement` / `h()` and `lib/icons.mjs` (`createElementNS` SVG factories) with zero `innerHTML`. `hydrateIcons()`, `hydrateMascot()`, and `hydrateVersionBadges()` run on load across extension pages.
-- **Modern CSS Architecture (`styles/tokens.css`, `popup.css`, `collection.css`, `options.css`):** Uses explicit `@layer reset, tokens, base, components, utilities;` ordering, `light-dark()` semantic tokens controlled via `color-scheme: dark` / `html[data-theme="light"] { color-scheme: light }`, native CSS nesting, `@container` component queries, and `content-visibility: auto` on long schedule and settings lists.
+- **Modern CSS Architecture (`styles/tokens.css`, `popup.css`, `collection.css`, `options.css`):** Uses explicit `@layer reset, tokens, base, components, utilities;` ordering, `light-dark()` semantic tokens controlled via `color-scheme: dark` / `html[data-theme="light"] { color-scheme: light }`, shared `.vault-unlock-*` and `.auth-*` modal styles in `styles/tokens.css` (consumed by popup, collection, and options without duplication), native CSS nesting, `@container` component queries, and `content-visibility: auto` on long schedule and settings lists.
 - **Native Popovers, Dialogs & Progress (`lib/schedule-ui.mjs`, `lib/color-popover.mjs`, `lib/collection-grid.mjs`, `lib/tdtu-auth-dialog.mjs`, `lib/vault-unlock-dialog.mjs`):**
   - Native top-layer Popover API (`popover="auto"` for `#colorPopover` and `#gridInspectPopover`, `popover="manual"` for the `#saved` toast in Options) with viewport-clamped positioning and `AbortController` listener cleanup.
   - Shared native modal `<dialog id="confirmDialog" closedby="any">` (`createConfirmDialog()`) replaces blocking `window.confirm()` prompts across Options; `#exportDialog`, `#vaultUnlockDialog`, and `#tdtuAuthDialog` likewise use `closedby="any"` and `AbortController` cleanup.
