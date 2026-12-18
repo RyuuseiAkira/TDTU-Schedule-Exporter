@@ -482,7 +482,7 @@
     border-radius: 999px;
     background: var(--accent-soft-bg);
     color: var(--accent-soft-ink);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 650;
     white-space: nowrap;
   }
@@ -1339,7 +1339,8 @@
     }
 
     & .btn-primary {
-      background: linear-gradient(135deg, light-dark(#0b7a75, #7fe9e0), light-dark(#0b7a75, #39c5bb) 60%, light-dark(#0b7a75, #2aa79e));
+      background-color: var(--accent);
+      background-image: linear-gradient(135deg, light-dark(#0b7a75, #7fe9e0), light-dark(#0b7a75, #39c5bb) 60%, light-dark(#0b7a75, #2aa79e));
       color: var(--accent-ink);
       border: 1px solid light-dark(#096561, transparent);
       font-size: 13px;
@@ -1347,7 +1348,8 @@
       box-shadow: 0 4px 0 light-dark(transparent, #0e7c75), 0 10px 20px light-dark(#0000001f, #00000080);
 
       &:hover:not(:disabled) {
-        background: linear-gradient(135deg, light-dark(#096561, #7fe9e0), light-dark(#096561, #39c5bb) 60%, light-dark(#096561, #2aa79e));
+        background-color: var(--accent-hover);
+        background-image: linear-gradient(135deg, light-dark(#096561, #7fe9e0), light-dark(#096561, #39c5bb) 60%, light-dark(#096561, #2aa79e));
         filter: brightness(1.06);
       }
 

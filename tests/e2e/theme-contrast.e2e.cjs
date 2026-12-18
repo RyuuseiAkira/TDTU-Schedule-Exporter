@@ -24,7 +24,15 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
   let checks = 0;
 
   async function fetchPopupClasses(rows) {
-    await page.evaluate(data => { window.fixture = data; window.mode = 'normal'; }, rows);
+    await page.evaluate(data => {
+      window.mockApiState.weeks = [{
+        range: { from: '2026-11-09', to: '2026-11-16' },
+        classes: data,
+        complete: true
+      }];
+      window.mockApiState.slow = false;
+      window.mockApiState.failCode = '';
+    }, rows);
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
   }
@@ -149,21 +157,35 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     }
     checks++;
 
-    // 3. Popup light WCAG AA contrast (320px)
+    // 3. Popup light WCAG AA contrast (320px: signed-out inline sign-in form + loaded schedule)
     await page.setViewportSize({ width: 320, height: 640 });
     await page.goto('http://localhost/popup.html');
     await page.evaluate(() => {
-      window.popupTabUrl = null;
+      sessionStorage.clear();
+      window.setMockApiState({ authenticated: false, session: null, weeks: null, failCode: '', slow: false });
       localStorage.setItem('settings', JSON.stringify({
         schemaVersion: 6, language: 'en', uiTheme: 'light', minimalMode: false,
-        automaticTimetable: false, upcomingOnly: false, showRoomHelper: true, freshnessDays: 7,
+        upcomingOnly: false, showRoomHelper: true, freshnessDays: 7,
         subjects: { '501042': { color: 'tomato', name: 'PPLT', note: 'Lab seat 12' } }
       }));
       localStorage.removeItem('cachedSchedule');
       localStorage.removeItem('scheduleAlert');
     });
     await page.reload();
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && !!document.body.dataset.stage);
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light' && document.body.dataset.stage === 'signin');
+    await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+    await noOverflow();
+    await assertContrast('#popupSignInTitle', 'rgb(255, 255, 255)');
+    await assertContrast('.popup-signin-hint', 'rgb(255, 255, 255)');
+    await assertContrast('.popup-signin-field label', 'rgb(255, 255, 255)');
+    await assertContrast('#popupSignInBtn', 'rgb(11, 122, 117)');
+
+    await page.locator('#popupStudentId').fill('52200123');
+    await page.locator('#popupPassword').fill('ValidPass#99');
+    await page.locator('#popupSignInBtn').click();
+    await page.locator('#popupAccountBar').waitFor({ state: 'visible' });
+    await assertContrast('#popupAccountName', 'rgb(255, 255, 255)');
+
     await fetchPopupClasses([base, { ...base, code: '502044', name: 'Tổ chức máy tính', note: 'Bring lab notes', periodEnd: 4 }]);
     if (!(await page.locator('#scheduleContainer').evaluate(el => el.open))) {
       await page.locator('#scheduleLabel').click();
@@ -179,23 +201,30 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await assertLightSurface('.badge.subject-note');
     await assertLightSurface('.badge.conflict');
     await assertLightSurface('.overlap-warning');
-    await page.locator('#modeManualBtn').hover();
-    await assertContrast('#modeManualBtn', 'rgb(11, 122, 117)');
-    await page.evaluate(() => { window.fixture = []; });
+    await page.locator('#kindClassesBtn').hover();
+    await assertContrast('#kindClassesBtn', 'rgb(11, 122, 117)');
+    await page.evaluate(() => { window.mockApiState.weeks = null; });
     checks++;
 
-    // 4. Collection light WCAG AA contrast (collecting step + 1100px & 320px ready Agenda/Grid + .scope-row wrap)
+    // 4. Collection light WCAG AA contrast (#tdtuAuthDialog + collecting step + 1100px & 320px ready Agenda/Grid + .scope-row wrap)
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       sessionStorage.clear();
       sessionStorage.setItem('collectionUiTheme', 'light');
       sessionStorage.setItem('collectionMinimalMode', '0');
+      window.setMockApiState({ authenticated: false, session: null, slow: false });
     });
     await page.goto('http://localhost/collection.html');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
+    await assertLightSurface('#authDialogTitle', 'rgb(255, 255, 255)');
+    await assertLightSurface('#authDialogHint', 'rgb(255, 255, 255)');
+    await assertContrast('#tdtuAuthDialog .vault-unlock-label', 'rgb(255, 255, 255)');
+    await assertContrast('#authSubmitBtn', 'rgb(11, 122, 117)');
+    await page.locator('#authCancelBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
     await page.locator('.review-step-label').first().waitFor({ state: 'visible' });
     await assertLightSurface('.review-step-label', 'rgb(255, 255, 255)');
-    await page.locator('#cancelCollectBtn').click();
 
     await page.evaluate(() => {
       sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
@@ -313,6 +342,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       localStorage.setItem('settings', JSON.stringify({ ...s, uiTheme: 'dark', minimalMode: false }));
       localStorage.removeItem('cachedSchedule');
       localStorage.removeItem('scheduleAlert');
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, slow: false });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-dark', ...session }));
     });
     await page.reload();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && !!document.body.dataset.stage);
@@ -323,7 +355,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       '.week-day.has-classes:not([aria-pressed="true"])',
       7.0
     );
-    await page.evaluate(() => { window.fixture = []; });
+    await page.evaluate(() => { window.mockApiState.weeks = null; });
 
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
@@ -431,10 +463,13 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => {
       localStorage.setItem('settings', JSON.stringify({
         schemaVersion: 6, language: 'en', uiTheme: 'dark', minimalMode: false,
-        automaticTimetable: false, upcomingOnly: false, showRoomHelper: true, freshnessDays: 7
+        upcomingOnly: false, showRoomHelper: true, freshnessDays: 7
       }));
       localStorage.removeItem('cachedSchedule');
       localStorage.removeItem('scheduleAlert');
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, slow: false });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-7b', ...session }));
     });
     await page.reload();
     await page.waitForFunction(() => !!document.body.dataset.stage);
@@ -461,7 +496,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.notEqual(popupRootOverflow, 'hidden', 'Opening #exportDialog on popup.html must not set root overflow: hidden');
     await page.keyboard.press('Escape');
     await page.locator('#exportDialog').waitFor({ state: 'hidden' });
-    await page.evaluate(() => { window.fixture = []; });
+    await page.evaluate(() => { window.mockApiState.weeks = null; });
 
     // 7c. Collection: .agenda-color-btn >= 24x24, #exportDialog does not lock root overflow
     await page.setViewportSize({ width: 1100, height: 820 });

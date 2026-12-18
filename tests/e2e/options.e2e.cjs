@@ -18,9 +18,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.goto('http://localhost/options.html');
     await page.evaluate(() => {
       localStorage.setItem('settings', JSON.stringify({
-        schemaVersion: 5,
+        schemaVersion: 6,
         language: 'en',
-        automaticTimetable: false,
         upcomingOnly: false,
         showRoomHelper: true,
         freshnessDays: 7,
@@ -63,7 +62,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#pngTheme').selectOption('light');
     await page.locator('#subjects select.subject-reminder').first().selectOption('30');
     await page.locator('#subjects input.subject-note').first().fill('Dr. Minh · Lab seat 12');
-    await page.locator('#automaticTimetable').check();
+    assert.equal(await page.locator('#weeksToCollect').isDisabled(), false);
     assert.equal(await page.locator('#showPastSemesters').isChecked(), false);
     await page.locator('#showPastSemesters').check();
     await page.locator('#weeksToCollect').fill('16');
@@ -261,7 +260,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#importSettingsFile').setInputFiles(importPath);
     await page.waitForFunction(() => document.querySelector('#weeksToCollect').value === '12');
     assert.match(await page.locator('#saved').innerText(), /Imported \d+ subject\(s\) and \d+ filter rule\(s\)/);
-    assert.match(await page.locator('#backup-section .hint').innerText(), /Portal login/);
+    assert.match(await page.locator('#backup-section .hint').innerText(), /saved TDTU login/);
     assert.equal(await page.locator('#clientId').inputValue(), '12345-demo.apps.googleusercontent.com');
     checks++;
 
@@ -420,7 +419,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => /Auto-unlock/.test(document.querySelector('#portalVaultStatus')?.textContent || '') && !document.querySelector('#savePortalLoginBtn').disabled);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').calendarId === 'tdtu-race@group.calendar.google.com');
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).calendarId, 'tdtu-race@group.calendar.google.com');
-    assert.match(await page.locator('#saved').innerText(), /Student Portal login saved securely/);
+    assert.match(await page.locator('#saved').innerText(), /TDTU login saved securely/);
     const storedDevVaultStr = await page.evaluate(() => localStorage.getItem('portalVault') || '');
     assert(storedDevVaultStr.includes('"mode":"device"'));
     assert.equal(storedDevVaultStr.includes('52200123'), false);
@@ -462,6 +461,28 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'false');
     assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');
     assert.equal(await page.locator('#togglePortalPassword').getAttribute('aria-pressed'), 'false');
+    checks++;
+
+    // TDTU Account Session card: Not signed in -> Sign in via #tdtuAuthDialog -> Signed in + Dual major -> Sign out
+    await page.locator('#tdtuAccountCard').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#tdtuAccountStatus').innerText(), /Not signed in/);
+    assert.equal(await page.locator('#tdtuAccountSignInBtn').isVisible(), true);
+    assert.equal(await page.locator('#tdtuAccountSignOutBtn').isVisible(), false);
+    await page.evaluate(() => { window.mockApiState.loginHasSecondMajor = true; });
+    await page.locator('#tdtuAccountSignInBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
+    await page.locator('#authStudentId').fill('52200123');
+    await page.locator('#authPassword').fill('MyTdtuSecret#99');
+    await page.locator('#authSubmitBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
+    await page.locator('#tdtuAccountSignOutBtn').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#tdtuAccountStatus').innerText(), /Signed in as Nguyen Van A \(52200123\)/);
+    assert.equal(await page.locator('#tdtuAccountDualMajor').isVisible(), true);
+    await page.locator('#tdtuAccountSignOutBtn').click();
+    await page.locator('#tdtuAccountSignInBtn').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#tdtuAccountStatus').innerText(), /Not signed in/);
+    assert.equal(await page.locator('#tdtuAccountDualMajor').isVisible(), false);
+    await page.evaluate(() => { window.mockApiState.loginHasSecondMajor = false; });
     checks++;
 
     // 17. Custom Event Title & Description Template Editor + token chips + live preview
@@ -546,27 +567,27 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#titleFormat').selectOption('custom');
     const titleTemplateInput = page.locator('#titleTemplate');
     await titleTemplateInput.waitFor({ state: 'visible', timeout: 2500 });
-    const autoBeforeExternal = await page.locator('#automaticTimetable').isChecked();
+    const pastBeforeExternal = await page.locator('#showPastSemesters').isChecked();
     await titleTemplateInput.focus();
     await titleTemplateInput.fill('');
     await titleTemplateInput.type('Draft {name}');
-    await page.evaluate(async ({ theme, nextAuto }) => {
+    await page.evaluate(async ({ theme, nextPast }) => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
-      await chrome.storage.local.set({ settings: { ...s, uiTheme: theme, automaticTimetable: nextAuto } });
-    }, { theme: prevTheme, nextAuto: !autoBeforeExternal });
+      await chrome.storage.local.set({ settings: { ...s, uiTheme: theme, showPastSemesters: nextPast } });
+    }, { theme: prevTheme, nextPast: !pastBeforeExternal });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Draft {name}');
     assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
     assert.equal(await titleTemplateInput.inputValue(), 'Draft {name}');
-    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).automaticTimetable, !autoBeforeExternal);
-    assert.equal(await page.locator('#automaticTimetable').isChecked(), autoBeforeExternal, 'DOM must defer update while form control is focused');
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).showPastSemesters, !pastBeforeExternal);
+    assert.equal(await page.locator('#showPastSemesters').isChecked(), pastBeforeExternal, 'DOM must defer update while form control is focused');
     await titleTemplateInput.type(' B');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Draft {name} B');
     assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
-    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).automaticTimetable, !autoBeforeExternal, 'subsequent keystroke must not revert deferred external key');
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('settings'))).showPastSemesters, !pastBeforeExternal, 'subsequent keystroke must not revert deferred external key');
     await titleTemplateInput.blur();
-    await page.waitForFunction(expected => document.querySelector('#automaticTimetable')?.checked === expected, !autoBeforeExternal);
-    await page.locator('#automaticTimetable').setChecked(autoBeforeExternal);
-    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').automaticTimetable === expected, autoBeforeExternal);
+    await page.waitForFunction(expected => document.querySelector('#showPastSemesters')?.checked === expected, !pastBeforeExternal);
+    await page.locator('#showPastSemesters').setChecked(pastBeforeExternal);
+    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').showPastSemesters === expected, pastBeforeExternal);
     await titleTemplateInput.fill('');
     await page.locator('#titleFormat').selectOption('vi');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');
@@ -574,40 +595,40 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     // Clicking a rebuilt button while deferredExternalKeys is pending must not swallow the click
     await page.locator('#titleFormat').selectOption('custom');
     await titleTemplateInput.waitFor({ state: 'visible', timeout: 2500 });
-    const autoBeforeClick = await page.locator('#automaticTimetable').isChecked();
+    const pastBeforeClick = await page.locator('#showPastSemesters').isChecked();
     await titleTemplateInput.focus();
     await titleTemplateInput.fill('');
     await titleTemplateInput.type('Keep {code}');
-    await page.evaluate(async nextAuto => {
+    await page.evaluate(async nextPast => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
-      await chrome.storage.local.set({ settings: { ...s, automaticTimetable: nextAuto } });
-    }, !autoBeforeClick);
+      await chrome.storage.local.set({ settings: { ...s, showPastSemesters: nextPast } });
+    }, !pastBeforeClick);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleTemplate === 'Keep {code}');
     assert.equal(await titleTemplateInput.evaluate(el => el === document.activeElement), true);
-    assert.equal(await page.locator('#automaticTimetable').isChecked(), autoBeforeClick);
+    assert.equal(await page.locator('#showPastSemesters').isChecked(), pastBeforeClick);
 
     const targetRowIndex = await page.locator('#subjects .row input.code').evaluateAll(els => els.findIndex(el => el.value === '501042'));
     assert(targetRowIndex >= 0);
     const bananaDot = page.locator('#subjects .row').nth(targetRowIndex).locator('button.dot[data-color="banana"]');
     await bananaDot.click();
-    await page.waitForFunction(({ expectedAuto }) => {
+    await page.waitForFunction(({ expectedPast }) => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
       return s.subjects?.['501042']?.color === 'banana'
-        && document.querySelector('#automaticTimetable')?.checked === expectedAuto;
-    }, { expectedAuto: !autoBeforeClick }, { timeout: 5000 });
+        && document.querySelector('#showPastSemesters')?.checked === expectedPast;
+    }, { expectedPast: !pastBeforeClick }, { timeout: 5000 });
     const afterBananaClick = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') || '{}'));
     assert.equal(afterBananaClick.titleTemplate, 'Keep {code}');
     assert.equal(afterBananaClick.subjects?.['501042']?.color, 'banana');
-    assert.equal(afterBananaClick.automaticTimetable, !autoBeforeClick);
-    assert.equal(await page.locator('#automaticTimetable').isChecked(), !autoBeforeClick);
+    assert.equal(afterBananaClick.showPastSemesters, !pastBeforeClick);
+    assert.equal(await page.locator('#showPastSemesters').isChecked(), !pastBeforeClick);
     assert.equal(await titleTemplateInput.inputValue(), 'Keep {code}');
     assert.equal(
       await page.locator('#subjects .row').nth(targetRowIndex).locator('button.dot[data-color="banana"]').getAttribute('aria-pressed'),
       'true'
     );
 
-    await page.locator('#automaticTimetable').setChecked(autoBeforeClick);
-    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').automaticTimetable === expected, autoBeforeClick);
+    await page.locator('#showPastSemesters').setChecked(pastBeforeClick);
+    await page.waitForFunction(expected => JSON.parse(localStorage.getItem('settings') || '{}').showPastSemesters === expected, pastBeforeClick);
     await titleTemplateInput.fill('');
     await page.locator('#titleFormat').selectOption('vi');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings') || '{}').titleFormat === 'vi');

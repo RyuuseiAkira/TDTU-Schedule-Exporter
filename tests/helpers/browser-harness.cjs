@@ -52,15 +52,48 @@ function getMimeType(name) {
 
 function installChromeExtensionMock() {
   const listeners = [];
-  const tabUpdatedListeners = new Set();
-  const tabRemovedListeners = new Set();
-  window.fixture = [];
-  window.mode = 'normal';
   window.failSave = false;
-  window.removedTabs = [];
+  window.failMessage = false;
   window.syncCancelCalls = [];
   window.badgeTextCalls = [];
+  window.createdTabs = [];
+  window.tdtuRequests = [];
+  window.tdtuCancelCalls = [];
+  window.tdtuLogoutCalls = 0;
+  window.vaultReloginCalls = [];
   window.mockBadgeText = sessionStorage.getItem('mockBadgeText') || '';
+
+  const persistedApiState = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('mockApiState') || 'null');
+    } catch {
+      return null;
+    }
+  })();
+
+  window.mockApiState = {
+    authenticated: false,
+    session: null,
+    weeks: null,
+    examTabs: null,
+    portalOptions: null,
+    failCode: '',
+    failError: '',
+    failOnce: false,
+    slow: false,
+    loginFail: false,
+    loginNetworkFail: false,
+    loginFullName: 'Nguyen Van A',
+    loginHasSecondMajor: false,
+    autoLoginFail: false,
+    ...(persistedApiState || {})
+  };
+
+  window.setMockApiState = patch => {
+    Object.assign(window.mockApiState, patch || {});
+    sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
+    return window.mockApiState;
+  };
 
   const fixedNowIso = sessionStorage.getItem('popupFixedNowIso');
   if (fixedNowIso) {
@@ -73,20 +106,205 @@ function installChromeExtensionMock() {
   }
 
   const sessionStore = {
-    get: async keys => Object.fromEntries([keys].flat().map(k => [k, JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null')])),
+    get: async keys => Object.fromEntries(
+      [keys].flat().map(k => [k, JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null')])
+    ),
     set: async obj => {
       for (const k in obj) {
+        const oldValue = JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null');
         sessionStorage.setItem('ext_session_' + k, JSON.stringify(obj[k]));
-        listeners.forEach(fn => fn({ [k]: { newValue: obj[k] } }, 'session'));
+        listeners.forEach(fn => fn({ [k]: { oldValue: oldValue ?? undefined, newValue: obj[k] } }, 'session'));
       }
     },
     remove: async keys => {
       for (const k of [keys].flat()) {
+        const oldValue = JSON.parse(sessionStorage.getItem('ext_session_' + k) || 'null');
         sessionStorage.removeItem('ext_session_' + k);
-        listeners.forEach(fn => fn({ [k]: { newValue: undefined } }, 'session'));
+        listeners.forEach(fn => fn({ [k]: { oldValue: oldValue ?? undefined, newValue: undefined } }, 'session'));
       }
     }
   };
+
+  const pendingRequests = new Map(); // requestId -> cancel callback
+
+  async function buildDefaultWeeks(count = 2) {
+    const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('/lib/dates.mjs');
+    const today = vietnamDate();
+    const monday = mondayOfIso(today);
+    const makeCourse = (from, name, dayOffset, periodStart, periodEnd, code = '') => ({
+      name,
+      engName: name,
+      code,
+      room: 'F307',
+      group: 'Nhóm 5',
+      note: 'Bring lab notes',
+      dayOfWeek: dayOffset === 6 ? 0 : dayOffset + 1,
+      exactDate: offsetCalendarDate(from, dayOffset),
+      periodStart,
+      periodEnd
+    });
+
+    const total = Math.max(1, Math.trunc(Number(count) || 2));
+    const weeks = [];
+    for (let i = 0; i < total; i++) {
+      const from = offsetCalendarDate(monday, i * 7);
+      const to = offsetCalendarDate(from, 7);
+      let classes = [];
+      if (i === 1) {
+        classes = [
+          makeCourse(from, 'Distributed systems and advanced network architecture for application development', 1, 1, 3, '501042'),
+          makeCourse(from, 'Algorithms', 1, 2, 4, '502044'),
+          makeCourse(from, 'Database lab', 2, 1, 2, '302053')
+        ];
+      } else if (i === 2) {
+        classes = [makeCourse(from, 'Excluded seminar', 1, 1, 2, '999999')];
+      }
+      weeks.push({ range: { from, to }, classes, complete: true });
+    }
+    return {
+      weeks,
+      portalOptions: {
+        terms: [
+          { value: '20261', label: 'HK1/2026-2027', selected: true },
+          { value: '20262', label: 'HK2/2026-2027', selected: false }
+        ],
+        currentTermId: '20261',
+        weeks: weeks.map((w, idx) => ({
+          value: String(idx + 1),
+          label: `Week ${idx + 1} (${w.range.from})`,
+          fromIso: w.range.from,
+          selected: idx === 0
+        }))
+      }
+    };
+  }
+
+  async function buildDefaultExamTabs() {
+    const { offsetCalendarDate, vietnamDate } = await import('/lib/dates.mjs');
+    const todayIso = vietnamDate();
+    const midDate = offsetCalendarDate(todayIso, 3);
+    const finDate = offsetCalendarDate(todayIso, 12);
+    return {
+      examTabs: [
+        {
+          termId: '136',
+          termName: 'HK1/2026-2027',
+          kind: 'midterm',
+          complete: true,
+          exams: [{
+            key: '136|midterm|502044|Nhóm 5|1',
+            termId: '136',
+            name: 'Algorithms',
+            engName: 'Algorithms',
+            code: '502044',
+            group: 'Nhóm 5',
+            room: 'A707',
+            note: '',
+            start: `${midDate}T08:00:00`,
+            end: `${midDate}T09:00:00`,
+            examKind: 'midterm'
+          }]
+        },
+        {
+          termId: '136',
+          termName: 'HK1/2026-2027',
+          kind: 'final',
+          complete: true,
+          exams: [{
+            key: '136|final|302053|Nhóm 2|1',
+            termId: '136',
+            name: 'Database Systems',
+            engName: 'Database Systems',
+            code: '302053',
+            group: 'Nhóm 2',
+            room: 'B305',
+            note: '',
+            start: `${finDate}T13:30:00`,
+            end: `${finDate}T15:00:00`,
+            examKind: 'final'
+          }]
+        }
+      ],
+      portalOptions: {
+        terms: [
+          { value: '136', label: 'HK1/2026-2027', selected: true },
+          { value: '137', label: 'HK2/2026-2027', selected: false }
+        ],
+        currentTermId: '136'
+      }
+    };
+  }
+
+  async function ensureApiAuthenticated() {
+    const state = window.mockApiState;
+    if (state.authenticated && state.session) return { ok: true, session: state.session };
+
+    const storedSession = (await sessionStore.get('tdtuApiSession')).tdtuApiSession;
+    if (storedSession && (storedSession.mssv || storedSession.fullName)) {
+      state.authenticated = true;
+      state.session = {
+        mssv: storedSession.mssv || '',
+        fullName: storedSession.fullName || '',
+        email: storedSession.email || '',
+        hasSecondMajor: Boolean(storedSession.hasSecondMajor),
+        authenticatedAt: storedSession.authenticatedAt || Date.now()
+      };
+      return { ok: true, session: state.session };
+    }
+
+    const storedSettings = (await chrome.storage.local.get('settings')).settings || {};
+    if (storedSettings.autoPortalLogin) {
+      const { readPortalCredentials, markPortalLoginFailed } = await import('/lib/portal-vault.mjs');
+      const creds = await readPortalCredentials();
+      if (!creds.ok) {
+        if (creds.reason === 'locked') return { ok: false, code: 'VAULT_LOCKED', error: 'Credential vault is locked' };
+        if (creds.reason === 'failed') return { ok: false, code: 'VAULT_FAILED', error: 'Saved vault credentials previously failed' };
+        if (creds.reason === 'key_missing') return { ok: false, code: 'VAULT_KEY_MISSING', error: 'Vault device key is missing' };
+        return { ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required' };
+      }
+      window.vaultReloginCalls.push({ studentId: creds.studentId, hasPassword: Boolean(creds.password) });
+      if (state.autoLoginFail) {
+        await markPortalLoginFailed(true, creds.revision);
+        return { ok: false, code: 'VAULT_FAILED', error: 'Saved vault credentials were rejected' };
+      }
+      const nextSession = {
+        mssv: creds.studentId,
+        fullName: state.loginFullName || 'Nguyen Van A',
+        email: `${creds.studentId}@student.tdtu.edu.vn`,
+        hasSecondMajor: Boolean(state.loginHasSecondMajor),
+        authenticatedAt: Date.now()
+      };
+      state.authenticated = true;
+      state.session = nextSession;
+      await sessionStore.set({ tdtuApiSession: { token: 'mock-vault-token', ...nextSession } });
+      return { ok: true, session: nextSession };
+    }
+
+    return { ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required' };
+  }
+
+  async function waitWithCancel(requestId, delayMs) {
+    return new Promise(resolve => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        if (requestId) pendingRequests.delete(requestId);
+        resolve(false);
+      }, delayMs);
+      if (requestId) {
+        pendingRequests.set(requestId, () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          pendingRequests.delete(requestId);
+          resolve(true);
+        });
+      }
+    });
+  }
+
+  let pendingSyncTimer = null;
 
   window.chrome = {
     storage: {
@@ -99,14 +317,16 @@ function installChromeExtensionMock() {
         set: async object => {
           if (window.failSave) throw Error('Storage failed');
           for (const key in object) {
+            const oldValue = JSON.parse(localStorage.getItem(key) || 'null');
             localStorage.setItem(key, JSON.stringify(object[key]));
-            listeners.forEach(fn => fn({ [key]: { newValue: object[key] } }, 'local'));
+            listeners.forEach(fn => fn({ [key]: { oldValue: oldValue ?? undefined, newValue: object[key] } }, 'local'));
           }
         },
         remove: async keys => {
           for (const key of [keys].flat()) {
+            const oldValue = JSON.parse(localStorage.getItem(key) || 'null');
             localStorage.removeItem(key);
-            listeners.forEach(fn => fn({ [key]: { newValue: undefined } }, 'local'));
+            listeners.forEach(fn => fn({ [key]: { oldValue: oldValue ?? undefined, newValue: undefined } }, 'local'));
           }
         }
       },
@@ -114,14 +334,16 @@ function installChromeExtensionMock() {
       onChanged: { addListener: fn => listeners.push(fn) }
     },
     tabs: {
-      query: async () => [{ id: 1, url: window.popupTabUrl || 'https://lichhoc-lichthi.tdtu.edu.vn/' }],
-      create: () => {},
-      remove: async id => {
-        window.removedTabs.push(id);
-        tabRemovedListeners.forEach(fn => fn(id));
+      query: async () => [],
+      create: async opts => {
+        window.createdTabs.push(opts);
+        if (window.navigateOnTabCreate && opts?.url) {
+          location.assign(opts.url);
+        }
+        return { id: 99, url: opts?.url || '' };
       },
-      onUpdated: { addListener: fn => tabUpdatedListeners.add(fn), removeListener: fn => tabUpdatedListeners.delete(fn) },
-      onRemoved: { addListener: fn => tabRemovedListeners.add(fn), removeListener: fn => tabRemovedListeners.delete(fn) }
+      getCurrent: async () => ({ id: 4 }),
+      update: async (id, props) => ({ id, ...(props || {}) })
     },
     runtime: {
       openOptionsPage: () => {},
@@ -135,10 +357,6 @@ function installChromeExtensionMock() {
           const { readDiagnostics } = await import('/lib/diagnostics.mjs');
           return { entries: await readDiagnostics() };
         }
-        if (msg?.type === 'collection:open-tab') {
-          if (sessionStorage.getItem('missingCollectionWorker')) return undefined;
-          return { tab: await chrome.tabs.create({ url: msg.url, active: msg.active }) };
-        }
         if (window.failMessage) throw Error('No worker');
         if (msg?.type === 'schedule:cache-save') {
           const cacheReply = sessionStorage.getItem('cacheReply');
@@ -148,6 +366,152 @@ function installChromeExtensionMock() {
           const cache = await saveCachedSchedule(msg.options);
           return { saved: true, cache };
         }
+
+        if (msg?.type === 'tdtu:session') {
+          const { getPortalVaultStatus } = await import('/lib/portal-vault.mjs');
+          const vault = await getPortalVaultStatus().catch(() => ({
+            configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0
+          }));
+          const stored = (await sessionStore.get('tdtuApiSession')).tdtuApiSession;
+          if (stored && !window.mockApiState.authenticated) {
+            window.mockApiState.authenticated = true;
+            window.mockApiState.session = {
+              mssv: stored.mssv || '',
+              fullName: stored.fullName || '',
+              email: stored.email || '',
+              hasSecondMajor: Boolean(stored.hasSecondMajor),
+              authenticatedAt: stored.authenticatedAt || Date.now()
+            };
+          }
+          const authenticated = Boolean(window.mockApiState.authenticated && window.mockApiState.session);
+          return {
+            authenticated,
+            session: authenticated ? window.mockApiState.session : null,
+            vault
+          };
+        }
+
+        if (msg?.type === 'tdtu:login') {
+          window.tdtuRequests.push({ type: 'tdtu:login', username: msg.username, saveToVault: Boolean(msg.saveToVault) });
+          if (window.mockApiState.slow) {
+            await new Promise(resolve => setTimeout(resolve, typeof window.mockApiState.slow === 'number' ? window.mockApiState.slow : 150));
+          }
+          if (window.mockApiState.loginNetworkFail) {
+            return { ok: false, code: 'NETWORK_ERROR', error: 'Could not reach TDTU server.' };
+          }
+          if (window.mockApiState.loginFail || msg.password === 'wrong') {
+            return { ok: false, code: 'INVALID_CREDENTIALS', error: 'Invalid Student ID or password.' };
+          }
+          const username = String(msg.username || '').trim();
+          const session = {
+            mssv: username,
+            fullName: window.mockApiState.loginFullName || 'Nguyen Van A',
+            email: `${username}@student.tdtu.edu.vn`,
+            hasSecondMajor: Boolean(window.mockApiState.loginHasSecondMajor),
+            authenticatedAt: Date.now()
+          };
+          window.mockApiState.authenticated = true;
+          window.mockApiState.session = session;
+          sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
+          await sessionStore.set({ tdtuApiSession: { token: 'mock-token-' + Date.now(), ...session } });
+
+          const { getPortalVaultStatus, savePortalCredentials, markPortalLoginFailed } = await import('/lib/portal-vault.mjs');
+          if (msg.saveToVault === true) {
+            await savePortalCredentials({ studentId: username, password: msg.password, pin: msg.pin || '' });
+            await markPortalLoginFailed(false).catch(() => {});
+            const currentSettings = (await chrome.storage.local.get('settings')).settings || {};
+            if (!currentSettings.autoPortalLogin) {
+              await chrome.storage.local.set({ settings: { ...currentSettings, autoPortalLogin: true } });
+            }
+          }
+          const vault = await getPortalVaultStatus().catch(() => ({
+            configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0
+          }));
+          return { ok: true, session, vault };
+        }
+
+        if (msg?.type === 'tdtu:logout') {
+          window.tdtuLogoutCalls++;
+          for (const cancelFn of [...pendingRequests.values()]) cancelFn();
+          pendingRequests.clear();
+          window.mockApiState.authenticated = false;
+          window.mockApiState.session = null;
+          sessionStorage.setItem('mockApiState', JSON.stringify(window.mockApiState));
+          await sessionStore.remove(['tdtuApiSession', 'lastCollection']);
+          return { ok: true };
+        }
+
+        if (msg?.type === 'tdtu:cancel') {
+          window.tdtuCancelCalls.push(msg);
+          const reqId = msg.requestId ? String(msg.requestId) : '';
+          if (reqId && pendingRequests.has(reqId)) {
+            pendingRequests.get(reqId)();
+            return { cancelled: true };
+          }
+          if (!reqId && pendingRequests.size > 0) {
+            for (const cancelFn of [...pendingRequests.values()]) cancelFn();
+            pendingRequests.clear();
+            return { cancelled: true };
+          }
+          return { cancelled: false };
+        }
+
+        if (msg?.type === 'tdtu:collect-weeks') {
+          window.tdtuRequests.push(msg);
+          if (sessionStorage.getItem('missingWorker') === '1') return undefined;
+          const reqId = msg.requestId ? String(msg.requestId) : '';
+          if (window.mockApiState.slow) {
+            const delay = typeof window.mockApiState.slow === 'number' ? window.mockApiState.slow : 300;
+            const aborted = await waitWithCancel(reqId, delay);
+            if (aborted) return { ok: false, code: 'ABORTED', error: 'Collection cancelled.' };
+          }
+          if (window.mockApiState.failCode) {
+            const code = window.mockApiState.failCode;
+            const error = window.mockApiState.failError || 'Mock API error';
+            if (window.mockApiState.failOnce) {
+              window.mockApiState.failCode = '';
+              window.mockApiState.failError = '';
+              window.mockApiState.failOnce = false;
+            }
+            return { ok: false, code, error };
+          }
+          const auth = await ensureApiAuthenticated();
+          if (!auth.ok) return auth;
+
+          const defaults = await buildDefaultWeeks(msg.count || 2);
+          const weeks = Array.isArray(window.mockApiState.weeks) ? window.mockApiState.weeks : defaults.weeks;
+          const portalOptions = window.mockApiState.portalOptions?.classes || defaults.portalOptions;
+          return { ok: true, weeks, portalOptions, session: auth.session };
+        }
+
+        if (msg?.type === 'tdtu:collect-exams') {
+          window.tdtuRequests.push(msg);
+          if (sessionStorage.getItem('missingWorker') === '1') return undefined;
+          const reqId = msg.requestId ? String(msg.requestId) : '';
+          if (window.mockApiState.slow) {
+            const delay = typeof window.mockApiState.slow === 'number' ? window.mockApiState.slow : 300;
+            const aborted = await waitWithCancel(reqId, delay);
+            if (aborted) return { ok: false, code: 'ABORTED', error: 'Collection cancelled.' };
+          }
+          if (window.mockApiState.failCode) {
+            const code = window.mockApiState.failCode;
+            const error = window.mockApiState.failError || 'Mock API error';
+            if (window.mockApiState.failOnce) {
+              window.mockApiState.failCode = '';
+              window.mockApiState.failError = '';
+              window.mockApiState.failOnce = false;
+            }
+            return { ok: false, code, error };
+          }
+          const auth = await ensureApiAuthenticated();
+          if (!auth.ok) return auth;
+
+          const defaults = await buildDefaultExamTabs();
+          const examTabs = Array.isArray(window.mockApiState.examTabs) ? window.mockApiState.examTabs : defaults.examTabs;
+          const portalOptions = window.mockApiState.portalOptions?.exams || defaults.portalOptions;
+          return { ok: true, examTabs, portalOptions, session: auth.session };
+        }
+
         if (msg?.type === 'calendar:list') {
           return {
             calendars: [
@@ -188,7 +552,60 @@ function installChromeExtensionMock() {
         }
         if (msg?.type === 'sync:cancel') {
           window.syncCancelCalls.push(msg);
+          if (pendingSyncTimer) { clearTimeout(pendingSyncTimer); pendingSyncTimer = null; }
+          listeners.forEach(fn => fn({
+            syncJob: { newValue: { jobId: msg.jobId, kind: 'classes', state: 'cancelled', completedIndices: [] } }
+          }, 'local'));
           return { cancelled: true };
+        }
+        if (msg?.type === 'sync:preview') {
+          window.batch = msg;
+          const allEvs = (msg.weeks || []).flatMap(w => w.events || []);
+          const itemDiffs = {};
+          if (allEvs[0]) itemDiffs[allEvs[0].key] = { status: 'updated', changes: ['room'], prevLocation: 'F301' };
+          if (allEvs[1]) itemDiffs[allEvs[1].key] = { status: 'new', changes: [], prevLocation: '' };
+          return {
+            counts: { created: 2, updated: 1, unchanged: 0, deleted: 0 },
+            breakdown: { time: 0, room: 1, title: 0, note: 0, color: 0, reminder: 0, metadata: 0 },
+            itemDiffs
+          };
+        }
+        if (msg?.type === 'sync:start') {
+          window.batch = msg;
+          const jobId = msg.jobId;
+          if (pendingSyncTimer) { clearTimeout(pendingSyncTimer); pendingSyncTimer = null; }
+          if (window.holdSyncForCancel) {
+            pendingSyncTimer = setTimeout(() => { pendingSyncTimer = null; }, 30000);
+            return { started: true, jobId };
+          }
+          if (location.pathname === '/collection.html') {
+            pendingSyncTimer = setTimeout(() => {
+              pendingSyncTimer = null;
+              if (msg.kind === 'classes' && msg.weeks.length === 2) {
+                listeners.forEach(fn => fn({
+                  syncJob: {
+                    newValue: {
+                      jobId, kind: 'classes', state: 'error',
+                      completedIndices: [msg.weeks[0].index],
+                      error: 'Simulated partial failure'
+                    }
+                  }
+                }, 'local'));
+              } else {
+                const indices = msg.kind === 'exams' ? msg.tabs.map(t => t.index) : msg.weeks.map(w => w.index);
+                listeners.forEach(fn => fn({
+                  syncJob: {
+                    newValue: {
+                      jobId, kind: msg.kind, state: 'done',
+                      completedIndices: indices,
+                      summary: 'Done ✓ Created 3, updated 0, deleted 0 events'
+                    }
+                  }
+                }, 'local'));
+              }
+            }, 20);
+          }
+          return { started: true, jobId };
         }
         return { started: true };
       }
@@ -203,316 +620,68 @@ function installChromeExtensionMock() {
       getBadgeText: async () => window.mockBadgeText,
       setTitle: () => {}
     },
-    identity: { getRedirectURL: () => 'https://demo.chromiumapp.org/' },
-    scripting: {
-      executeScript: async ({ args }) => {
-        if (window.mode === 'slow') await new Promise(resolve => setTimeout(resolve, 500));
-        if (window.mode === 'error') throw Error('Test failure');
-        if (window.mode === 'general') return [{ result: { view: 'general' } }];
-        if (args?.[0] === 'manual' && Array.isArray(window.fixture)) {
-          const classes = window.fixture;
-          if (window.mode === 'partial' || !classes.length) return [{ result: { classes } }];
-          const { weekRange } = await import('/lib/export.mjs');
-          const { offsetCalendarDate } = await import('/lib/dates.mjs');
-          const { from, to } = weekRange(classes);
-          return [{ result: { classes, from, last: offsetCalendarDate(to, -1) } }];
-        }
-        return [{ result: window.fixture }];
-      }
-    }
+    identity: { getRedirectURL: () => 'https://demo.chromiumapp.org/' }
   };
 
-  const isCollectionEntry = (location.pathname === '/popup.html' && location.search === '?testCollection=1') ||
-    location.pathname === '/collection.html';
-  if (!isCollectionEntry) return;
-
-  window.collectionSettings = {
-    schemaVersion: 6,
-    language: sessionStorage.getItem('collectionLanguage') || 'en',
-    uiTheme: sessionStorage.getItem('collectionUiTheme') || 'dark',
-    minimalMode: sessionStorage.getItem('collectionMinimalMode') === '1',
-    weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
-    clientId: '12345-demo.apps.googleusercontent.com',
-    upcomingOnly: false,
-    autoPortalLogin: sessionStorage.getItem('collectionAutoLogin') === '1',
-    showRoomHelper: true,
-    freshnessDays: 7,
-    defaultViewMode: sessionStorage.getItem('collectionDefaultViewMode') || 'agenda',
-    pngTheme: sessionStorage.getItem('collectionPngTheme') || 'dark',
-    skippedSessions: [],
-    subjects: {
-      '501042': { color: 'tomato', name: 'Distributed systems' },
-      '502044': { color: 'peacock', name: 'Algorithms' },
-      '302053': { color: 'basil', name: 'Database lab' }
-    },
-    blacklist: [{ type: 'name', match: 'Excluded seminar' }]
-  };
-  window.collectionSyncHistory = [
-    {
-      id: 'sync-prev-1',
-      ts: Date.now() - 12 * 60 * 1000,
-      kind: 'classes',
-      action: 'sync',
-      calendarId: 'primary',
-      counts: { created: 3, updated: 1, unchanged: 0, deleted: 0 },
-      state: 'done',
-      error: ''
-    }
-  ];
-  window.autoLoginCalls = [];
-  window.tabEventLog = [];
-  const getLocal = chrome.storage.local.get;
-  const setLocal = chrome.storage.local.set;
-  chrome.storage.local.get = async keys => {
-    const list = [keys].flat();
-    const out = await getLocal(keys);
-    if (list.includes('settings')) out.settings = window.collectionSettings;
-    if (list.includes('syncHistory')) out.syncHistory = window.collectionSyncHistory;
-    return out;
-  };
-  chrome.storage.local.set = async ({ settings, syncHistory, ...stored }) => {
-    if (settings) {
-      window.collectionSettings = settings;
-      listeners.forEach(fn => fn({ settings: { newValue: settings } }, 'local'));
-    }
-    if (syncHistory) {
-      window.collectionSyncHistory = syncHistory;
-      listeners.forEach(fn => fn({ syncHistory: { newValue: syncHistory } }, 'local'));
-    }
-    await setLocal(stored);
-  };
-  chrome.storage.local.remove = async keys => {
-    for (const k of [keys].flat()) {
-      localStorage.removeItem(k);
-      listeners.forEach(fn => fn({ [k]: { newValue: undefined } }, 'local'));
-    }
-  };
-  window.triggerSettingsUpdate = next => {
-    window.collectionSettings = next;
-    listeners.forEach(fn => fn({ settings: { newValue: next } }, 'local'));
-  };
-
-  const review = location.pathname === '/collection.html';
-  const portal = { id: 1, url: 'https://stdportal.tdtu.edu.vn/Login/Index', status: 'complete' };
-  const timetable = { id: 2, openerTabId: portal.id, url: 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx', status: 'complete' };
-  const examTab = { id: 7, url: 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx', status: 'complete' };
-  const stale = { ...timetable, id: 5 };
-  const fallback = { ...timetable, id: 6 };
-  const probe = { id: 8, url: 'about:blank', status: 'complete' };
-  const surveyUrl = 'https://teaching-quality-survey.tdtu.edu.vn/choosesurvey.aspx';
-  const surveyMode = sessionStorage.getItem('surveyMode');
-  const examFastSession = () => ['1', 'partial'].includes(sessionStorage.getItem('examSession'));
-
-  let loginTabOpen = false;
-  let portalOpened = false;
-  let weekly = false;
-  let shown = -1;
-  let activeExamTab = '0';
-
-  Object.assign(chrome.tabs, {
-    query: async () => review
-      ? [stale, ...(loginTabOpen ? [portal] : []), ...(portalOpened ? [timetable] : []),
-        ...(window.fallbackOpens && !window.closedSurvey ? [fallback] : [])]
-      : [{ id: 3, url: 'https://example.org/' }],
-    create: async ({ url, active }) => {
-      if (!review) {
-        location.assign(url);
-        return { id: 99, url };
+  if (location.pathname === '/collection.html') {
+    window.collectionSettings = {
+      schemaVersion: 6,
+      language: sessionStorage.getItem('collectionLanguage') || 'en',
+      uiTheme: sessionStorage.getItem('collectionUiTheme') || 'dark',
+      minimalMode: sessionStorage.getItem('collectionMinimalMode') === '1',
+      weeksToCollect: Number(sessionStorage.getItem('collectionWeeks')) || 2,
+      clientId: '12345-demo.apps.googleusercontent.com',
+      upcomingOnly: false,
+      autoPortalLogin: sessionStorage.getItem('collectionAutoLogin') === '1',
+      showRoomHelper: true,
+      freshnessDays: 7,
+      defaultViewMode: sessionStorage.getItem('collectionDefaultViewMode') || 'agenda',
+      pngTheme: sessionStorage.getItem('collectionPngTheme') || 'dark',
+      skippedSessions: [],
+      subjects: {
+        '501042': { color: 'tomato', name: 'Distributed systems' },
+        '502044': { color: 'peacock', name: 'Algorithms' },
+        '302053': { color: 'basil', name: 'Database lab' }
+      },
+      blacklist: [{ type: 'name', match: 'Excluded seminar' }]
+    };
+    window.collectionSyncHistory = [
+      {
+        id: 'sync-prev-1',
+        ts: Date.now() - 12 * 60 * 1000,
+        kind: 'classes',
+        action: 'sync',
+        calendarId: 'primary',
+        counts: { created: 3, updated: 1, unchanged: 0, deleted: 0 },
+        state: 'done',
+        error: ''
       }
-      if (!active && !loginTabOpen && (url.endsWith('/tkb2.aspx') || url.endsWith('/xemlichthi.aspx'))) {
-        if (url.endsWith('/xemlichthi.aspx') && examFastSession()) {
-          window.tabEventLog.push('create:' + examTab.id + ':' + url);
-          return examTab;
-        }
-        window.tabEventLog.push('create:' + probe.id + ':' + url);
-        return probe;
+    ];
+    const getLocal = chrome.storage.local.get;
+    const setLocal = chrome.storage.local.set;
+    chrome.storage.local.get = async keys => {
+      const list = [keys].flat();
+      const out = await getLocal(keys);
+      if (list.includes('settings')) out.settings = window.collectionSettings;
+      if (list.includes('syncHistory')) out.syncHistory = window.collectionSyncHistory;
+      return out;
+    };
+    chrome.storage.local.set = async ({ settings, syncHistory, ...stored }) => {
+      if (settings) {
+        window.collectionSettings = settings;
+        listeners.forEach(fn => fn({ settings: { newValue: settings } }, 'local'));
       }
-      if (url === 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx' && !active && surveyMode) {
-        window.fallbackOpens = (window.fallbackOpens || 0) + 1;
-        if (surveyMode === 'wait') fallback.url = surveyUrl;
-        return fallback;
+      if (syncHistory) {
+        window.collectionSyncHistory = syncHistory;
+        listeners.forEach(fn => fn({ syncHistory: { newValue: syncHistory } }, 'local'));
       }
-      if (url !== 'https://stdportal.tdtu.edu.vn' || active) {
-        throw Error('Expected the portal sign-in tab, got ' + url);
-      }
-      if (sessionStorage.getItem('examSession') === '0') portal.url = 'https://stdportal.tdtu.edu.vn/Login/Index';
-      loginTabOpen = true;
-      window.tabEventLog.push('create:' + portal.id + ':' + url);
-      return portal;
-    },
-    get: async id => {
-      if (id === 1) return loginTabOpen ? portal : null;
-      if (id === probe.id) return probe;
-      if (id === fallback.id) return fallback;
-      if (id === examTab.id) return examTab;
-      return timetable;
-    },
-    update: async id => { window.activatedTab = id; return id === portal.id ? portal : { id }; },
-    remove: async id => {
-      if (sessionStorage.getItem('slowTabCleanup') === '1') {
-        await new Promise(resolve => setTimeout(resolve, 60));
-      }
-      window.removedTabs.push(id);
-      window.tabEventLog.push('remove:' + id);
-      if (id === portal.id) loginTabOpen = false;
-      tabRemovedListeners.forEach(fn => fn(id));
-    },
-    getCurrent: async () => ({ id: 4 })
-  });
-
-  window.finishPortalLogin = () => {
-    portal.url = surveyMode ? surveyUrl : 'https://stdportal.tdtu.edu.vn/';
-    tabUpdatedListeners.forEach(fn => fn(portal.id, { status: 'complete', url: portal.url }));
-  };
-  window.completeSurvey = () => {
-    portal.url = timetable.url;
-    tabUpdatedListeners.forEach(fn => fn(portal.id, { status: 'complete', url: portal.url }));
-  };
-  window.closeSurvey = () => {
-    loginTabOpen = false;
-    window.closedSurvey = true;
-    tabRemovedListeners.forEach(fn => fn(portal.id));
-  };
-
-  chrome.scripting.executeScript = async ({ func, args, target }) => {
-    if (target.tabId === stale.id) throw Error('Read an unrelated timetable');
-    if (func.name === 'fillAndSubmitPortalLogin') {
-      window.autoLoginCalls.push({ allFrames: target.allFrames, tabId: target.tabId, studentId: args[0], hasPassword: Boolean(args[1]) });
-      const autoMode = sessionStorage.getItem('autoLoginTestMode') || 'success';
-      if (autoMode === 'captcha') {
-        return [{ result: { status: 'captcha_or_mfa' } }];
-      }
-      if (autoMode === 'fail') {
-        return [{ result: { status: 'submitted' } }];
-      }
-      setTimeout(() => {
-        portal.url = 'https://stdportal.tdtu.edu.vn/';
-        tabUpdatedListeners.forEach(fn => fn(portal.id, { status: 'complete', url: portal.url }));
-      }, 25);
-      return [{ result: { status: 'submitted' } }];
-    }
-    if (func.name === 'detectPortalLoginError') {
-      return [{ result: sessionStorage.getItem('autoLoginTestMode') === 'fail' }];
-    }
-    if (func.name === 'useExamTabControl') {
-      if (activeExamTab === String(args[0])) return [{ result: 'active' }];
-      activeExamTab = String(args[0]);
-      return [{ result: 'clicked' }];
-    }
-    if (func.name === 'scrapeExamSchedule') {
-      const todayIso = vietnamDate();
-      const midDate = offsetCalendarDate(todayIso, 3);
-      const finDate = offsetCalendarDate(todayIso, 12);
-      if (sessionStorage.getItem('examSession') === 'partial') {
-        return [{
-          result: {
-            termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0'], complete: false,
-            exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: `${midDate}T08:00:00`, duration: 60 }]
-          }
-        }];
-      }
-      if (activeExamTab === '0') {
-        return [{
-          result: {
-            termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', availableTabs: ['0', '1'], complete: true,
-            exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: `${midDate}T08:00:00`, duration: 60 }]
-          }
-        }];
-      }
-      return [{
-        result: {
-          termId: '136', termName: 'HK1/2026-2027', kind: 'final', availableTabs: ['0', '1'], complete: true,
-          exams: [{ name: 'Database Systems', engName: 'Database Systems', code: '302053', group: 'Nhóm 2', room: 'B305', start: `${finDate}T13:30:00`, duration: 90 }]
-        }
-      }];
-    }
-    if (func.name === 'useTimetableControl') {
-      if (sessionStorage.getItem('slowClassScrape') === '1' && args[0] === 'next') {
-        await new Promise(resolve => setTimeout(resolve, 180));
-      }
-      if (args[0] === 'signIn') return [{ result: portal.url.includes('/Login/') }];
-      if (args[0] === 'signInLink') return [{ result: false }];
-      if (args[0] === 'portal') portalOpened = true;
-      if (args[0] === 'weekly') weekly = true;
-      if (args[0] === 'jump') return [{ result: false }];
-      if (args[0] === 'next') shown++;
-      return [{ result: true }];
-    }
-    if (!weekly) return [{ result: { view: 'general' } }];
-    const today = vietnamDate();
-    const monday = offsetCalendarDate(today, -((new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7));
-    const from = offsetCalendarDate(monday, shown * 7);
-    const course = (name, day, periodStart, periodEnd, code = '') => ({
-      name, code, room: 'F307', group: 'Group 5', note: 'Bring lab notes', dayOfWeek: day + 1,
-      exactDate: offsetCalendarDate(from, day), periodStart, periodEnd
-    });
-    const classes = shown === 1 ? [
-      course('Distributed systems and advanced network architecture for application development', 1, 1, 3, '501042'),
-      course('Algorithms', 1, 2, 4, '502044'),
-      course('Database lab', 2, 1, 2, '302053')
-    ] : shown === 2 ? [course('Excluded seminar', 1, 1, 2, '999999')] : [];
-    return [{ result: { from, last: offsetCalendarDate(from, 6), classes } }];
-  };
-
-  const sendMessage = chrome.runtime.sendMessage;
-  let pendingSyncTimer = null;
-  chrome.runtime.sendMessage = async message => {
-    if (['schedule:cache-save', 'collection:open-tab', 'diagnostics:record'].includes(message.type)) return sendMessage(message);
-    window.batch = message;
-    if (message.type === 'sync:preview') {
-      const allEvs = (message.weeks || []).flatMap(w => w.events || []);
-      const itemDiffs = {};
-      if (allEvs[0]) itemDiffs[allEvs[0].key] = { status: 'updated', changes: ['room'], prevLocation: 'F301' };
-      if (allEvs[1]) itemDiffs[allEvs[1].key] = { status: 'new', changes: [], prevLocation: '' };
-      return {
-        counts: { created: 2, updated: 1, unchanged: 0, deleted: 0 },
-        breakdown: { time: 0, room: 1, title: 0, note: 0, color: 0, reminder: 0, metadata: 0 },
-        itemDiffs
-      };
-    }
-    if (message.type === 'sync:cancel') {
-      if (pendingSyncTimer) { clearTimeout(pendingSyncTimer); pendingSyncTimer = null; }
-      listeners.forEach(fn => fn({ syncJob: { newValue: { jobId: message.jobId, kind: 'classes', state: 'cancelled', completedIndices: [] } } }, 'local'));
-      return { cancelled: true };
-    }
-    if (message.type === 'sync:start') {
-      const jobId = message.jobId;
-      if (pendingSyncTimer) { clearTimeout(pendingSyncTimer); pendingSyncTimer = null; }
-      if (window.holdSyncForCancel) {
-        pendingSyncTimer = setTimeout(() => {
-          pendingSyncTimer = null;
-        }, 30000);
-        return { started: true, jobId };
-      }
-      pendingSyncTimer = setTimeout(() => {
-        pendingSyncTimer = null;
-        if (message.kind === 'classes' && message.weeks.length === 2) {
-          listeners.forEach(fn => fn({
-            syncJob: {
-              newValue: {
-                jobId, kind: 'classes', state: 'error',
-                completedIndices: [message.weeks[0].index],
-                error: 'Simulated partial failure'
-              }
-            }
-          }, 'local'));
-        } else {
-          const indices = message.kind === 'exams' ? message.tabs.map(t => t.index) : message.weeks.map(w => w.index);
-          listeners.forEach(fn => fn({
-            syncJob: {
-              newValue: {
-                jobId, kind: message.kind, state: 'done',
-                completedIndices: indices,
-                summary: 'Done ✓ Created 3, updated 0, deleted 0 events'
-              }
-            }
-          }, 'local'));
-        }
-      }, 20);
-      return { started: true, jobId };
-    }
-    return { started: true };
-  };
+      await setLocal(stored);
+    };
+    window.triggerSettingsUpdate = next => {
+      window.collectionSettings = next;
+      listeners.forEach(fn => fn({ settings: { newValue: next } }, 'local'));
+    };
+  }
 }
 
 async function createExtensionPage(browser, { viewport = { width: 320, height: 640 }, artifactDir } = {}) {

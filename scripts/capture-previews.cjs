@@ -14,19 +14,29 @@ const fixtures = [
   { name: 'Pháp luật đại cương', engName: 'General Law', code: '302053', room: 'C305', group: 'Nhóm 1', dayOfWeek: 4, periodStart: 7, periodEnd: 9, exactDate: '2026-11-12' }
 ];
 
+const sampleSession = {
+  mssv: '52200123',
+  fullName: 'Nguyen Van A',
+  email: '52200123@student.tdtu.edu.vn',
+  hasSecondMajor: false,
+  authenticatedAt: Date.now()
+};
+
 const collectionSnapshot = {
   ts: Date.now(),
   weeks: [
     {
       range: { from: '2026-11-09', to: '2026-11-16' },
-      classes: fixtures
+      classes: fixtures,
+      complete: true
     },
     {
       range: { from: '2026-11-16', to: '2026-11-23' },
       classes: [
         { name: 'Phương pháp lập trình', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-16' },
         { name: 'Tổ chức máy tính', code: '502044', room: 'B204', group: 'Nhóm 2', dayOfWeek: 3, periodStart: 4, periodEnd: 6, exactDate: '2026-11-18' }
-      ]
+      ],
+      complete: true
     }
   ],
   examTabs: [],
@@ -59,20 +69,19 @@ const collectionSnapshot = {
               : 'text/html';
         return route.fulfill({ body: fs.readFileSync(file), contentType: mime });
       });
-      await page.addInitScript(({ language, fixtures, collectionSnapshot }) => {
+      await page.addInitScript(({ language, fixtures, collectionSnapshot, sampleSession }) => {
         const settings = {
           schemaVersion: 6,
           language,
           uiTheme: 'dark',
           minimalMode: false,
           clientId: '123456789-preview.apps.googleusercontent.com',
-          automaticTimetable: false,
           upcomingOnly: false,
           weeksToCollect: 2,
           showRoomHelper: true,
           freshnessDays: 7,
           autoRecheckHours: 0,
-          autoRecheckNotify: true,
+          autoRecheckNotify: false,
           defaultViewMode: 'agenda',
           pngTheme: 'dark',
           titleFormat: 'vi',
@@ -87,27 +96,41 @@ const collectionSnapshot = {
         window.chrome = {
           storage: {
             local: { get: async () => ({ settings }), set: async () => {}, remove: async () => {} },
-            session: { get: async () => ({ lastCollection: collectionSnapshot }), set: async () => {}, remove: async () => {} },
+            session: { get: async () => ({ lastCollection: collectionSnapshot, tdtuApiSession: { token: 'preview', ...sampleSession } }), set: async () => {}, remove: async () => {} },
             onChanged: { addListener: () => {} }
           },
           tabs: {
-            query: async () => [{ id: 1, url: 'https://lichhoc-lichthi.tdtu.edu.vn/' }],
+            query: async () => [],
             create: () => {},
             getCurrent: async () => ({ id: 4 }),
             update: async () => ({})
           },
-          runtime: { openOptionsPage: () => {}, sendMessage: async () => ({ started: true }) },
+          runtime: {
+            openOptionsPage: () => {},
+            getURL: url => '/' + url,
+            sendMessage: async msg => {
+              if (msg?.type === 'tdtu:session') {
+                return {
+                  authenticated: true,
+                  session: sampleSession,
+                  vault: { configured: false, mode: 'none', unlocked: false, studentIdMask: '', failed: false, updatedAt: 0 }
+                };
+              }
+              if (msg?.type === 'tdtu:collect-weeks') {
+                return {
+                  ok: true,
+                  weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: fixtures, complete: true }],
+                  portalOptions: { terms: [{ value: '20261', label: 'HK1/2026-2027', selected: true }], currentTermId: '20261', weeks: [] },
+                  session: sampleSession
+                };
+              }
+              return { started: true };
+            }
+          },
           action: { setBadgeText: () => {} },
-          identity: { getRedirectURL: () => 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/' },
-          scripting: {
-            executeScript: async ({ args } = {}) => [{
-              result: args?.[0] === 'manual'
-                ? { classes: fixtures, from: '2026-11-09', last: '2026-11-15' }
-                : fixtures
-            }]
-          }
+          identity: { getRedirectURL: () => 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/' }
         };
-      }, { language, fixtures, collectionSnapshot });
+      }, { language, fixtures, collectionSnapshot, sampleSession });
 
       const freeze = async () => {
         await page.mouse.move(0, 0);

@@ -1,4 +1,4 @@
-// tests/e2e/popup.e2e.cjs — Isolated Popup E2E suite (workflows, Up Next, alerts, inline color popover, exports, Auto/Manual toggle, 320px responsiveness).
+// tests/e2e/popup.e2e.cjs — Isolated Popup E2E suite (inline TDTU sign-in, account bar, Classes|Exams switch, 1-week API load, day strip, conflicts, color popover, exports, Up Next, alerts, Sign Out, 320px responsiveness).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,86 +25,122 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
   });
   let checks = 0;
 
-  async function open(language) {
+  async function open(language, { authenticated = true, hasSecondMajor = false } = {}) {
     await page.goto('http://localhost/popup.html');
-    await page.evaluate(lang => {
+    await page.evaluate(({ lang, auth, dual }) => {
+      sessionStorage.clear();
       localStorage.setItem('settings', JSON.stringify({
-        schemaVersion: 5,
+        schemaVersion: 6,
         language: lang,
-        automaticTimetable: false,
         upcomingOnly: false,
         showRoomHelper: true,
         freshnessDays: 7
       }));
       localStorage.removeItem('cachedSchedule');
       localStorage.removeItem('scheduleAlert');
-    }, language);
+      localStorage.removeItem('syncJob');
+      localStorage.removeItem('portalVault');
+      if (auth) {
+        const session = {
+          mssv: '52200123',
+          fullName: 'Nguyen Van A',
+          email: '52200123@student.tdtu.edu.vn',
+          hasSecondMajor: dual,
+          authenticatedAt: Date.now()
+        };
+        window.setMockApiState({ authenticated: true, session, weeks: null, examTabs: null, failCode: '', slow: false });
+        sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-init', ...session }));
+      } else {
+        window.setMockApiState({ authenticated: false, session: null, weeks: null, examTabs: null, failCode: '', slow: false, loginHasSecondMajor: dual });
+      }
+    }, { lang: language, auth: authenticated, dual: hasSecondMajor });
     await page.reload();
     await page.waitForFunction(lang => document.documentElement.lang === lang && !!document.body.dataset.stage, language);
   }
 
-  async function fetchClasses(rows) {
-    await page.evaluate(data => { window.fixture = data; window.mode = 'normal'; }, rows);
+  async function fetchClasses(rows, { complete = true, from = '2026-11-09', to = '2026-11-16' } = {}) {
+    await page.evaluate(({ data, isComplete, f, t }) => {
+      window.mockApiState.weeks = [{
+        range: isComplete ? { from: f, to: t } : null,
+        classes: data,
+        complete: isComplete
+      }];
+      window.mockApiState.slow = false;
+      window.mockApiState.failCode = '';
+    }, { data: rows, isComplete: complete, f: from, t: to });
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
   }
 
   try {
-    // 1. Popup checks (EN + VI, Auto/Manual toggle, inline color popover, ICS/CSV/PNG exports)
+    // 1. Unauthenticated inline sign-in form -> validation error -> wrong credentials -> sign in -> account bar -> Sign Out (EN & VI)
     for (const language of ['en', 'vi']) {
-      await open(language);
+      await open(language, { authenticated: false, hasSecondMajor: true });
       await noOverflow();
 
-      // Popup Auto/Manual segmented toggle persists to storage.local & switches workflow live
-      assert.equal(await page.locator('#modeManualBtn').getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.locator('#modeAutoBtn').getAttribute('aria-pressed'), 'false');
-      assert(!(await page.locator('#autoWeeksBadge').isVisible()));
-      await page.locator('#modeManualBtn').focus();
-      await page.keyboard.press('ArrowLeft');
-      assert(await page.locator('#modeAutoBtn').evaluate(el => el === document.activeElement));
-      await page.locator('#modeAutoBtn').click();
-      assert.equal(await page.locator('#modeAutoBtn').getAttribute('aria-pressed'), 'true');
-      assert(await page.locator('#autoWeeksBadge').isVisible());
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), true);
+      assert.equal(await page.locator('#popupSignInPanel').isVisible(), true);
+      assert.equal(await page.locator('#timetablePanel').isVisible(), false);
+      assert.equal(await page.locator('#popupAccountBar').isVisible(), false);
+      assert.equal(await page.locator('#fetchBtn').isVisible(), false);
+
+      // Empty submit shows validation error
+      await page.locator('#popupSignInBtn').click();
+      await page.locator('#popupSignInError').waitFor({ state: 'visible' });
+
+      // Wrong password shows auth error and wipes password input
+      await page.locator('#popupStudentId').fill('52200123');
+      await page.locator('#popupPassword').fill('wrong');
+      await page.locator('#popupSignInBtn').click();
+      await page.locator('#popupSignInError').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#popupPassword').inputValue(), '', 'password input must be wiped immediately');
+
+      // Valid sign-in transitions to timetablePanel + account bar with dual-major badge
+      await page.locator('#popupPassword').fill('MySecret123');
+      await page.locator('#popupSignInBtn').click();
+      await page.locator('#popupAccountBar').waitFor({ state: 'visible' });
+      assert.match(await page.locator('#popupAccountName').innerText(), /Nguyen Van A \(52200123\)/);
+      assert.equal(await page.locator('#popupDualMajorBadge').isVisible(), true);
+      assert.equal(await page.locator('#popupSignInPanel').isVisible(), false);
+      assert.equal(await page.locator('#timetablePanel').isVisible(), true);
+      assert.equal(await page.locator('#fetchBtn').isVisible(), true);
       await noOverflow();
-      await page.screenshot({ path: path.join(outDir, `popup-auto-${language}.png`), fullPage: true });
-      await page.evaluate(() => {
-        const save = chrome.storage.local.set;
-        const gate = new Promise(resolve => { window.finishModeSave = resolve; });
-        chrome.storage.local.set = async data => {
-          if ('settings' in data) {
-            await gate;
-            chrome.storage.local.set = save;
-          }
-          return save(data);
-        };
-      });
-      await page.locator('#modeManualBtn').click();
-      assert(await page.locator('#fetchBtn').isDisabled());
-      await page.evaluate(() => window.finishModeSave());
-      await page.locator('#modeManualBtn[aria-pressed="true"]').waitFor();
-      assert.equal(await page.locator('#modeManualBtn').getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).automaticTimetable), false);
+      await page.screenshot({ path: path.join(outDir, `popup-signedin-${language}.png`), fullPage: true });
       checks++;
 
+      // Classes | Exams segmented switch + keyboard navigation
+      assert.equal(await page.locator('#kindClassesBtn').getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('#kindExamsBtn').getAttribute('aria-pressed'), 'false');
+      await page.locator('#kindClassesBtn').focus();
+      await page.keyboard.press('ArrowRight');
+      assert(await page.locator('#kindExamsBtn').evaluate(el => el === document.activeElement));
+      await page.locator('#kindExamsBtn').click();
+      assert.equal(await page.locator('#kindExamsBtn').getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('#kindClassesBtn').getAttribute('aria-pressed'), 'false');
+      await noOverflow();
+      await page.locator('#kindClassesBtn').click();
+      assert.equal(await page.locator('#kindClassesBtn').getAttribute('aria-pressed'), 'true');
+      checks++;
+
+      // Fetch 1-week classes, select day, switch Classes -> Exams clears inline schedule cleanly
       await fetchClasses([base]);
       assert(await page.locator('#exportICS').isEnabled());
       await page.locator('.week-day').first().click();
       await page.locator('#dayViewHint').waitFor({ state: 'visible' });
-      // Switching Manual -> Auto after selecting a day clears the inline schedule and day-view UI cleanly
-      await page.locator('#modeAutoBtn').click();
+      await page.locator('#kindExamsBtn').click();
       assert.equal(await page.locator('.class-card').count(), 0);
       assert(!(await page.locator('#exportBtns').isVisible()));
       assert(!(await page.locator('#weekStrip').isVisible()));
       assert(!(await page.locator('#dayViewTools').isVisible()));
       assert(!(await page.locator('#dayViewHint').isVisible()));
-      await page.locator('#modeManualBtn').click();
+      await page.locator('#kindClassesBtn').click();
+
+      // Slow API request disables interactive controls cleanly
       await fetchClasses([base]);
-      await page.evaluate(() => { window.mode = 'slow'; });
+      await page.evaluate(() => { window.mockApiState.slow = 400; });
       await page.locator('#fetchBtn').click();
       assert(await page.locator('#syncGoogle').isDisabled());
-      assert(await page.locator('#modeAutoBtn').isDisabled());
-      assert(await page.locator('#modeManualBtn').isDisabled());
+      assert(await page.locator('#kindClassesBtn').isDisabled());
+      assert(await page.locator('#kindExamsBtn').isDisabled());
       assert(await page.locator('#exportICS').isDisabled());
       assert(await page.locator('#downloadBtn').isDisabled());
       assert(await page.locator('.week-day').first().isDisabled());
@@ -112,17 +148,24 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
       checks++;
 
-      await fetchClasses([]);
+      // Empty week (complete: true, classes: []) shows idle no-classes state
+      await fetchClasses([], { complete: true });
+      assert.equal(await page.locator('.class-card').count(), 0);
+      assert(!(await page.locator('#exportBtns').isVisible()));
+      checks++;
+
+      // Empty unverified week shows error status
+      await fetchClasses([], { complete: false });
       assert.equal(await page.locator('.class-card').count(), 0);
       assert(!(await page.locator('#exportBtns').isVisible()));
       assert(await page.locator('#statusBanner').evaluate(el => el.classList.contains('error')));
       checks++;
 
+      // Time conflict detection + inline color popover + live language switch
       await fetchClasses([base, { ...base, code: '502044', name: 'Tổ chức máy tính', periodEnd: 4 }]);
       assert(await page.locator('#scheduleContainer').evaluate(el => el.open));
       assert(await page.locator('#overlapWarn').isVisible());
       assert.equal(await page.locator('.week-day').first().locator('.week-day-dot').count(), 2);
-      // Test popup inline color popover & ARIA labelledby
       assert.equal(await page.locator('#colorPopover').getAttribute('aria-labelledby'), 'colorPopoverTitle');
       await page.locator('.popup-color-btn').first().click();
       await page.locator('#colorPopover').waitFor({ state: 'visible' });
@@ -144,6 +187,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       }
       checks++;
 
+      // Day strip keyboard navigation + ICS/CSV/PNG exports
       await fetchClasses([base, { ...base, periodStart: 7, periodEnd: 9 }, { ...base, code: '502044', dayOfWeek: 2, exactDate: '2026-11-10' }]);
       await page.locator('.week-day').first().click();
       assert.equal(await page.locator('.class-card').count(), 2);
@@ -181,16 +225,29 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
         }
         checks++;
       }
+
+      // Sign Out clears schedule, hides account bar, and shows inline sign-in panel
+      await page.locator('#popupSignOutBtn').click();
+      await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#popupAccountBar').isVisible(), false);
+      assert.equal(await page.locator('.class-card').count(), 0);
+      assert.equal(await page.evaluate(() => window.tdtuLogoutCalls >= 1), true);
+      await noOverflow();
+      checks++;
     }
 
-    // A partial manual read preserves the cached week and still allows exports.
-    await open('en');
+    // 2. Partial week read preserves existing cachedSchedule and still allows exports
+    await open('en', { authenticated: true });
     await page.evaluate(async lesson => {
       const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('/lib/dates.mjs');
       const monday = mondayOfIso(vietnamDate());
       const saved = { ...lesson, dayOfWeek: 2, exactDate: offsetCalendarDate(monday, 1) };
       localStorage.setItem('cachedSchedule', JSON.stringify({ classes: [saved], exams: [] }));
-      window.fixture = { classes: [{ ...lesson, exactDate: monday }] };
+      window.mockApiState.weeks = [{
+        range: null,
+        classes: [{ ...lesson, exactDate: monday }],
+        complete: false
+      }];
     }, base);
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
@@ -202,17 +259,27 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#exportICS').isEnabled(), true);
     checks++;
 
-    // 2. Popup Exam mode ICS download
-    await open('en');
+    // 3. Popup Exam mode fetch + Exam tab strip switch + ICS download
+    await open('en', { authenticated: true });
+    await page.locator('#kindExamsBtn').click();
     await page.evaluate(() => {
-      window.popupTabUrl = 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx';
-      window.fixture = {
-        termId: '136', termName: 'HK1', kind: 'final', complete: true,
-        exams: [{ name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: '2026-12-20T08:00:00', duration: 90 }]
-      };
+      window.mockApiState.examTabs = [
+        {
+          termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', complete: true,
+          exams: [{ key: '136|midterm|501042|Nhóm 1|1', termId: '136', name: 'Programming', engName: 'Programming', code: '501042', group: 'Nhóm 1', room: 'F307', start: '2026-11-15T08:00:00', end: '2026-11-15T09:00:00', examKind: 'midterm' }]
+        },
+        {
+          termId: '136', termName: 'HK1/2026-2027', kind: 'final', complete: true,
+          exams: [{ key: '136|final|502044|Nhóm 5|1', termId: '136', name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00', examKind: 'final' }]
+        }
+      ];
     });
     await page.locator('#fetchBtn').click();
     await page.waitForFunction(() => !document.querySelector('#fetchBtn').disabled);
+    await page.locator('#examTabStrip').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#examTabStrip .exam-tab-pill').count(), 2);
+    await page.locator('#examTabStrip .exam-tab-pill').nth(1).click();
+    assert.equal(await page.locator('#examTabStrip .exam-tab-pill').nth(1).getAttribute('aria-pressed'), 'true');
     assert(await page.locator('#downloadBtn').isVisible());
     await page.locator('#downloadBtn').click();
     const examIcsWait = page.waitForEvent('download', { timeout: 10000 });
@@ -220,11 +287,10 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     const examIcs = await examIcsWait;
     assert.equal(examIcs.suggestedFilename(), 'tdtu-lichthi.ics');
     assert.match(fs.readFileSync(await examIcs.path(), 'utf8'), /SUMMARY:Thi: Algorithms/);
-    await page.evaluate(() => { window.popupTabUrl = null; });
     checks++;
 
-    // 3. Popup Up Next card + Next Exam line + Room Helper + Stale Cache Notice + zero overflow
-    await open('en');
+    // 4. Popup Up Next card + Next Exam line + Room Helper + Stale Cache Notice + zero overflow
+    await open('en', { authenticated: true });
     await page.evaluate(() => {
       const fmtIso = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
       const tomorrowIso = fmtIso(Date.now() + 24 * 60 * 60 * 1000);
@@ -253,8 +319,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.screenshot({ path: path.join(outDir, 'popup-upnext-en.png'), fullPage: true });
     checks++;
 
-    // 4. Reopening popup mid-sync restores Cancel sync with active syncJob.jobId
-    await open('en');
+    // 5. Reopening popup mid-sync restores Cancel sync with active syncJob.jobId
+    await open('en', { authenticated: true });
     await page.evaluate(() => {
       localStorage.setItem('syncJob', JSON.stringify({
         jobId: 'bg-99',
@@ -272,7 +338,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => localStorage.removeItem('syncJob'));
     checks++;
 
-    // 5. Expandable "Today's remaining classes" strip when >=2 classes remain today
+    // 6. Expandable "Today's remaining classes" strip when >=2 classes remain today
     await page.evaluate(() => {
       sessionStorage.setItem('popupFixedNowIso', '2026-12-09T06:00:00+07:00');
       localStorage.setItem('cachedSchedule', JSON.stringify({
@@ -299,11 +365,11 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.evaluate(() => sessionStorage.removeItem('popupFixedNowIso'));
     checks++;
 
-    // 6. #scheduleLabelText preserves data-i18n across schedule load, clear, and EN->VI switch
-    await open('en');
+    // 7. #scheduleLabelText preserves data-i18n across schedule load, kind switch, and EN->VI switch
+    await open('en', { authenticated: true });
     await fetchClasses([base]);
     assert.equal(await page.locator('#scheduleLabelText').getAttribute('data-i18n'), 'popup.scheduleLabel');
-    await page.locator('#modeAutoBtn').click();
+    await page.locator('#kindExamsBtn').click();
     assert.equal(await page.locator('#scheduleLabelText').getAttribute('data-i18n'), 'popup.scheduleLabel');
     await page.evaluate(() => {
       const s = JSON.parse(localStorage.getItem('settings'));
@@ -313,8 +379,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => document.querySelector('#scheduleLabelText')?.textContent === 'Lịch học');
     checks++;
 
-    // 7. D-1/D-0 exam alert banner + personal subject-note badge + .btn-inline-add
-    await open('en');
+    // 8. D-1/D-0 exam alert banner + personal subject-note badge + .btn-inline-add
+    await open('en', { authenticated: true });
     await page.evaluate(() => {
       localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'exam-tomorrow', name: 'Algorithms', daysUntil: 1 }));
     });
@@ -345,8 +411,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.evaluate(() => Boolean(JSON.parse(localStorage.getItem('settings')).subjects['999111']?.color)), true);
     checks++;
 
-    // 8. Background changes alert banner in Popup
-    await open('en');
+    // 9. Background changes alert banner in Popup + Open full workspace button
+    await open('en', { authenticated: true });
     await page.evaluate(() => {
       localStorage.setItem('scheduleAlert', JSON.stringify({ kind: 'changes', total: 1, summary: '1 room change', ts: Date.now() }));
     });
@@ -354,6 +420,8 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#staleCacheNotice.is-changes-alert').waitFor({ state: 'visible' });
     assert.match(await page.locator('#staleCacheText').innerText(), /1 room change/);
     assert.match(await page.locator('#staleCacheRefreshBtn').innerText(), /View schedule/);
+    await page.locator('#openWorkspaceBtn').click();
+    assert.equal(await page.evaluate(() => window.createdTabs.at(-1)?.url), '/collection.html');
     await page.evaluate(() => localStorage.removeItem('scheduleAlert'));
     checks++;
 

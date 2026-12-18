@@ -1,4 +1,4 @@
-// tests/e2e/collection.e2e.cjs — Isolated Collection E2E suite (Agenda/Grid, inspect popover, search/conflicts, shortcuts, PNG exports, exams, survey, auto-login, mode-switch race, scope controls).
+// tests/e2e/collection.e2e.cjs — Isolated Collection E2E suite (TDTU auth dialog, vault PIN unlock, account pill & sign out, Agenda/Grid, inspect popover, search/conflicts, shortcuts, PNG exports, exams, mode-switch race, scope controls).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,13 +14,11 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
   let checks = 0;
 
   try {
-    // 1. Standalone Collection Workspace entry & cancel sign-in
-    await page.goto('http://localhost/popup.html?testCollection=1');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
-    await page.waitForURL('**/collection.html');
-    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
+    // 1. Unauthenticated collection opens #tdtuAuthDialog -> cancel -> Retry -> sign in -> collects weeks
+    await page.goto('http://localhost/collection.html');
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
 
-    // Task 3 semantic HTML assertions: native <progress>, <search>, and aria-current="step"
+    // Semantic HTML assertions: native <progress>, <search>, and aria-current="step"
     assert.equal(await page.locator('#collectProgressBar').evaluate(el => el.tagName), 'PROGRESS');
     assert.equal(await page.locator('#collectProgressBar').getAttribute('aria-labelledby'), 'collectProgressLabel');
     assert.equal(await page.locator('#scheduleFilterBar').evaluate(el => el.tagName), 'SEARCH');
@@ -28,21 +26,35 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#stepList .review-step.is-current').getAttribute('aria-current'), 'step');
     assert.equal(await page.locator('#stepList .review-step[aria-current="step"]').count(), 1);
 
-    await page.locator('#cancelCollectBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
-    assert((await page.evaluate(() => window.removedTabs.length)) >= 1);
+    // Cancel auth dialog -> error state with Retry button and header Sign in button
+    await page.locator('#authCancelBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
+    await page.getByRole('status').filter({ hasText: /Sign in with your TDTU account/ }).waitFor();
+    assert.equal(await page.locator('#retryBtn').isVisible(), true);
+    assert.equal(await page.locator('#signInBtn').isVisible(), true);
     checks++;
 
-    // 2. Retry, portal login, weekly summary, shortcuts, quick search, conflicts filter, keyboard nav, subject note badge
+    // 2. Retry -> #tdtuAuthDialog wrong password error -> valid sign-in -> #accountPill + weekly summary, shortcuts, quick search, conflicts filter, keyboard nav, subject note badge
     await page.locator('#retryBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
-    await page.evaluate(() => window.finishPortalLogin());
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
+    await page.locator('#authStudentId').fill('52200123');
+    await page.locator('#authPassword').fill('wrong');
+    await page.locator('#authSubmitBtn').click();
+    await page.locator('#authError').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#authPassword').inputValue(), '', 'password input must wipe immediately');
+    await page.locator('#authPassword').fill('ValidSecret#99');
+    await page.locator('#authSubmitBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
 
     const visibleWeek = page.locator('.review-week-body:visible');
     const weekInfo = page.locator('.review-week-info');
     const previous = page.getByRole('button', { name: 'Previous week' });
     const next = page.getByRole('button', { name: 'Next week' });
     await visibleWeek.waitFor();
+    await page.locator('#accountPill').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#accountName').innerText(), /Nguyen Van A \(52200123\)/);
+    assert.equal(await page.locator('#signInBtn').isVisible(), false);
+
     const secondWeek = page.locator('.review-week-body').nth(1);
     assert.match(await weekInfo.innerText(), /Week 2 of 2/);
     assert.equal(await secondWeek.locator('.class-card').count(), 3);
@@ -89,9 +101,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.keyboard.press('ArrowRight');
     assert(await page.locator('#viewGridBtn').evaluate(el => el === document.activeElement));
     await page.evaluate(() => {
-      const next = JSON.parse(JSON.stringify(window.collectionSettings));
-      next.subjects['501042'].note = 'Bring student ID';
-      window.triggerSettingsUpdate(next);
+      const nextSettings = JSON.parse(JSON.stringify(window.collectionSettings));
+      nextSettings.subjects['501042'].note = 'Bring student ID';
+      window.triggerSettingsUpdate(nextSettings);
     });
     await secondWeek.locator('.badge.subject-note').first().waitFor({ state: 'visible' });
     assert.match(await secondWeek.locator('.badge.subject-note').first().innerText(), /Bring student ID/);
@@ -189,7 +201,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
     checks++;
 
-    // 5. defaultViewMode='grid' + reload restores from RAM-only storage.session without re-scraping
+    // 5. defaultViewMode='grid' + reload restores from RAM-only storage.session without re-fetching
     await page.evaluate(() => sessionStorage.setItem('collectionDefaultViewMode', 'grid'));
     await page.reload();
     await page.getByRole('status').filter({ hasText: 'Restored schedule from this session' }).waitFor();
@@ -245,9 +257,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
 
     // 10. #autoColorBtn assigns missing color live + Agenda 320/1100 screenshots
     await page.evaluate(() => {
-      const next = JSON.parse(JSON.stringify(window.collectionSettings));
-      delete next.subjects['302053'];
-      window.triggerSettingsUpdate(next);
+      const nextSettings = JSON.parse(JSON.stringify(window.collectionSettings));
+      delete nextSettings.subjects['302053'];
+      window.triggerSettingsUpdate(nextSettings);
     });
     await page.locator('#autoColorBtn').waitFor({ state: 'visible' });
     await page.locator('#autoColorBtn').click();
@@ -262,7 +274,6 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     }
 
     // 11. Automatic Exam Collection + Exam D-N countdown pills + Exam ICS + unified sync:start (kind: 'exams')
-    await page.evaluate(() => sessionStorage.setItem('examSession', '1'));
     await page.locator('#modeExamsBtn').click();
     await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
     assert.equal(await page.locator('.review-week-item').count(), 2);
@@ -283,7 +294,6 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       const dlg = document.querySelector('#exportDialog');
       return document.activeElement === document.body || dlg.contains(document.activeElement);
     }), 'Native modal <dialog> must keep background inert on Tab past last control');
-    // Backdrop click light-dismisses #exportDialog and restores focus to #downloadAllBtn
     await page.mouse.click(5, 5);
     await page.locator('#exportDialog').waitFor({ state: 'hidden' });
     assert(await page.locator('#downloadAllBtn').evaluate(el => el === document.activeElement));
@@ -302,42 +312,17 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.screenshot({ path: path.join(outDir, 'collection-exams-1100.png'), fullPage: true });
     checks++;
 
-    // 12-14. Survey resilience check (direct, wait, closed)
-    for (const mode of ['direct', 'wait', 'closed']) {
-      await page.evaluate(surveyM => {
-        sessionStorage.clear();
-        sessionStorage.setItem('collectionLanguage', 'en');
-        sessionStorage.setItem('collectionWeeks', '1');
-        sessionStorage.setItem('surveyMode', surveyM === 'closed' ? 'wait' : surveyM);
-      }, mode);
-      await page.reload();
-      await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
-      await page.evaluate(() => window.finishPortalLogin());
-      if (mode !== 'direct') {
-        const back = page.getByRole('button', { name: 'Return to survey' });
-        await back.click();
-        assert.equal(await page.evaluate(() => window.activatedTab), 1);
-        await page.evaluate(surveyM => {
-          if (surveyM === 'closed') window.closeSurvey();
-          else {
-            const now = Date.now;
-            Date.now = () => now() + 120_000;
-          }
-        }, mode);
-        if (mode === 'closed') {
-          await page.getByRole('button', { name: 'Try again' }).waitFor();
-        } else {
-          await page.waitForTimeout(600);
-          assert(await back.isVisible());
-          await page.evaluate(() => window.completeSurvey());
-        }
-      }
-      if (mode !== 'closed') await visibleWeek.waitFor();
-      assert.equal(await page.evaluate(() => window.fallbackOpens), 1);
-      checks++;
-    }
+    // 12. #signOutBtn clears account pill, session snapshot, and collected agenda cleanly
+    await page.locator('#signOutBtn').click();
+    await page.locator('#signInBtn').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#accountPill').isVisible(), false);
+    assert.equal(await page.locator('.review-week-item').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_lastCollection')), null);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ext_session_tdtuApiSession')), null);
+    await page.getByRole('status').filter({ hasText: 'Signed out of TDTU.' }).waitFor();
+    checks++;
 
-    // 15-17. Collection Auto-Login E2E (PIN unlock dialog, CAPTCHA bail-out, Anti-lockout fuse)
+    // 13-14. Vault Auto-Login E2E (PIN unlock dialog -> retry API collection, and anti-lockout fuse)
     await page.goto('http://localhost/options.html');
     await page.waitForFunction(() => !!document.querySelector('#redirect').value);
     await page.locator('#portalStudentId').fill('52200123');
@@ -348,14 +333,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#lockPortalVaultBtn').click();
     await page.waitForFunction(() => /PIN locked/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
 
-    // 15. PIN-locked vault -> #vaultUnlockDialog Tab trap -> wrong PIN error -> right PIN unlocks -> auto-login collects
+    // 13. PIN-locked vault -> #vaultUnlockDialog Tab trap -> wrong PIN error -> right PIN unlocks -> auto-login collects
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       sessionStorage.clear();
       sessionStorage.setItem('collectionLanguage', 'en');
       sessionStorage.setItem('collectionWeeks', '2');
       sessionStorage.setItem('collectionAutoLogin', '1');
-      sessionStorage.setItem('autoLoginTestMode', 'success');
+      window.setMockApiState({ authenticated: false, session: null, autoLoginFail: false });
     });
     await page.goto('http://localhost/collection.html');
     await page.locator('#vaultUnlockDialog').waitFor({ state: 'visible' });
@@ -381,95 +366,59 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#vaultUnlockPin').fill('4829');
     await page.locator('#vaultUnlockSubmit').click();
     await page.locator('.review-week-body:visible').waitFor();
-    const happyCalls = await page.evaluate(() => window.autoLoginCalls);
+    const happyCalls = await page.evaluate(() => window.vaultReloginCalls);
     assert.equal(happyCalls.length, 1);
-    assert.equal(happyCalls[0].allFrames, false);
     assert.equal(happyCalls[0].studentId, '52200123');
     assert.equal(happyCalls[0].hasPassword, true);
     checks++;
 
-    // 16. CAPTCHA leaves portal inactive until clicked and keeps the fuse clear.
+    // 14. Failed vault auto-login trips the fuse and opens #tdtuAuthDialog with failure banner
     await page.evaluate(() => {
       sessionStorage.removeItem('ext_session_lastCollection');
+      sessionStorage.removeItem('ext_session_tdtuApiSession');
       sessionStorage.setItem('collectionAutoLogin', '1');
-      sessionStorage.setItem('autoLoginTestMode', 'captcha');
+      window.setMockApiState({ authenticated: false, session: null, autoLoginFail: true });
     });
     await page.reload();
-    await page.getByRole('status').filter({ hasText: /Verification required/ }).waitFor();
-    assert.equal(await page.evaluate(() => window.activatedTab), undefined);
-    await page.getByRole('button', { name: 'Open Student Portal' }).click();
-    assert.equal(await page.evaluate(() => window.activatedTab), 1);
-    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
-    assert.equal(await page.evaluate(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed), false);
-    await page.evaluate(() => window.finishPortalLogin());
-    await page.locator('.review-week-body:visible').waitFor();
-    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
-    checks++;
-
-    // 17. Failed login trips the fuse and offers manual sign-in.
-    await page.evaluate(() => {
-      sessionStorage.removeItem('ext_session_lastCollection');
-      sessionStorage.setItem('collectionAutoLogin', '1');
-      sessionStorage.setItem('autoLoginTestMode', 'fail');
-    });
-    await page.reload();
-    await page.getByRole('status').filter({ hasText: /Auto sign-in failed/ }).waitFor();
-    await page.waitForFunction(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed === true);
-    assert.equal(await page.evaluate(() => window.activatedTab), undefined);
-    assert(await page.getByRole('button', { name: 'Open Student Portal' }).isVisible());
-    assert.equal(await page.evaluate(() => window.autoLoginCalls.length), 1);
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible' });
+    await page.locator('#authError').filter({ hasText: /Auto sign-in failed/ }).waitFor();
     assert.equal(await page.evaluate(async () => (await (await import('/lib/portal-vault.mjs')).getPortalVaultStatus()).failed), true);
+    await page.locator('#authCancelBtn').click();
+    await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden' });
     checks++;
 
-    // 18. Mid-Collection Mode Switch & Retry Race Regression (#35/#36)
+    // 15. Mid-Collection Cancel & Mode Switch Race Regression
     await page.evaluate(() => {
       localStorage.removeItem('portalVault');
       sessionStorage.clear();
       sessionStorage.setItem('collectionLanguage', 'en');
       sessionStorage.setItem('collectionWeeks', '4');
-      sessionStorage.setItem('examSession', '1');
-      sessionStorage.setItem('slowTabCleanup', '1');
-      sessionStorage.setItem('slowClassScrape', '1');
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, slow: 350 });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-race', ...session }));
     });
     await page.reload();
-    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
-    await page.evaluate(() => window.finishPortalLogin());
-    await page.getByRole('status').filter({ hasText: /Reading week/ }).waitFor();
-    assert.equal(await page.locator('#stepList .review-step').nth(1).getAttribute('aria-current'), 'step');
-    assert.equal(await page.locator('#stepList .review-step[aria-current="step"]').count(), 1);
-    assert((await page.locator('#collectProgressBar').evaluate(el => el.value)) > 0);
-    await page.locator('#modeExamsBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
-    await page.locator('#workspace[data-phase="ready"]').waitFor();
-    assert.equal(await page.locator('#retryBtn').isVisible(), false);
-    assert.equal(await page.locator('.review-week-item').count(), 2);
-    const tabLog = await page.evaluate(() => window.tabEventLog);
-    const removePortalIdx = tabLog.lastIndexOf('remove:1');
-    const createExamIdx = tabLog.findIndex(e => e.startsWith('create:7:'));
-    assert(removePortalIdx >= 0 && createExamIdx > removePortalIdx, `Expected Run 1 remove:1 before Run 2 create:7, got ${JSON.stringify(tabLog)}`);
-    await page.locator('#modeClassesBtn').click();
+    await page.getByRole('status').filter({ hasText: /Connecting to TDTU Mobile API/ }).waitFor();
+    await page.locator('#cancelCollectBtn').click();
+    await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
+    assert.equal(await page.evaluate(() => window.tdtuCancelCalls.length >= 1), true);
+
+    await page.locator('#retryBtn').click();
     await page.locator('#workspace[data-phase="collecting"]').waitFor();
     await page.locator('#modeExamsBtn').click();
     await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
     await page.locator('#workspace[data-phase="ready"]').waitFor();
     assert.equal(await page.locator('#retryBtn').isVisible(), false);
     assert.equal(await page.locator('.review-week-item').count(), 2);
-    await page.evaluate(() => sessionStorage.setItem('examSession', '0'));
-    await page.locator('#recollectBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Sign in to the Student Portal' }).waitFor();
-    await page.locator('#cancelCollectBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Collection cancelled.' }).waitFor();
-    await page.evaluate(() => sessionStorage.setItem('examSession', '1'));
-    await page.locator('#retryBtn').click();
-    await page.getByRole('status').filter({ hasText: 'Exam schedule ready to sync.' }).waitFor();
-    await page.locator('#workspace[data-phase="ready"]').waitFor();
-    assert.equal(await page.locator('#retryBtn').isVisible(), false);
     checks++;
 
-    // 19. Hiding past semesters also resets the effective semester and week in restored workspaces.
+    // 16. Hiding past semesters also resets the effective semester and week in restored workspaces.
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       sessionStorage.clear();
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, slow: false });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-scope', ...session }));
       sessionStorage.setItem('ext_session_lastCollection', JSON.stringify({
         ts: Date.now(),
         weeks: [{ range: { from: '2026-11-09', to: '2026-11-16' }, classes: [{ name: 'Phương pháp lập trình', engName: 'Programming Methodology', code: '501042', room: 'F307', group: 'Nhóm 5', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }] }],
@@ -516,7 +465,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     checks++;
 
-    // 20. #termSelect resets #startWeekSelect.value to '', Shift+G toggles Grid view, live uiTheme applies while syncing
+    // 17. #termSelect resets #startWeekSelect.value to '', Shift+G toggles Grid view, live uiTheme applies while syncing
     await page.setViewportSize({ width: 1100, height: 820 });
     await page.evaluate(() => {
       sessionStorage.setItem('collectionUiTheme', 'dark');
@@ -573,10 +522,13 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     });
     checks++;
 
+    // 18. Cache save missing/pending leaves workspace usable + worker unavailable error message
     for (const cacheReply of ['missing', 'pending']) {
       await page.evaluate(mode => {
         sessionStorage.clear();
-        sessionStorage.setItem('examSession', '1');
+        const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+        window.setMockApiState({ authenticated: true, session, slow: false });
+        sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-cache', ...session }));
         sessionStorage.setItem('cacheReply', mode);
       }, cacheReply);
       await page.goto('http://localhost/collection.html?mode=exams');
@@ -588,39 +540,40 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
       assert.equal(await page.locator('#retryBtn').isVisible(), false);
       checks++;
     }
+
     await page.evaluate(() => {
       sessionStorage.clear();
-      sessionStorage.setItem('missingCollectionWorker', '1');
+      sessionStorage.setItem('missingWorker', '1');
     });
-    await page.goto('http://localhost/popup.html?testCollection=1');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.goto('http://localhost/collection.html');
     await page.getByRole('status').filter({ hasText: 'Reload TDTU Schedule Exporter' }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.tabEventLog), []);
     checks++;
 
-    // 21. Empty examTabs -> exam.noneFound, partial examTab -> error & not synced, .badge.exam-clash at 320px
-    await page.route('http://localhost/lib/collector.mjs', route => {
-      if (!new URL(route.request().url()).search) {
-        return route.fulfill({
-          contentType: 'application/javascript',
-          body: "export * from '/lib/collector.mjs?orig=1';\nexport async function collectAllExamTabs() { return []; }\n"
-        });
-      }
-      return route.fallback();
-    });
+    // 19. Empty examTabs -> exam.noneFound, partial examTab -> error & not synced, .badge.exam-clash at 320px
     await page.evaluate(() => {
       sessionStorage.clear();
-      sessionStorage.setItem('examSession', '1');
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, examTabs: [], slow: false });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-ex', ...session }));
     });
     await page.goto('http://localhost/collection.html?mode=exams');
     await page.getByRole('status').filter({ hasText: 'No exam sessions found.' }).waitFor();
     await page.locator('#workspace[data-phase="ready"]').waitFor();
     assert.equal(await page.locator('#syncAllBtn').isVisible(), false);
-    await page.unroute('http://localhost/lib/collector.mjs');
 
     await page.evaluate(() => {
       sessionStorage.clear();
-      sessionStorage.setItem('examSession', 'partial');
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({
+        authenticated: true,
+        session,
+        examTabs: [{
+          termId: '136', termName: 'HK1/2026-2027', kind: 'midterm', complete: false,
+          exams: [{ key: '136|midterm|502044|Nhóm 5|1', termId: '136', name: 'Algorithms', engName: 'Algorithms', code: '502044', group: 'Nhóm 5', room: 'A707', start: '2099-11-12T08:00:00', end: '2099-11-12T09:00:00', examKind: 'midterm' }]
+        }],
+        slow: false
+      });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-ex2', ...session }));
     });
     await page.goto('http://localhost/collection.html?mode=exams');
     await page.getByRole('status').filter({ hasText: /Some exam data could not be read/ }).waitFor();
@@ -633,6 +586,9 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.setViewportSize({ width: 320, height: 820 });
     await page.evaluate(() => {
       sessionStorage.clear();
+      const session = { mssv: '52200123', fullName: 'Nguyen Van A', email: '52200123@student.tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: Date.now() };
+      window.setMockApiState({ authenticated: true, session, examTabs: null, slow: false });
+      sessionStorage.setItem('ext_session_tdtuApiSession', JSON.stringify({ token: 'tok-clash', ...session }));
       localStorage.setItem('cachedSchedule', JSON.stringify({
         updatedAt: Date.now(),
         classes: [],

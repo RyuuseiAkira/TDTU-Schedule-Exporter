@@ -1,8 +1,8 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.1.7 / Schema v6)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.8 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 portal vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.7`)**.
+This document describes the internal architecture, module dependency layers, TDTU Student Mobile API HTTPS transport & JSON parser, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 credential vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.8`)**.
 
-> **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'`), cross-browser compatibility for Chrome/Edge 123+ (`manifest.json:minimum_chrome_version = "123"`) and Firefox 140+ (Firefox Android 142+).
+> **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'; ... connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn`), zero webpage DOM injection, cross-browser compatibility for Chrome/Edge 123+ (`manifest.json:minimum_chrome_version = "123"`) and Firefox 140+ (Firefox Android 142+).
 
 ---
 
@@ -10,80 +10,83 @@ This document describes the internal architecture, module dependency layers, Sch
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.1.7 (Chrome 123+ base; transformed by build.js for Firefox 140+)
+├── manifest.json                 # MV3 manifest v2.1.8 (Chrome 123+ base; transformed by build.js for Firefox 140+)
 ├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
-├── background.js                 # MV3 ES-module service worker / event page (Jobs, Alarms, Commands)
-├── popup.html / popup.js         # 320px toolbar popup (Up Next, Auto/Manual toggle, single-week/exam workflow)
-├── collection.html / .js         # Dedicated full-tab 1-20 week & exam workspace (Agenda/Grid, Inspector)
-├── options.html / .js            # 6-section Settings page (Schema v6, Vault, Purge, History, JSON backup)
+├── background.js                 # MV3 ES-module service worker / event page (tdtu:* API, Sync Jobs, Alarms, Commands)
+├── popup.html / popup.js         # 320px toolbar popup (inline sign-in, account bar, Up Next, Classes|Exams quick view)
+├── collection.html / .js         # Dedicated full-tab 1-20 week & exam workspace (Agenda/Grid, Inspector, Account pill)
+├── options.html / .js            # 6-section Settings page (Schema v6, TDTU Account, Vault, Purge, History, JSON backup)
 ├── lib/
 │   ├── dates.mjs                 # Leaf: pure ISO YYYY-MM-DD & Asia/Ho_Chi_Minh date/time helpers
-│   ├── config.mjs                # Leaf: Schema v6 defaults, PERIOD_TIMES (1-16), GOOGLE_COLORS, PALETTE_PRESETS, bounds
+│   ├── config.mjs                # Leaf: Schema v6 defaults, MOBILE_API_* constants, PERIOD_TIMES (1-16), GOOGLE_COLORS, bounds
 │   ├── icons.mjs                 # Leaf: local 1.7px stroke SVG icon factory & mascot hydration (createElementNS)
 │   ├── locales/
 │   │   ├── en.mjs                # Leaf: English dictionary (100% key + {placeholder} symmetry with vi.mjs)
 │   │   └── vi.mjs                # Leaf: Vietnamese dictionary
 │   ├── i18n.mjs                  # Semantic-key translator with cached DOM updates & {placeholder} interpolation
 │   ├── settings.mjs              # Schema v6 migration, sanitization, subject registry, skips, auto-palette, backup
-│   ├── scrapers.mjs              # Self-contained injectable TDTU DOM scrapers/controls/login + parseClassCell
 │   ├── shared.mjs                # Cross-browser ext Proxy, filters, overlaps, DOM helper h(), template wiring
 │   ├── templates.mjs             # Pure single-pass event title/description template renderer & TDTU room parser
 │   ├── schedule-cache.mjs        # Serialized storage.local.cachedSchedule write queue (classes & exams)
 │   ├── diagnostics.mjs           # Bounded, sanitized diagnostic log queue (storage.local with session fallback)
 │   ├── portal-vault.mjs          # Web Crypto AES-GCM-256 vault (PBKDF2 PIN mode & IndexedDB non-extractable key)
+│   ├── tdtu-parser.mjs           # Pure TDTU Student Mobile API JSON normalizer (terms, weeks, Tuan mask, dual-major, exams, profile)
+│   ├── tdtu-api.mjs              # MV3 HTTPS Mobile API client, deviceid, RAM-only id_token session & single-flight 401/vault re-auth
 │   ├── analytics.mjs             # Up Next, weekly workload, free-slot finder, D-N countdown, diffs, clashes
 │   ├── export.mjs                # Unified CalendarItem model -> RFC 5545 ICS (+VTIMEZONE/+VALARM), CSV, Google
 │   ├── timetable-png.mjs         # Pure overlap sub-column grid solver & OffscreenCanvas 2x HiDPI Dark/Light PNG export
 │   ├── sync-engine.mjs           # Two-phase sync engine (prepare -> plan -> apply), AbortSignal.any/timeout & safe purge
 │   ├── sync-runner.mjs           # Google Calendar sync job execution, preview, purge & history persistence
 │   ├── google-auth.mjs           # Session-cached OAuth tokens, strict URL redirect validation, 401 retry & calendar tools
-│   ├── collector.mjs             # Event-driven TDTU portal/semester/week automation + silent mode & auto-login
-│   ├── bg-recheck.mjs            # Silent background auto-recheck runner, cooldown/mutex guards & change alerts
+│   ├── collector.mjs             # Multi-week (1-20) & dual-major (cn=1/cn=2) Mobile API timetable & exam collector
+│   ├── bg-recheck.mjs            # Silent background Mobile API auto-recheck runner, cooldown/mutex guards & change alerts
 │   ├── color-popover.mjs         # Reusable 11-color native Popover API (#colorPopover) swatch picker (popup & collection)
 │   ├── schedule-ui.mjs           # Shared formatters, export binder, theme helper, native Popover & #confirmDialog helpers
 │   ├── vault-unlock-dialog.mjs   # Accessible modal PIN unlock prompt (native modal <dialog>, closedby="any", AbortController)
+│   ├── tdtu-auth-dialog.mjs      # Accessible modal TDTU MSSV + password sign-in prompt with optional vault save & immediate wipe
 │   ├── popup-cards.mjs           # Popup Up Next, Today's Remaining Classes, stale/D-1/changes alerts, cards
 │   ├── popup-sync.mjs            # Popup sync job hydration & start/cancel controller
 │   ├── collection-scope.mjs      # Collection rail semester, start-week & week-count scope controller
 │   ├── collection-grid.mjs       # Collection timetable Grid view renderer and floating Grid Inspect popover
 │   ├── collection-views.mjs      # Agenda/exam preview factories, search/filter, summaries, skipped bar & rail index
-│   ├── collection-runner.mjs     # Collection lifecycle orchestrator (collect, switchMode, cancel, survey/steps)
+│   ├── collection-runner.mjs     # Collection lifecycle orchestrator via tdtu:* worker messaging, vault/auth retry & cancellation
 │   ├── collection-sync.mjs       # Collection diff preview, re-entry guarded sync, 1h RAM snapshot persistence
 │   ├── options-appearance.mjs    # Settings UI theme (Dark/Light/System), Minimal mode & template editor/preview
 │   ├── options-subjects.mjs      # Settings subject palette, live search, cached-schedule import, notes/reminders
 │   ├── options-filters.mjs       # Settings schedule filters, skipped-session list/restore, blacklist composer
-│   ├── options-portal.mjs        # Settings collection weeks (1-20), freshness, silent auto-recheck & portal vault UI
+│   ├── options-portal.mjs        # Settings TDTU account card, collection weeks (1-20), freshness, silent recheck & vault UI
 │   └── options-calendar.mjs      # Settings OAuth wizard, connection test, calendar pickers, purge & sync history UI
 ├── styles/
 │   ├── tokens.css                # @layer + light-dark() WCAG AA tokens, mascot, notes, dialogs/popovers, motion
-│   ├── popup.css                 # @layer + @container 320px toolbar popup, Up Next, Today's Remaining, Auto/Manual toggle
-│   ├── collection.css            # @layer + @container + content-visibility rail/stage, Agenda, Grid, Inspect Popover
-│   └── options.css               # @layer + @container + content-visibility 6-section Settings IA, sticky nav, vault & history
+│   ├── popup.css                 # @layer + @container 320px toolbar popup, inline sign-in, account bar, Up Next, Classes|Exams
+│   ├── collection.css            # @layer + @container + content-visibility rail/stage, account pill, Agenda, Grid, Inspect Popover
+│   └── options.css               # @layer + @container + content-visibility 6-section Settings IA, TDTU account card, vault & history
 ├── assets/                       # Packaged local SVG mascot assets
 ├── icons/                        # Extension toolbar & store icons (16/48/128)
 ├── scripts/
 │   └── capture-previews.cjs      # Playwright screenshot generator for docs/images
 └── tests/
-    ├── run-e2e.cjs                 # E2E orchestrator (schedule-parser-browser.cjs + 4 isolated E2E suites)
-    ├── extension-stress.cjs        # Unpacked Chromium MV3 service-worker, tab-tracking, exam & quota stress suite
+    ├── run-e2e.cjs                 # E2E orchestrator (4 isolated Playwright E2E suites)
+    ├── extension-stress.cjs        # Unpacked Chromium MV3 HTTPS Mobile API stress suite (dual-major, 401 relogin, exams, quota)
     ├── ui-locale.test.cjs          # Locale key symmetry, {placeholder} parity, HTML/JS key & CSP/asset audit
-    ├── schedule-parser-browser.cjs # Chromium DOM parser, control injection & exam tab tests
     ├── helpers/
     │   ├── chrome-mock.cjs         # Shared in-memory chrome.* mock for Node unit tests
-    │   └── browser-harness.cjs     # Shared Playwright/Chromium launcher, extension context & overflow assertions
+    │   └── browser-harness.cjs     # Shared Playwright/Chromium launcher, tdtu:* mock harness & overflow/contrast assertions
     ├── unit/
     │   ├── analytics-cache.test.cjs    # Schedule cache serialization, analytics, countdown, diff & clashes
-    │   ├── collector-recheck.test.cjs  # Collector state machine & silent background auto-recheck guards
-    │   ├── export-scrapers.test.cjs    # RFC 5545 ICS, BOM CSV, PNG grid solver & DOM scraper extraction
-    │   ├── portal-vault.test.cjs       # Web Crypto AES-GCM-256 PIN/device vault & login form pinning
+    │   ├── collector-recheck.test.cjs  # Collector multi-week/dual-major/exam orchestration & silent auto-recheck guards
+    │   ├── export-scrapers.test.cjs    # RFC 5545 ICS, BOM CSV & PNG grid solver tests
+    │   ├── portal-vault.test.cjs       # Web Crypto AES-GCM-256 PIN/device vault & anti-lockout fuse
     │   ├── settings-dates.test.cjs     # Pure ISO dates, Schema v6 migration, skips & backup sanitization
     │   ├── sync-engine.test.cjs        # Two-phase sync planning, reschedules, scoped purge & retry logic
+    │   ├── tdtu-api.test.cjs           # Mobile API transport, token hygiene, single-flight 401 & vault fuse tests
+    │   ├── tdtu-parser.test.cjs        # Mobile API JSON normalization, Tuan mask expansion, dual-major & exams
     │   └── ui-modules-build.test.cjs   # Icons, schedule-ui, color-popover, collection-scope & build ZIP check
     └── e2e/
-        ├── popup.e2e.cjs               # Toolbar popup workflows, day strip, export modal & overflow
-        ├── options.e2e.cjs             # Settings sections, vault UI, templates, OAuth wizard & overflow
-        ├── collection.e2e.cjs          # Collection Agenda/Grid, inspect popover, search/filter & overflow
+        ├── popup.e2e.cjs               # Toolbar popup sign-in, Classes|Exams, day strip, export modal, sign-out & overflow
+        ├── options.e2e.cjs             # Settings sections, TDTU account card, vault UI, templates, OAuth wizard & overflow
+        ├── collection.e2e.cjs          # Collection auth/vault dialogs, Agenda/Grid, inspect popover, search/filter & overflow
         └── theme-contrast.e2e.cjs      # Dark/Light/System WCAG AA contrast, minimal & reduced-motion audit
 ```
 
@@ -91,11 +94,11 @@ TDTU-Schedule-Exporter/
 
 ```text
 Layer 0 (Leaf)      : dates.mjs · config.mjs · icons.mjs · locales/{en,vi}.mjs
-Layer 1 (Core)      : i18n.mjs · settings.mjs · scrapers.mjs
-Layer 2 (Domain)    : shared.mjs · templates.mjs · schedule-cache.mjs · portal-vault.mjs
-Layer 3 (Engines)   : analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs · diagnostics.mjs
+Layer 1 (Core)      : i18n.mjs · settings.mjs
+Layer 2 (Domain)    : shared.mjs · templates.mjs · schedule-cache.mjs · portal-vault.mjs · tdtu-parser.mjs
+Layer 3 (Engines)   : tdtu-api.mjs · analytics.mjs · export.mjs · timetable-png.mjs · sync-engine.mjs · diagnostics.mjs
                       google-auth.mjs · collector.mjs · bg-recheck.mjs · sync-runner.mjs
-Layer 4 (UI Kit)    : color-popover.mjs · schedule-ui.mjs · vault-unlock-dialog.mjs
+Layer 4 (UI Kit)    : color-popover.mjs · schedule-ui.mjs · vault-unlock-dialog.mjs · tdtu-auth-dialog.mjs
 Layer 5 (Feature)   : popup-{cards,sync}.mjs · collection-{scope,grid,views,runner,sync}.mjs
                       options-{appearance,subjects,filters,portal,calendar}.mjs
 Layer 6 (Entries)   : background.js · popup.js · collection.js · options.js
@@ -103,7 +106,33 @@ Layer 6 (Entries)   : background.js · popup.js · collection.js · options.js
 
 ---
 
-## 2. Settings Schema v6 (`lib/config.mjs`, `lib/settings.mjs`)
+## 2. TDTU Student Mobile API Architecture (`lib/tdtu-api.mjs`, `lib/tdtu-parser.mjs`, `lib/collector.mjs`)
+
+### Host Permissions & Strict MV3 CSP
+- `manifest.json` grants `host_permissions` exclusively for `"https://mobile-api.tdtu.edu.vn/*"` and `"https://www.googleapis.com/*"`.
+- `content_security_policy.extension_pages` enforces `connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn` with `default-src 'none'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'`.
+- Webpage access permissions (`activeTab`, `scripting`) are not requested; all schedule reads happen over direct HTTPS `POST` requests with `credentials: 'omit'` and `AbortSignal.timeout(15_000)`.
+
+### Transport & Token Isolation (`lib/tdtu-api.mjs`)
+- **Device identity:** Generates and persists a random non-secret UUID (`crypto.randomUUID()`) under `chrome.storage.local.tdtuDeviceId` with single-flight initialization.
+- **RAM-only session (`chrome.storage.session.tdtuApiSession`):** Stores `{ token, mssv, fullName, email, hasSecondMajor, authenticatedAt }` strictly in session RAM. Extension pages only ever receive `toPublicSession(session)` (never `token`/`id_token`).
+- **Endpoints (`https://mobile-api.tdtu.edu.vn/TDT/`):**
+  - `POST login/checklogin` — authenticates with `application/x-www-form-urlencoded` fields (`username`, `password`, `deviceid`, `model`, `systemversion`, `devicetype`, `deviceName`), followed by best-effort `POST StudentInfo/GetInfo` to enrich `fullName`, `email`, and dual-major flag (`Boolean(sinhVien.LopCN2)`).
+  - `POST Login/RefeshValidateToken` — validates or rotates an active session token (preserving literal server endpoint spelling).
+  - `POST Login/Logout` — revokes server session (lenient empty/non-JSON response handling) and always clears `tdtuApiSession` + `lastCollection` even on network errors.
+  - `POST ThoiKhoaBieu/GetListTerm` — returns semesters (`terms`) and global week index table (`lstTuanHoc`).
+  - `POST ThoiKhoaBieu/GetThoiKhoaBieuV2` — fetches term timetable (`termID`, `year`, `cn`: `'1'` and `'2'` for dual-major students).
+  - `POST LichThi/GetListTerm` & `POST LichThi/GetLichThi` — fetches exam terms and all exam periods (`GK` midterm, `CK` final, `CK2` second-final).
+- **Single-flight 401 & Vault Recovery:** Concurrent `401 Unauthorized` responses coalesce onto one in-flight `reloginPromise` serialized via `reservePortalLogin()` (`navigator.locks` `'tdtu-portal-login'`). On rejected credentials (`INVALID_CREDENTIALS`), `markPortalLoginFailed(true, revision)` immediately trips the anti-lockout fuse. Requests retry at most once after recovery.
+
+### Pure JSON Normalization (`lib/tdtu-parser.mjs`)
+- **Week & `Tuan` mask expansion (`expandTimetableClasses`):** Filters `lstTuanHoc` to the active term (`HocKy`/`NamHoc`), preferring non-empty `GetThoiKhoaBieuV2.lstTuanHoc` before falling back to `GetListTerm.lstTuanHoc`. Expands `Tuan` character masks whenever any active char (`[^\s-]`) is present, falling back to `BeginDate`/`BeginDateStr` (rejecting `0001-01-01` sentinels) only for one-off sessions with empty/all-dash masks.
+- **Status & Identity Continuity:** Reads literal `ScheduldeType` alongside `ScheduleType`, `ColorCode` legend, and `BaoVang` to normalize `absent` (`GV báo vắng`) and `makeup` (`GV dạy bù`). Normalizes numeric group labels (`formatGroupLabel("01", "02")` -> `"Nhóm 1 - Tổ 2"`, omitting empty/`"0"`/`"00"` sub-groups) and preserves `PERIOD_TIMES` 1–16 verbatim so existing Google Calendar event keys and skip keys remain 100% backwards-compatible.
+- **Dual-major & Multi-semester Collection (`lib/collector.mjs`):** Fetches `cn=1` and (when `session.hasSecondMajor`) `cn=2` in parallel, merges and deduplicates via `dedupeClasses()`, groups requested weeks (`1..20`), and continues into subsequent regular semesters when needed.
+
+---
+
+## 3. Settings Schema v6 (`lib/config.mjs`, `lib/settings.mjs`)
 
 All user preferences live under `chrome.storage.local.settings` using `SETTINGS_SCHEMA_VERSION = 6` (automatically migrating v1–v5):
 - Added in v6: `uiTheme` (`'dark' | 'light' | 'system'`), `minimalMode` (`boolean`), `titleFormat` adds `'custom'`, `titleTemplate` (max 120 chars), `descriptionTemplate` (max 240 chars), `autoRecheckHours` (`0 | 6 | 12 | 24`), `autoRecheckNotify` (`boolean`).
@@ -126,7 +155,6 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
   blacklist: [{ match: '000000', name: '...', type?: 'code' | 'name' }],
   skippedSessions: ['2026-11-09|501042|1|3'], // canonical YYYY-MM-DD|CODE|PS|PE, max 200
   ignoreAbsent: true,
-  automaticTimetable: true,
   autoPortalLogin: false,        // opt-in; forced false in JSON exports/imports
   weeksToCollect: 2,             // integer 1..20 (MAX_WEEKS_TO_COLLECT = 20)
   showPastSemesters: false,      // include past semesters in Collection term picker
@@ -161,15 +189,15 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 
 ---
 
-## 3. Dates, Serialized Cache, Analytics & Exporters
+## 4. Dates, Serialized Cache, Analytics & Exporters
 
 ### Pure ISO Dates (`lib/dates.mjs`)
-- Leaf module with zero internal dependencies. Provides `isValidIsoDate()`, `offsetCalendarDate()`, `vietnamDate()`, `vietnamNowParts()`, `mondayOfIso()`, and `parseHM()`.
-- Scraped class dates are pure `'YYYY-MM-DD'` strings (`exactDate`); `normalizeExactDate()` in `lib/shared.mjs` also normalizes legacy millisecond timestamps in `Asia/Ho_Chi_Minh`.
+- Leaf module with zero internal dependencies. Provides `isValidIsoDate()`, `offsetCalendarDate()`, `vietnamDate()`, `vietnamNowParts()`, `mondayOfIso()`, `semesterPeriod()` (matching both `HK hè` and `Học kỳ hè`), `regularSemesterOrder()`, and `parseHM()`.
+- Class dates are pure `'YYYY-MM-DD'` strings (`exactDate`); `normalizeExactDate()` in `lib/shared.mjs` also normalizes legacy millisecond timestamps in `Asia/Ho_Chi_Minh`.
 
 ### Serialized Schedule Cache (`lib/schedule-cache.mjs`)
 - Stores `{ updatedAt, classes, exams }` in `chrome.storage.local.cachedSchedule` (capped at `MAX_CACHED_ITEMS = 400` each, retaining dates from 7 days prior onward).
-- `saveCachedSchedule()` chains all reads/writes through a single `writeChain` promise queue so concurrent writers (e.g., popup manual scrape + collection workspace) never overwrite each other. `loadCachedSchedule()` awaits `writeChain` before reading.
+- `saveCachedSchedule()` chains all reads/writes through a single `writeChain` promise queue so concurrent writers (e.g., popup load + collection workspace + silent recheck) never overwrite each other. `loadCachedSchedule()` awaits `writeChain` before reading.
 
 ### Pure Analytics (`lib/analytics.mjs`)
 - `findNextUpcomingSession()` — identifies the active (`state: 'now'`) or soonest class/exam within the next 7 days in Vietnam time (prioritizing active exams over overlapping active classes).
@@ -189,7 +217,7 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 
 ---
 
-## 4. Two-Phase Sync Engine & OAuth (`lib/sync-engine.mjs`, `lib/google-auth.mjs`)
+## 5. Two-Phase Sync Engine & OAuth (`lib/sync-engine.mjs`, `lib/google-auth.mjs`)
 
 ### Two-Phase Sync Pipeline
 ```text
@@ -228,83 +256,77 @@ Input Payload
 
 ---
 
-## 5. MV3 Background Worker, Alarms, Commands & Message Protocol (`background.js`)
+## 6. MV3 Background Worker, Alarms, Commands & Message Protocol (`background.js`)
 
 ### Message Protocol (Sender-Restricted)
 
 | Message Type | Allowed Senders | Behavior |
 |---|---|---|
+| `tdtu:session` | `popup.html`, `collection.html`, `options.html` | Returns `{ authenticated, session, vault }` with public session summary only (never raw `id_token`). Optionally validates token via `Login/RefeshValidateToken` when `verify: true`. |
+| `tdtu:login` | `popup.html`, `collection.html`, `options.html` | Runs `apiLogin({ username, password })`, optionally saves encrypted credentials to `portalVault` (`saveToVault: true`, optional `pin`), and returns `{ ok, session, vault }` or `{ ok: false, code, error }`. |
+| `tdtu:logout` | `popup.html`, `collection.html`, `options.html` | Aborts all active `tdtu:*` collections, calls `apiLogout()`, and removes both `tdtuApiSession` and `lastCollection` from `storage.session`. |
+| `tdtu:collect-weeks` | `popup.html`, `collection.html` | Runs `collectWeeks({ count, startIso, termId, signal })` tracked in `activeApiCollections`, returning `{ ok: true, weeks, portalOptions, session }` or structured auth/API error codes (`AUTH_REQUIRED`, `VAULT_LOCKED`, `VAULT_FAILED`, `ABORTED`, `API_ERROR`). |
+| `tdtu:collect-exams` | `popup.html`, `collection.html` | Runs `collectAllExamTabs({ termId, signal })` tracked in `activeApiCollections`, returning `{ ok: true, examTabs, portalOptions, session }`. |
+| `tdtu:cancel` | `popup.html`, `collection.html` | Aborts the matching (or all) `AbortController` entries in `activeApiCollections`. |
 | `calendar:list` | `options.html` | Requests `calendar.calendarlist.readonly` on demand and returns writable calendars. |
 | `calendar:create` | `options.html` | Requests `calendar.calendars` on demand, creates a dedicated TDTU calendar (`Asia/Ho_Chi_Minh`), returns `{ calendar: { id, summary } }`. |
 | `calendar:test` | `options.html` | Verifies OAuth sign-in & write access (`events.list` under `calendar.events`), returns `{ ok, id, summary, timeZone, accessRole }`. |
-| `recheck:now` | `options.html` | Triggers an immediate non-interactive background recheck (`runSilentRecheck({ force: true })`), returning status & change count. |
+| `recheck:now` | `options.html` | Triggers an immediate non-interactive Mobile API background recheck (`runSilentRecheck({ force: true })`), returning status & change count. |
 | `history:clear` | `options.html` | Removes `storage.local.syncHistory` and returns `{ cleared: true }`. |
 | `sync:purgePreview` | `options.html` | Runs `scanSyncedEvents({ scope, kind })` under `previewInFlight` lock (zero deletions); returns `{ total, classes, exams, perCalendar }`. |
 | `sync:purge` | `options.html` | Runs `executePurgeSyncedEvents({ scope, kind, perCalendar })` under `activeJob`, writes `purgeEpoch`, clears `storage.session.lastCollection`, and records `syncHistory`. |
 | `diagnostics:record` | `options.html`, `popup.html`, `collection.html` | Appends a whitelisted diagnostic event (optional non-negative integer `count`) via `recordDiagnostic()` without PII/URLs. |
 | `diagnostics:read` | `options.html` | Reads up to 100 sanitized diagnostic entries from `storage.local` / `storage.session` via `readDiagnostics()` for download. |
-| `collection:open-tab` | `collection.html` | Opens an allowlisted TDTU background tab (`PORTAL_URL`, `/tkb2.aspx`, `/xemlichthi.aspx`) and records `collectionTab:<tabId> -> ownerTabId` in `storage.session`. |
 | `schedule:cache-save` | `popup.html`, `collection.html` | Serializes a `saveCachedSchedule()` update through the background worker and returns `{ saved: true, cache }`. |
 | `sync:preview` | `popup.html`, `collection.html` | Runs Phase 1 diff planning (`previewSync`) under `previewInFlight` mutex (zero writes); returns `{ counts, breakdown, itemDiffs }`. |
 | `sync:start` | `popup.html`, `collection.html` | Starts a single `runSyncJob` (`kind: 'classes' \| 'classWeek' \| 'exams'`) under `AbortController`, writes throttled `syncJob` + `syncStatus` (`leaseUntil`), and appends `syncHistory`. |
 | `sync:cancel` | `popup.html`, `collection.html`, `options.html` | Aborts the matching `activeJob` immediately via `AbortController.abort()`. |
 
-### Collection Tab Tracking & Orphan Cleanup (`tabs.onCreated`, `tabs.onRemoved`)
-- `collection:open-tab` calls `trackCollectionTab(tabId, ownerTabId)` to store `collectionTab:<tabId> = ownerTabId` in `storage.session` and verify the owner tab still exists.
-- `tabs.onCreated` checks `tab.openerTabId`: if the opener is a tracked `collectionTab:*`, any popup/target-blank descendant tab opened by TDTU portal redirects is also tracked under the same `ownerTabId` (or removed if tracking fails).
-- `tabs.onRemoved` finds all `collectionTab:*` entries owned by the closed tab, removes every child tab, and clears their `storage.session` records so closing `collection.html` never leaks background TDTU tabs.
-
-### `chrome.alarms` Freshness & D-1 Exam Lifecycle
-- `manifest.json` declares `"alarms"` so `background.js` can schedule `FRESHNESS_ALARM_NAME = 'tdtu-freshness-check'` (`periodInMinutes: 360` when `freshnessDays > 0`).
-- `syncFreshnessAlarm()` and `checkScheduleFreshness()` run on `runtime.onInstalled`, `runtime.onStartup`, `alarms.onAlarm`, and `storage.onChanged` (`settings` or `cachedSchedule`).
-- **Priority check:**
+### `chrome.alarms` Freshness, Silent Recheck & D-1 Exam Lifecycle
+- `manifest.json` declares `"alarms"` so `background.js` schedules `FRESHNESS_ALARM_NAME = 'tdtu-freshness-check'` (`periodInMinutes: 360` when `freshnessDays > 0`) and `AUTO_RECHECK_ALARM_NAME = 'tdtu-auto-recheck'` (`autoRecheckHours` in `{6, 12, 24}`).
+- Scheduled silent rechecks yield cleanly (`reason: 'collection_active'`) if an interactive `tdtu:*` collection is in flight, and run `collectWeeks({ count: Math.min(4, weeksToCollect), silent: true })` purely via HTTPS with zero tabs opened.
+- **Priority alert check (`checkScheduleFreshness`):**
   1. **D-1 / D-0 Exam Alert:** Calls `computeExamCountdown(cached.exams, SETTINGS)`. If `nextExam.daysUntil <= 1`, persists `storage.local.scheduleAlert = { kind: 'exam-tomorrow', name, daysUntil, dateIso, ts }` and sets toolbar badge `'!'` (when no sync job is active).
-  2. **Stale Cache Alert:** Otherwise, if `freshnessDays > 0` and `cached.updatedAt` age `>= freshnessDays * 86400000`, persists `{ kind: 'stale', daysOld, ts }` and sets toolbar badge `'•'`.
-  3. **Clear:** Otherwise removes `scheduleAlert` and clears `'•'` or `'!'` (only if the `'!'` came from a prior `exam-tomorrow` alert, preserving sync error badges).
+  2. **Background Changes Alert:** Preserves an active `{ kind: 'changes', total, summary, ts }` alert and `'!'` badge until acknowledged or replaced by a fresh read.
+  3. **Stale Cache Alert:** Otherwise, if `freshnessDays > 0` and `cached.updatedAt` age `>= freshnessDays * 86400000`, persists `{ kind: 'stale', daysOld, ts }` and sets toolbar badge `'•'`.
+  4. **Clear:** Otherwise removes `scheduleAlert` and clears `'•'` or `'!'` (preserving sync error badges).
 
 ### Keyboard Commands (`chrome.commands`)
-- `open-collection` (suggested key `Alt+Shift+S`): focuses an existing `collection.html` tab in the current window, or opens `collection.html` (`collection.html?mode=exams` if the active tab URL is `/xemlichthi.aspx`).
+- `open-collection` (suggested key `Alt+Shift+S`): focuses an existing `collection.html` tab in the current window, or opens `collection.html`.
 
 ### Sync History Log (`recordSyncHistory`)
 - Persists up to `MAX_SYNC_HISTORY = 10` records in `storage.local.syncHistory` with `{ id, ts, kind, action ('sync' | 'purge'), calendarId, counts, state ('done' | 'cancelled' | 'error'), error }`.
 
 ---
 
-## 6. AES-GCM-256 Portal Vault & Collector Security Architecture
+## 7. AES-GCM-256 Credential Vault Security (`lib/portal-vault.mjs`)
 
-### Encrypted Credential Storage (`lib/portal-vault.mjs`)
 - **Zero plaintext on disk:** Credentials are encrypted with Web Crypto **AES-GCM-256** and a fresh 96-bit (12-byte) IV before saving to `chrome.storage.local.portalVault` (`{ v: 1, mode, iv, ct, studentIdMask, updatedAt, failed }`).
 - **Two key modes:**
   - **`pin` mode:** Derives a 256-bit AES-GCM key via **PBKDF2-SHA256** (`PBKDF2_ITERATIONS = 310000`, 16-byte random salt). The derived raw key bytes are serialized only into RAM (`chrome.storage.session.portalVaultSessionKey`), cleared on browser shutdown or `lockPortalVault()`. Zeroized `Uint8Array` buffers are cleared in `finally` blocks after crypto operations.
   - **`device` mode (no PIN):** Generates a **non-extractable** (`extractable: false`) AES-GCM-256 `CryptoKey` stored in extension IndexedDB (`tdtu-portal-vault`, object store `keys`, key `device-aes-gcm`).
 - **Backup isolation:** `settings.mjs` strips `clientId` and forces `autoPortalLogin = false` on export/import; `portalVault` lives outside `settings` and is wiped by **Restore defaults** (`clearPortalCredentials()`).
-
-### Portal Automation & Safety Guards (`lib/scrapers.mjs`, `lib/collector.mjs`, `lib/vault-unlock-dialog.mjs`)
-1. **Session-first background probe:** `openTargetTab()` probes `/tkb2.aspx` or `/xemlichthi.aspx` in a background tab before touching login.
-2. **PIN prompt when locked:** If `autoPortalLogin` is enabled and `readPortalCredentials()` returns `{ ok: false, reason: 'locked' }`, `collection.js` opens `createVaultUnlockDialog()` (native modal `<dialog closedby="any">` with `AbortController` cleanup, immediate PIN clearing, and `Sign in manually` fallback).
-3. **Strict origin & form-action pinning:** Auto-fill runs only if `isExactPortalLoginUrl(tab.url)` matches `https://stdportal.tdtu.edu.vn/login*`. `fillAndSubmitPortalLogin()` executes with `allFrames: false`, re-verifies `location.protocol === 'https:' && location.hostname === 'stdportal.tdtu.edu.vn'`, and resolves `<form>` `action` against `location.href` to enforce `resolved.origin === 'https://stdportal.tdtu.edu.vn'`.
-4. **CAPTCHA / OTP bail-out:** Detects visible reCAPTCHA/hCaptcha/Turnstile/image CAPTCHA or OTP inputs and returns `{ status: 'captcha_or_mfa' }`. The workspace offers **Open Student Portal** so the user can complete verification.
-5. **Single-attempt anti-lockout fuse:** Only submits once (`autoLoginState === 'idle' -> 'submitted'`). If a visible error appears or sign-in times out (`AUTO_LOGIN_SILENT_TIMEOUT_MS = 10000`), `markPortalLoginFailed(true)` sets `portalVault.failed = true`. The workspace offers **Open Student Portal** for manual sign-in. Auto sign-in stays paused until the user resumes it in Settings or reaches the timetable after signing in manually.
-6. **Threat model boundary:** Protects stored credentials from casual disk/JSON inspection and (with PIN mode) from disk-only extraction while locked. Once unlocked (or in device auto-unlock mode), code with full access to the active OS user session or browser profile could access session RAM or browser context.
+- **Single-attempt anti-lockout fuse & Web Locks:** `reservePortalLogin()` acquires an exclusive `navigator.locks` lease (`tdtu-portal-login`) so concurrent API 401s or background rechecks never fire parallel login attempts. On rejected credentials, `markPortalLoginFailed(true, revision)` pauses auto re-sign-in until resumed in Settings or overwritten by a successful manual sign-in.
+- **Threat model boundary:** Protects stored credentials from casual disk/JSON inspection and (with PIN mode) from disk-only extraction while locked. Once unlocked (or in device auto-unlock mode), code with full access to the active OS user session or browser profile could access session RAM or browser context.
 
 ---
 
-## 7. UI Controllers, Hydration & Localization
+## 8. UI Controllers, Hydration & Localization
 
 - **Strict CSP DOM construction & hydration:** Every UI module uses `document.createElement` / `h()` and `lib/icons.mjs` (`createElementNS` SVG factories) with zero `innerHTML`. `hydrateIcons()`, `hydrateMascot()`, and `hydrateVersionBadges()` run on load across extension pages.
 - **Modern CSS Architecture (`styles/tokens.css`, `popup.css`, `collection.css`, `options.css`):** Uses explicit `@layer reset, tokens, base, components, utilities;` ordering, `light-dark()` semantic tokens controlled via `color-scheme: dark` / `html[data-theme="light"] { color-scheme: light }`, native CSS nesting, `@container` component queries, and `content-visibility: auto` on long schedule and settings lists.
-- **Native Popovers, Dialogs & Progress (`lib/schedule-ui.mjs`, `lib/color-popover.mjs`, `lib/collection-grid.mjs`):**
+- **Native Popovers, Dialogs & Progress (`lib/schedule-ui.mjs`, `lib/color-popover.mjs`, `lib/collection-grid.mjs`, `lib/tdtu-auth-dialog.mjs`, `lib/vault-unlock-dialog.mjs`):**
   - Native top-layer Popover API (`popover="auto"` for `#colorPopover` and `#gridInspectPopover`, `popover="manual"` for the `#saved` toast in Options) with viewport-clamped positioning and `AbortController` listener cleanup.
-  - Shared native modal `<dialog id="confirmDialog" closedby="any">` (`createConfirmDialog()`) replaces blocking `window.confirm()` prompts across Options; `#exportDialog` and `#vaultUnlockDialog` likewise use `closedby="any"` and `AbortController` cleanup.
+  - Shared native modal `<dialog id="confirmDialog" closedby="any">` (`createConfirmDialog()`) replaces blocking `window.confirm()` prompts across Options; `#exportDialog`, `#vaultUnlockDialog`, and `#tdtuAuthDialog` likewise use `closedby="any"` and `AbortController` cleanup.
   - Native `<progress id="collectProgressBar">` reports determinate/indeterminate multi-week collection progress.
-- **Popup (`popup.js`, `lib/popup-cards.mjs`, `lib/popup-sync.mjs`):** Hosts the **Auto / Manual** toggle (`#popupModeSwitch`), **Up Next** + **Today's Remaining Classes** + `D-N` exam line, **D-1 / Stale** notice banner, single-week day filter strip, native `#colorPopover`, ICS/CSV/PNG export modal, and active `syncJob` hydration/cancellation.
-- **Collection Workspace (`collection.js`, `lib/collection-scope.mjs`, `lib/collection-grid.mjs`, `lib/collection-views.mjs`, `lib/collection-runner.mjs`, `lib/collection-sync.mjs`):** Provides a collapsible rail + main stage with **Classes** (`1–20` weeks) and **Exam schedule** modes, native `<progress id="collectProgressBar">`, semester/start-week/week-count scope controls, **Agenda** and **Grid** views, native **Click-to-Inspect `#gridInspectPopover`**, semantic `<search>` **Quick Search / Conflicts only / Today** filter bar, **Week Summary & Free-Slot chips**, **Exam–Class clash banner**, **Skipped sessions bar**, keyboard shortcuts (`[`, `]`, `G`), field-level diff preview chips, and 1-hour RAM session restore (`storage.session.lastCollection`, invalidated on `purgeEpoch`).
-- **Settings (`options.js`, `lib/options-*.mjs`):** Implements a 6-section IA (`Appearance`, `Subject colors`, `Collection & Portal`, `Filters`, `Google Calendar`, `Backup & reset`) with `IntersectionObserver` scrollspy for the sticky sidebar nav, native `#saved` (`popover="manual"`) toast and `#confirmDialog` confirmations, copy-button live status announcements, serialized `saveChain` + `lastSavedSnapshot` diffing (preventing active-input focus loss on `storage.onChanged`), cached-schedule subject import, secret reveal controls, portal vault controls, purge preview/execute, and sync history viewer.
+- **Popup (`popup.js`, `lib/popup-cards.mjs`, `lib/popup-sync.mjs`):** Hosts inline TDTU sign-in (`#popupSignInPanel`), `#popupAccountBar` + Sign Out, **Classes | Exams** switcher (`#popupKindSwitch`), **Up Next** + **Today's Remaining Classes** + `D-N` exam line, **D-1 / Stale / Changes** notice banner, single-week day filter strip, exam tab strip, native `#colorPopover`, ICS/CSV/PNG export modal, active `syncJob` hydration/cancellation, and **Open full workspace →**.
+- **Collection Workspace (`collection.js`, `lib/collection-scope.mjs`, `lib/collection-grid.mjs`, `lib/collection-views.mjs`, `lib/collection-runner.mjs`, `lib/collection-sync.mjs`):** Provides a collapsible rail + main stage with **Classes** (`1–20` weeks) and **Exam schedule** modes, header `#accountPill` + **Sign out** / **Sign in**, `#tdtuAuthDialog` & `#vaultUnlockDialog` retry flow, native `<progress id="collectProgressBar">`, semester/start-week/week-count scope controls, **Agenda** and **Grid** views, native **Click-to-Inspect `#gridInspectPopover`**, semantic `<search>` **Quick Search / Conflicts only / Today** filter bar, **Week Summary & Free-Slot chips**, **Exam–Class clash banner**, **Skipped sessions bar**, keyboard shortcuts (`[`, `]`, `G`), field-level diff preview chips, and 1-hour RAM session restore (`storage.session.lastCollection`, invalidated on `purgeEpoch` or `tdtu:logout`).
+- **Settings (`options.js`, `lib/options-*.mjs`):** Implements a 6-section IA (`Appearance`, `Subject colors`, `Collection & TDTU`, `Filters`, `Google Calendar`, `Backup & reset`) with `IntersectionObserver` scrollspy for the sticky sidebar nav, live `#tdtuAccountCard` (Sign in / Sign out / Dual major badge), native `#saved` (`popover="manual"`) toast and `#confirmDialog` confirmations, copy-button live status announcements, serialized `saveChain` + `lastSavedSnapshot` diffing (preventing active-input focus loss on `storage.onChanged`), cached-schedule subject import, secret reveal controls, vault controls, purge preview/execute, and sync history viewer.
 - **Localization (`lib/i18n.mjs`, `lib/locales/{en,vi}.mjs`):** 100% key and `{placeholder}` parity enforced by `tests/ui-locale.test.cjs`.
 
 ---
 
-## 8. Build, Verification & Local Testing
+## 9. Build, Verification & Local Testing
 
 ### Build Packages & Store ZIPs
 ```powershell
@@ -333,13 +355,13 @@ npm test
 node --test "tests/unit/*.test.cjs"   # unit suite only
 node --test tests/ui-locale.test.cjs  # locale & asset audit only
 
-# 3. Full browser E2E suite (schedule-parser-browser.cjs + tests/e2e/*.e2e.cjs via tests/run-e2e.cjs)
+# 3. Full browser E2E suite (4 isolated suites in tests/e2e/*.e2e.cjs via tests/run-e2e.cjs)
 $env:CHROMIUM_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 $env:UI_ARTIFACT_DIR = "$env:TEMP\tdtu-v8-audit"
 npm run test:e2e
 
-# 4. Unpacked Chromium MV3 stress test (24+ runs default, or pass count e.g. 5)
-node tests/extension-stress.cjs 5
+# 4. Unpacked Chromium MV3 HTTPS Mobile API stress test (default 3 iterations, or pass count e.g. 5)
+node tests/extension-stress.cjs 3
 
 # 5. Regenerate documentation preview screenshots (docs/images/)
 npm run previews

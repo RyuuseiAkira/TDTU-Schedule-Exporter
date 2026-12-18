@@ -1,6 +1,4 @@
-// tests/run-e2e.cjs — Orchestrates schedule-parser-browser.cjs + all 4 isolated E2E suites.
-const { execFile } = require('node:child_process');
-const path = require('node:path');
+// tests/run-e2e.cjs — Orchestrates all 4 isolated Playwright E2E suites.
 const { DEFAULT_ARTIFACT_DIR, launchBrowser, resolveChromiumPath } = require('./helpers/browser-harness.cjs');
 
 const SUITES = [
@@ -10,27 +8,6 @@ const SUITES = [
   { name: 'theme-contrast', load: () => require('./e2e/theme-contrast.e2e.cjs') }
 ];
 
-function runParserSuite(extraArgs) {
-  return new Promise(resolve => {
-    const start = Date.now();
-    const script = path.join(__dirname, 'schedule-parser-browser.cjs');
-    execFile(process.execPath, [script, ...extraArgs], { env: process.env }, (error, stdout, stderr) => {
-      const durationMs = Date.now() - start;
-      const lines = stdout.trim() ? stdout.trim().split(/\r?\n/) : [];
-      const passCount = lines.filter(line => line.startsWith('PASS:')).length;
-      if (stdout.trim()) process.stdout.write(stdout.trim() + '\n');
-      if (stderr.trim()) process.stderr.write(stderr.trim() + '\n');
-      resolve({
-        name: 'schedule-parser',
-        ok: !error,
-        checks: passCount,
-        durationMs,
-        error
-      });
-    });
-  });
-}
-
 (async () => {
   const totalStart = Date.now();
   const artifactDir = process.env.UI_ARTIFACT_DIR || DEFAULT_ARTIFACT_DIR;
@@ -38,9 +15,6 @@ function runParserSuite(extraArgs) {
   console.log(`E2E Chromium: ${resolvedBin}`);
 
   const results = [];
-  const parserResult = await runParserSuite(process.argv.slice(2));
-  results.push(parserResult);
-
   const browser = await launchBrowser();
   try {
     for (const suite of SUITES) {
@@ -63,14 +37,14 @@ function runParserSuite(extraArgs) {
   }
 
   const totalDurationMs = Date.now() - totalStart;
-  const e2eChecks = results.filter(r => r.name !== 'schedule-parser').reduce((sum, r) => sum + r.checks, 0);
+  const e2eChecks = results.reduce((sum, r) => sum + r.checks, 0);
   const failed = results.filter(r => !r.ok);
 
   console.log('\n--- E2E Summary ---');
   for (const r of results) {
     console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(16)}  ${String(r.checks).padStart(2)} checks  ${r.durationMs}ms`);
   }
-  console.log(`Total E2E checks: ${e2eChecks} | Parser checks: ${parserResult.checks} | Elapsed: ${totalDurationMs}ms | Artifacts: ${artifactDir}`);
+  console.log(`Total E2E checks: ${e2eChecks} | Elapsed: ${totalDurationMs}ms | Artifacts: ${artifactDir}`);
 
   if (failed.length) {
     process.exitCode = 1;

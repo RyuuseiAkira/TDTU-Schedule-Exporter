@@ -295,18 +295,22 @@ test('exam normalization, GioThi formats, LoaiKyThi mapping, dual-major dedup, a
     '20251|final|502045|Nhóm 1|2'
   ]);
 
-  // Malformed row marks only its tab complete = false
+  // Malformed row marks only its tab complete = false (even if it was the only row in that exam period)
   const partialTabs = parser.normalizeExams({
     termId: '20251',
     termName: 'HK1/2025-2026',
     items: [
       { MonHocID: '502045', TenMonHoc: 'CNPM', NhomThi: '01', NgayThi: '2025-12-20T00:00:00', GioThi: '07:30', ThoiLuong: '90', LoaiKyThi: 'CK' },
       { MonHocID: '502046', TenMonHoc: 'Broken Exam', NhomThi: '01', NgayThi: '0001-01-01T00:00:00', GioThi: 'invalid', LoaiKyThi: 'CK' },
-      { MonHocID: '501042', TenMonHoc: 'PPLT', NhomThi: '01', NgayThi: '2025-10-15T00:00:00', GioThi: '09:00', ThoiLuong: '60', LoaiKyThi: 'GK' }
+      { MonHocID: '501042', TenMonHoc: 'PPLT', NhomThi: '01', NgayThi: '2025-10-15T00:00:00', GioThi: '09:00', ThoiLuong: '60', LoaiKyThi: 'GK' },
+      { MonHocID: '501099', TenMonHoc: 'Broken Second Final', NhomThi: '01', NgayThi: '0001-01-01T00:00:00', GioThi: 'invalid', LoaiKyThi: 'CK2' }
     ]
   });
   assert.equal(partialTabs.find(t => t.kind === 'midterm').complete, true);
   assert.equal(partialTabs.find(t => t.kind === 'final').complete, false);
+  const brokenSecond = partialTabs.find(t => t.kind === 'second-final');
+  assert.equal(brokenSecond?.complete, false);
+  assert.deepEqual(brokenSecond?.exams, []);
 
   // Invalid termId or null items returns []
   assert.deepEqual(parser.normalizeExams({ termId: 'bad-id', termName: 'X', items: [] }), []);

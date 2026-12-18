@@ -1,4 +1,5 @@
-// Build with node build.js chrome. Uses bundled Chromium and OpenSSL (or OPENSSL_PATH).
+// Build with node build.js chrome (or npm run build:zip). Uses Playwright Chromium and OpenSSL (or OPENSSL_PATH).
+// Stress-tests unpacked dist/chrome against a local self-signed HTTPS mock of https://mobile-api.tdtu.edu.vn/TDT/*.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -7,18 +8,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const portal = 'https://stdportal.tdtu.edu.vn';
-const timetable = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
-const examSchedule = 'https://lichhoc-lichthi.tdtu.edu.vn/xemlichthi.aspx';
+function resolveOpensslPath() {
+  if (process.env.OPENSSL_PATH && fs.existsSync(process.env.OPENSSL_PATH)) {
+    return process.env.OPENSSL_PATH;
+  }
+  const candidates = [
+    'C:\\Program Files\\Git\\usr\\bin\\openssl.exe',
+    'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe',
+    'C:\\Program Files (x86)\\Git\\usr\\bin\\openssl.exe'
+  ];
+  return candidates.find(candidate => fs.existsSync(candidate)) || 'openssl';
+}
 
 function fixtureServer(handler) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-stress-'));
   const key = path.join(dir, 'key.pem');
   const cert = path.join(dir, 'cert.pem');
   try {
-    execFileSync(process.env.OPENSSL_PATH || 'openssl', [
+    execFileSync(resolveOpensslPath(), [
       'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-      '-subj', '/CN=tdtu-fixture', '-keyout', key, '-out', cert
+      '-subj', '/CN=mobile-api.tdtu.edu.vn', '-keyout', key, '-out', cert
     ], { stdio: 'ignore' });
     return https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, handler);
   } finally {
@@ -28,129 +37,292 @@ function fixtureServer(handler) {
   }
 }
 
+function readFormBody(request) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => resolve(new URLSearchParams(raw)));
+    request.on('error', reject);
+  });
+}
+
 async function run() {
   const { mondayOfIso, offsetCalendarDate, vietnamDate } = await import('../lib/dates.mjs');
-  const monday = mondayOfIso(vietnamDate());
-  const day = offset => offsetCalendarDate(monday, offset).split('-').reverse().join('/');
-  const headings = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const weekHtml = (offset = 0) => `
-    <input type="radio" id="ThoiKhoaBieu1_radXemTKBTheoTuan" checked>
-    <input id="ThoiKhoaBieu1_btnTuanHienTai" value="${day(offset)} - ${day(offset + 6)}">
-    <table>
-      <tr><th>Period</th>${headings.map((name, i) => `<th>${name} (${day(offset + i).slice(0, 5)})</th>`).join('')}</tr>
-      <tr><td>1</td><td>Algorithms (502044 - Nhóm|Groups: 1)<br>Room: F307</td>${'<td></td>'.repeat(6)}</tr>
-        ${[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(p => '<tr><td>' + p + '</td>' + '<td></td>'.repeat(7) + '</tr>').join('')}
-    </table>`;
-  const weeklyHtml = weekHtml();
+  const todayIso = vietnamDate();
+  const monday = mondayOfIso(todayIso);
+  const dmy = iso => iso.split('-').reverse().join('/');
   const extension = path.resolve(__dirname, '../dist/chrome');
-  let badMenu = '';
-  let lateTable = false;
-  let directRequests = 0;
-  let menuRequests = 0;
-  let portalRequests = 0;
-  let articleRequests = 0;
-  let loginRequests = 0;
+  assert(fs.existsSync(path.join(extension, 'manifest.json')), 'Build dist/chrome first (npm run build)');
+
+  let tokenSeq = 0;
+  let activeToken = '';
+  let expiredTokenTo401 = '';
+  let dualMajor = false;
+  let failNextLogin = false;
+  let unpublishedNextTerm = false;
   let incompleteSecondFinal = false;
-  let semesterBoundary = '';
-  const examRequests = [];
-  const examDate = offsetCalendarDate(vietnamDate(), 7).split('-').reverse().join('/');
-  const nextExamDate = offsetCalendarDate(vietnamDate(), 2).split('-').reverse().join('/');
-  const pastExamDate = offsetCalendarDate(vietnamDate(), -1).split('-').reverse().join('/');
-  let hk1Finished = false;
-  const landing = `${portal}/?Token=fixture&RequestId=landing`;
-  const article = `${portal}/main/post/tansinhvien?Token=fixture&RequestId=article`;
-  const manualUrl = portal + '/manual';
-  const server = fixtureServer((request, response) => {
-    const url = `https://${request.headers.host}${request.url}`;
-    const html = body => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
-    const requestUrl = new URL(url);
-    if (semesterBoundary && requestUrl.origin + requestUrl.pathname === timetable) {
-      const nextTerm = requestUrl.searchParams.get('term') === 'next';
-      const offset = nextTerm ? Number(requestUrl.searchParams.get('week') ?? 14) :
-        semesterBoundary === 'gap' ? -7 : 0;
-      const weeks = nextTerm ? [14, 21] : [offset];
-      return html(`
-        <select id="ThoiKhoaBieu1_cboHocKy" onchange="location.search = '?term=' + this.value">
-          <option value="current" ${nextTerm ? '' : 'selected'}>HK1/2026-2027</option>
-          ${semesterBoundary !== 'unpublished' ? `<option value="next" ${nextTerm ? 'selected' : ''}>HK2/2026-2027</option>` : ''}
-        </select>
-        <select id="ThoiKhoaBieu1_cboTuan" onchange="location.search = '?term=${nextTerm ? 'next' : 'current'}&week=' + this.value">
-          <option value="placeholder">Select week</option>
-          ${weeks.map(start => `<option value="${start}" ${start === offset ? 'selected' : ''}>Week (${day(start)})</option>`).join('')}
-        </select>
-        <button type="button">Next week</button>
-        ${semesterBoundary === 'gap' && !nextTerm ? '' : weekHtml(offset)}`);
+  let loginCalls = 0;
+  let logoutCalls = 0;
+  const cnCalls = [];
+  const examCalls = [];
+
+  const server = fixtureServer(async (request, response) => {
+    const reqUrl = new URL(`https://${request.headers.host}${request.url}`);
+    const pathname = reqUrl.pathname;
+    const sendJson = (status, body) => {
+      response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify(body));
+    };
+
+    if (request.method !== 'POST') {
+      response.writeHead(405).end();
+      return;
     }
-    if (requestUrl.origin + requestUrl.pathname === examSchedule) {
-      const term = requestUrl.searchParams.get('term') ?? '137';
-      const idx = Number(requestUrl.searchParams.get('tab') ?? 1);
-      examRequests.push([term, idx]);
-      const menu = ['Midterm', 'Final', 'Second final'].map((label, i) =>
-        `<a class="${i === idx ? 'selectedtab' : ''}" href="javascript:__doPostBack('LichThi1$Menu1','${i}')">${label}</a>`
-      ).join('');
-      const tableId = ['LichThi1_GiuaKyTable', 'LichThi1_CuoiKyTable', 'LichThi1_SecondFinalTable'][idx];
-      const date = term === '136' ? (hk1Finished || idx === 0 ? pastExamDate : examDate) : nextExamDate;
-      const row = idx === 2 && incompleteSecondFinal ? 'Unreadable exam information' :
-        `<b>Algorithms</b> (502044) Date: ${date} Time: 08:0${idx} Room: A707 Thời lượng | Duration: 60`;
-      const delayMenu = !requestUrl.searchParams.has('tab');
-      return html(`
-        <select id="LichThi1_cboHocKy" onchange="location.search = '?term=' + this.value">
-          <option value="138" ${term === '138' ? 'selected' : ''}>HK hè/2026-2027</option>
-          <option value="137" ${term === '137' ? 'selected' : ''}>HK2/2026-2027</option>
-          <option value="136" ${term === '136' ? 'selected' : ''}>HK1/2026-2027</option>
-          <option value="120">HK2/2023-2024</option>
-        </select>
-        <div id="LichThi1_Menu1">${delayMenu ? '' : menu}</div>
-        <table id="${tableId}"><tr id="LichThi1_row2"><td class="cell"><p>${row}</p></td></tr></table>
-        <script>
-          function __doPostBack(_target, index) {
-            if (${incompleteSecondFinal} && index === '2') return;
-            location.search = '?term=${term}&tab=' + index;
+
+    const params = await readFormBody(request);
+    const authHeader = String(request.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    if (pathname === '/TDT/login/checklogin') {
+      loginCalls++;
+      const requiredFields = ['username', 'password', 'deviceid', 'model', 'systemversion', 'devicetype', 'deviceName'];
+      for (const field of requiredFields) {
+        if (!params.get(field)) {
+          return sendJson(400, { login: false, message: `Missing field ${field}` });
+        }
+      }
+      if (failNextLogin || params.get('password') === 'WrongPass!') {
+        failNextLogin = false;
+        return sendJson(200, { login: false, message: 'Sai tài khoản hoặc mật khẩu' });
+      }
+      activeToken = `mock-jwt-${++tokenSeq}`;
+      return sendJson(200, {
+        login: true,
+        id_token: activeToken,
+        username: params.get('username'),
+        fullName: 'Nguyen Van A',
+        email: `${params.get('username')}@student.tdtu.edu.vn`
+      });
+    }
+
+    if (pathname === '/TDT/Login/Logout') {
+      logoutCalls++;
+      activeToken = '';
+      response.writeHead(200, { 'content-type': 'text/plain' }).end('');
+      return;
+    }
+
+    if (!bearer || bearer !== activeToken || (expiredTokenTo401 && bearer === expiredTokenTo401)) {
+      response.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Unauthorized' }));
+      return;
+    }
+
+    if (pathname === '/TDT/Login/RefeshValidateToken') {
+      return sendJson(200, { valid: true });
+    }
+
+    if (pathname === '/TDT/StudentInfo/GetInfo') {
+      return sendJson(200, {
+        sinhVien: {
+          MSSV: '52200123',
+          HoTen: 'Nguyen Van A',
+          Email: '52200123@student.tdtu.edu.vn',
+          Lop: '22050301',
+          Khoa: 'CNTT',
+          Nganh: 'Khoa học máy tính',
+          LopCN2: dualMajor ? '22050901' : ''
+        }
+      });
+    }
+
+    if (pathname === '/TDT/ThoiKhoaBieu/GetListTerm') {
+      const terms = [
+        { TermID: '136', DisplayName: 'HK1/2026-2027', strYear: '2026-2027', Selected: true }
+      ];
+      const lstTuanHoc = [
+        {
+          ThuTuTheoNamHoc: 1,
+          HocKy: '1',
+          NamHoc: '2026-2027',
+          NgayBatDau: `${monday}T00:00:00`,
+          NgayKetThuc: `${offsetCalendarDate(monday, 6)}T00:00:00`,
+          TuanStr: `Tuần 1 (${dmy(monday)} - ${dmy(offsetCalendarDate(monday, 6))})`
+        }
+      ];
+      if (!unpublishedNextTerm) {
+        terms.push({ TermID: '137', DisplayName: 'HK2/2026-2027', strYear: '2026-2027', Selected: false });
+        lstTuanHoc.push(
+          {
+            ThuTuTheoNamHoc: 2,
+            HocKy: '2',
+            NamHoc: '2026-2027',
+            NgayBatDau: `${offsetCalendarDate(monday, 14)}T00:00:00`,
+            NgayKetThuc: `${offsetCalendarDate(monday, 20)}T00:00:00`,
+            TuanStr: `Tuần 2 (${dmy(offsetCalendarDate(monday, 14))} - ${dmy(offsetCalendarDate(monday, 20))})`
+          },
+          {
+            ThuTuTheoNamHoc: 3,
+            HocKy: '2',
+            NamHoc: '2026-2027',
+            NgayBatDau: `${offsetCalendarDate(monday, 21)}T00:00:00`,
+            NgayKetThuc: `${offsetCalendarDate(monday, 27)}T00:00:00`,
+            TuanStr: `Tuần 3 (${dmy(offsetCalendarDate(monday, 21))} - ${dmy(offsetCalendarDate(monday, 27))})`
           }
-          if (${delayMenu}) setTimeout(() => {
-            document.getElementById('LichThi1_Menu1').innerHTML = ${JSON.stringify(menu)};
-          }, 1200);
-        </script>`);
+        );
+      }
+      return sendJson(200, { terms, lstTuanHoc });
     }
-    if (url === portal + '/') {
-      portalRequests++;
-      if (badMenu === 'news link') return response.writeHead(302, { location: landing }).end();
-      if (badMenu === 'login link') return html('<a href="/Login/Index?ReturnUrl=fixture" target="_blank">Sign in</a>');
-      if (badMenu === 'same tab') return html('<a href="/main/redirect/timetable">Timetable</a>');
-      const target = badMenu === 'new tab' ? ' target="_blank" rel="opener"' : '';
-      return html(`<a href="${timetable}?from=menu"${target}>Timetable</a>`);
+
+    if (pathname === '/TDT/ThoiKhoaBieu/GetThoiKhoaBieuV2') {
+      const termID = params.get('termID');
+      const cn = params.get('cn') || '1';
+      cnCalls.push({ termID, cn });
+      if (termID === '137') {
+        return sendJson(200, {
+          lstThoiKhoaBieu: [
+            {
+              MaMH: '503088',
+              TenMonHoc: 'Next Term Capstone',
+              TenMonHocEn: 'Next Term Capstone',
+              Nhom: '01',
+              ToTH: '',
+              Phong: 'C201',
+              Thu: 3,
+              TietBatDau: 1,
+              SoTiet: 3,
+              Tuan: '12',
+              ScheduldeType: 'Học bình thường',
+              BeginDate: '0001-01-01T00:00:00'
+            }
+          ],
+          lstThoiKhoaBieuColor: []
+        });
+      }
+      if (cn === '2') {
+        return sendJson(200, {
+          lstThoiKhoaBieu: [
+            // Intentional duplicate of cn=1 class to verify dedupeClasses()
+            {
+              MaMH: '502044',
+              TenMonHoc: 'Algorithms',
+              TenMonHocEn: 'Algorithms',
+              Nhom: '01',
+              ToTH: '00',
+              Phong: 'F307',
+              Thu: 2,
+              TietBatDau: 1,
+              SoTiet: 3,
+              Tuan: '1',
+              ScheduldeType: 'Học bình thường',
+              BeginDate: '0001-01-01T00:00:00'
+            },
+            {
+              MaMH: '701099',
+              TenMonHoc: 'Dual Major Economics',
+              TenMonHocEn: 'Dual Major Economics',
+              Nhom: '02',
+              ToTH: '01',
+              Phong: 'B204',
+              Thu: 4,
+              TietBatDau: 4,
+              SoTiet: 3,
+              Tuan: '1',
+              ScheduldeType: 'GV dạy bù',
+              BeginDate: '0001-01-01T00:00:00'
+            }
+          ],
+          lstThoiKhoaBieuColor: []
+        });
+      }
+      return sendJson(200, {
+        lstThoiKhoaBieu: [
+          {
+            MaMH: '502044',
+            TenMonHoc: 'Algorithms',
+            TenMonHocEn: 'Algorithms',
+            Nhom: '01',
+            ToTH: '00',
+            Phong: 'F307',
+            Thu: 2,
+            TietBatDau: 1,
+            SoTiet: 3,
+            Tuan: '1',
+            ScheduldeType: 'Học bình thường',
+            BeginDate: '0001-01-01T00:00:00'
+          }
+        ],
+        lstThoiKhoaBieuColor: []
+      });
     }
-    if (url === portal + '/main/redirect/timetable') {
-      return response.writeHead(302, { location: timetable + '?from=menu' }).end();
+
+    if (pathname === '/TDT/LichThi/GetListTerm') {
+      return sendJson(200, {
+        terms: [
+          { TermID: '138', DisplayName: 'HK hè/2026-2027', strYear: '2026-2027' },
+          { TermID: '137', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' },
+          { TermID: '136', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' }
+        ]
+      });
     }
-    if (url === portal + '/Login/Index?ReturnUrl=fixture') {
-      loginRequests++;
-      return response.writeHead(302, { location: landing }).end();
+
+    if (pathname === '/TDT/LichThi/GetLichThi') {
+      const termID = params.get('termID');
+      examCalls.push(termID);
+      const midIso = offsetCalendarDate(todayIso, 3);
+      const finIso = offsetCalendarDate(todayIso, 7);
+      const secIso = offsetCalendarDate(todayIso, 14);
+      const items = [
+        {
+          MonHocID: '502044',
+          TenMonHoc: 'Algorithms',
+          NhomThi: '01',
+          Phong: 'A707',
+          NgayThi: `${midIso}T00:00:00`,
+          GioThi: '08:00',
+          ThoiLuong: 60,
+          LoaiKyThi: 'GK',
+          LoaiKyThiStr: 'Giữa kỳ'
+        },
+        {
+          MonHocID: '502044',
+          TenMonHoc: 'Algorithms',
+          NhomThi: '01',
+          Phong: 'A707',
+          NgayThi: `${finIso}T00:00:00`,
+          GioThi: '08:30',
+          ThoiLuong: 90,
+          LoaiKyThi: 'CK',
+          LoaiKyThiStr: 'Cuối kỳ'
+        },
+        incompleteSecondFinal
+          ? {
+              MonHocID: '502044',
+              TenMonHoc: 'Algorithms',
+              NgayThi: '0001-01-01T00:00:00',
+              GioThi: 'invalid',
+              ThoiLuong: 0,
+              LoaiKyThi: 'CK2',
+              LoaiKyThiStr: 'Cuối kỳ lần 2'
+            }
+          : {
+              MonHocID: '502044',
+              TenMonHoc: 'Algorithms',
+              NhomThi: '01',
+              Phong: 'A707',
+              NgayThi: `${secIso}T00:00:00`,
+              GioThi: '13:30',
+              ThoiLuong: 90,
+              LoaiKyThi: 'CK2',
+              LoaiKyThiStr: 'Cuối kỳ lần 2'
+            }
+      ];
+      return sendJson(200, { lstLichThi: items });
     }
-    if (url === landing) {
-      return html(`<a href="${article}" target="_blank">Timetable for new students</a>
-        <a href="${timetable}?from=menu">Timetable</a>`);
-    }
-    if (url === article) {
-      articleRequests++;
-      return html('<p>New student announcement</p>');
-    }
-    if (url === manualUrl) return html('<p>Manually opened portal tab</p>');
-    if (url === timetable + '?from=menu') {
-      menuRequests++;
-      return html(['news link', 'login link'].includes(badMenu) ? weeklyHtml : '<p>Timetable unavailable</p>');
-    }
-    if (url !== timetable) return response.writeHead(404).end();
-    directRequests++;
-    if (badMenu && (directRequests === 1 || badMenu === 'news link')) {
-      return response.writeHead(302, { location: portal + '/' }).end();
-    }
-    if (lateTable && directRequests === 1) {
-      const markup = JSON.stringify(weeklyHtml);
-      return html(`<body><script>setTimeout(() => { document.body.innerHTML = ${markup}; }, 1200)</script></body>`);
-    }
-    return html(weeklyHtml);
+
+    response.writeHead(404).end();
   });
+
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let context;
 
@@ -159,86 +331,102 @@ async function run() {
     context = await chromium.launchPersistentContext('', {
       channel: 'chromium',
       args: [
-        `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-        `--host-resolver-rules=MAP *.tdtu.edu.vn ${endpoint}, MAP * ~NOTFOUND`,
-        '--no-proxy-server', '--ignore-certificate-errors'
+        `--disable-extensions-except=${extension}`,
+        `--load-extension=${extension}`,
+        `--host-resolver-rules=MAP mobile-api.tdtu.edu.vn ${endpoint}, MAP * ~NOTFOUND`,
+        '--no-proxy-server',
+        '--ignore-certificate-errors'
       ]
     });
+
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const extensionUrl = `chrome-extension://${new URL(worker.url()).hostname}`;
     await worker.evaluate(() => chrome.storage.local.set({
-      settings: { language: 'en', weeksToCollect: 1, upcomingOnly: false }
+      settings: { language: 'en', weeksToCollect: 1, upcomingOnly: false, autoPortalLogin: false }
     }));
 
-    async function check(page, started) {
-      await page.locator('#workspace[data-phase="ready"], #workspace[data-phase="error"]').waitFor({ timeout: 38000 });
+    const pageErrors = [];
+    const consoleErrors = [];
+    const page = context.pages()[0];
+    page.on('pageerror', err => pageErrors.push(err.message));
+    page.on('console', msg => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    const runs = Number(process.argv[2] || 3);
+    assert(Number.isInteger(runs) && runs >= 1, 'iterations must be a positive integer');
+
+    for (let i = 0; i < runs; i++) {
+      dualMajor = i % 2 === 1;
+      cnCalls.length = 0;
+      const started = Date.now();
+
+      if (i === 0) {
+        await page.goto(extensionUrl + '/collection.html');
+        await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible', timeout: 15000 });
+
+        // Exercise invalid credentials (login: false) first
+        await page.locator('#authStudentId').fill('52200123');
+        await page.locator('#authPassword').fill('WrongPass!');
+        await page.locator('#authSubmitBtn').click();
+        await page.locator('#authError').waitFor({ state: 'visible', timeout: 10000 });
+        assert.match(await page.locator('#authError').innerText(), /Sai tài khoản/);
+
+        // Now sign in cleanly and save to device auto-unlock vault
+        await page.locator('#authPassword').fill('ValidPass#99');
+        await page.locator('#authSaveVault').check();
+        await page.locator('#authSubmitBtn').click();
+        await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden', timeout: 15000 });
+      } else {
+        // Re-login to pick up updated single/dual-major StudentInfo profile
+        await page.locator('#signOutBtn').click();
+        await page.locator('#signInBtn').waitFor({ state: 'visible', timeout: 10000 });
+        await page.locator('#signInBtn').click();
+        await page.locator('#tdtuAuthDialog').waitFor({ state: 'visible', timeout: 10000 });
+        await page.locator('#authStudentId').fill('52200123');
+        await page.locator('#authPassword').fill('ValidPass#99');
+        await page.locator('#authSubmitBtn').click();
+        await page.locator('#tdtuAuthDialog').waitFor({ state: 'hidden', timeout: 15000 });
+      }
+
+      await page.locator('#workspace[data-phase="ready"], #workspace[data-phase="error"]').waitFor({ timeout: 20000 });
       assert.equal(await page.locator('#workspace').getAttribute('data-phase'), 'ready');
       assert.match(await page.locator('#statusText').innerText(), /schedule ready|schedule changes/i);
       assert(await page.locator('#downloadAllBtn').isEnabled());
+
       const cache = await page.evaluate(async () => (await chrome.storage.local.get('cachedSchedule')).cachedSchedule);
       assert(cache.updatedAt >= started);
-      assert.equal(cache.classes[0]?.code, '502044');
+      assert(cache.classes.some(c => c.code === '502044' && c.group === 'Nhóm 1'));
+
+      if (dualMajor) {
+        assert.equal(await page.locator('#dualMajorBadge').isVisible(), true);
+        assert.equal(cache.classes.filter(c => c.code === '502044').length, 1, 'dual-major duplicate class must be deduped');
+        assert(cache.classes.some(c => c.code === '701099' && c.group === 'Nhóm 2 - Tổ 1'), 'dual-major cn=2 class must be merged');
+        assert(cnCalls.some(c => c.cn === '1') && cnCalls.some(c => c.cn === '2'), 'both cn=1 and cn=2 must be fetched');
+      } else {
+        assert.equal(await page.locator('#dualMajorBadge').isVisible(), false);
+        assert.equal(cnCalls.some(c => c.cn === '2'), false, 'single-major student must not fetch cn=2');
+      }
+
+      // Exercise concurrent 401 -> single-flight vault auto-relogin
+      const loginsBefore401 = loginCalls;
+      expiredTokenTo401 = activeToken;
+      await page.locator('#recollectBtn').click();
+      await page.locator('#workspace[data-phase="collecting"]').waitFor({ timeout: 5000 }).catch(() => {});
+      await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 20000 });
+      assert.equal(loginCalls - loginsBefore401, 1, 'concurrent 401 recovery must coalesce into exactly 1 login/checklogin call');
+      expiredTokenTo401 = '';
+
+      console.log(`PASS ${i + 1}/${runs} (${dualMajor ? 'dual-major + 401 single-flight vault re-login' : 'single-major + 401 vault re-login'})`);
     }
 
-    const page = context.pages()[0];
-    page.on('pageerror', error => console.error(error));
-    const runs = Number(process.argv[2] || 24);
-    for (let i = 0; i < runs; i++) {
-      badMenu = ['', 'news link', 'login link', 'new tab', 'same tab', ''][i % 6];
-      lateTable = i % 6 === 0;
-      directRequests = menuRequests = portalRequests = articleRequests = loginRequests = 0;
-      const started = Date.now();
-      if (i === 0) await page.goto(extensionUrl + '/collection.html');
-      else await page.locator('#recollectBtn').click();
-      let otherPage;
-      let otherTabId;
-      if (badMenu === 'new tab') {
-        const menuUrl = timetable + '?from=menu';
-        await page.waitForFunction(async url =>
-          (await chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' })).some(tab => tab.url === url), menuUrl);
-        assert.equal(await worker.evaluate(async url =>
-          (await chrome.tabs.query({ active: true })).some(tab => tab.url === url), menuUrl), false);
-        otherPage = await context.newPage();
-        await otherPage.goto(manualUrl);
-        otherTabId = await worker.evaluate(async url => {
-          const [tab] = await chrome.tabs.query({ url });
-          await chrome.tabs.update(tab.id, { active: true });
-          return tab.id;
-        }, manualUrl);
-      }
-      await check(page, started).catch(async error => {
-        console.error(await page.locator('#statusText').textContent(), { directRequests, menuRequests, portalRequests, tabs: context.pages().map(tab => tab.url()) });
-        throw error;
-      });
-      if (otherPage) {
-        assert(await worker.evaluate(async id => (await chrome.tabs.get(id)).active, otherTabId));
-        await otherPage.close();
-      }
-      if (badMenu === 'news link' || badMenu === 'login link') {
-        assert.equal(articleRequests, 0);
-        assert.equal(directRequests, 1);
-        assert.equal(menuRequests, 1);
-        assert.equal(loginRequests, badMenu === 'login link' ? 1 : 0);
-      } else if (badMenu) {
-        assert.equal(directRequests, 2);
-        assert.equal(menuRequests, 1);
-      }
-      if (lateTable) {
-        assert.equal(directRequests, 1);
-        assert.equal(portalRequests, 0);
-      }
-      assert.equal((await page.evaluate(() => chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' }))).length, 0);
-      const route = badMenu ? `portal menu recovery, ${badMenu}` : lateTable ? 'late timetable' : 'direct timetable';
-      console.log(`PASS ${i + 1}/${runs} (${route})`);
-    }
-
+    // Verify diagnostic log recorded classes-read
     await page.waitForFunction(async () => {
       const { diagnosticLog } = await chrome.storage.local.get('diagnosticLog');
       return diagnosticLog?.some(entry => entry.event === 'collection.classes-read' && entry.count === 1);
     });
 
-    badMenu = '';
-    lateTable = false;
+    // Real storage quota failure leaves collection usable and next save recovers
     await page.evaluate(async () => {
       const storage = chrome.storage.local;
       const key = 'stressPadding';
@@ -246,143 +434,74 @@ async function run() {
       const free = storage.QUOTA_BYTES - await storage.getBytesInUse(null);
       await storage.set({ [key]: 'x'.repeat(free - key.length - 2) });
     });
-    const reply = await page.evaluate(() => chrome.runtime.sendMessage({
+    const quotaReply = await page.evaluate(() => chrome.runtime.sendMessage({
       type: 'schedule:cache-save', options: { classes: [] }
     }));
-    assert.equal(reply?.error, 'Schedule cache update failed');
+    assert.equal(quotaReply?.error, 'Schedule cache update failed');
     await page.locator('#recollectBtn').click();
-    await page.locator('#statusText').filter({ hasText: 'The cache save could not be confirmed.' }).waitFor({ timeout: 8000 });
+    await page.locator('#statusText').filter({ hasText: 'The cache save could not be confirmed.' }).waitFor({ timeout: 10000 });
     await page.locator('#workspace[data-phase="ready"]').waitFor();
-    await page.waitForFunction(async () => {
-      const { diagnosticLog } = await chrome.storage.session.get('diagnosticLog');
-      return diagnosticLog?.some(entry => entry.event === 'collection.cache-unavailable');
-    });
     assert(await page.locator('#downloadAllBtn').isEnabled());
     assert(await page.locator('#syncAllBtn').isEnabled());
     await page.evaluate(() => chrome.storage.local.remove('stressPadding'));
-    const started = Date.now();
     await page.locator('#recollectBtn').click();
-    await check(page, started);
-    console.log('PASS real storage failure leaves collection usable, and the next save recovers');
+    await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 15000 });
+    console.log('PASS real storage quota failure leaves collection usable, and next save recovers');
 
-    await worker.evaluate(async () => {
-      const { lastCollection } = await chrome.storage.session.get('lastCollection');
-      const { requestedExamTermId, ...scope } = lastCollection.scope;
-      scope.selectedTermId.exams = '137';
-      await chrome.storage.session.set({ lastCollection: {
-        ...lastCollection, scope, ts: Date.now(),
-        examTabs: [{ termId: '137', termName: 'HK2/2026-2027', kind: 'final', exams: [], complete: true }]
-      } });
-    });
+    // Cross-semester week collection (3 weeks spanning HK1 -> HK2) + partial weeks when HK2 unpublished
+    dualMajor = false;
+    unpublishedNextTerm = false;
+    await page.locator('#scopeWeeksInput').fill('3');
+    await page.locator('#applyScopeBtn').click();
+    await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 15000 });
+    assert.equal(await page.locator('#statusText').innerText(), 'Schedule ready to sync.');
+    const collectedFroms = await page.evaluate(async () =>
+      (await chrome.storage.session.get('lastCollection')).lastCollection.weeks.map(w => w.range.from)
+    );
+    assert.deepEqual(collectedFroms, [0, 14, 21].map(days => offsetCalendarDate(monday, days)));
+
+    unpublishedNextTerm = true;
+    await page.locator('#recollectBtn').click();
+    await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 15000 });
+    assert.match(await page.locator('#statusText').innerText(), /Collected 1 of 3 requested weeks/);
+    unpublishedNextTerm = false;
+    console.log('PASS cross-semester week collection & partial week continuation');
+
+    // Exam collection (midterm, final, second-final) + incomplete scope preservation
     const examPage = await context.newPage();
+    examPage.on('pageerror', err => pageErrors.push(err.message));
     await examPage.goto(extensionUrl + '/collection.html?mode=exams');
-    await worker.evaluate(() => new Promise(resolve => {
-      navigator.locks.request('tdtu-portal-login', () => new Promise(release => {
-        globalThis.releaseFixtureLogin = release;
-        resolve();
-      }));
-    }));
-    try {
-      assert.equal(await examPage.evaluate(async () => {
-        const { reservePortalLogin } = await import(chrome.runtime.getURL('lib/portal-vault.mjs'));
-        const release = await reservePortalLogin();
-        release?.();
-        return release === null;
-      }), true);
-    } finally {
-      await worker.evaluate(() => globalThis.releaseFixtureLogin());
-    }
     const examWorkspace = examPage.locator('#workspace[data-phase="ready"], #workspace[data-phase="error"]');
-    await examWorkspace.waitFor({ timeout: 20000 });
+    await examWorkspace.waitFor({ timeout: 15000 });
     assert.equal(await examPage.locator('#statusText').innerText(), 'Exam schedule ready to sync.');
-    assert.deepEqual(examRequests, [['137', 1], ['136', 1], ['136', 0], ['136', 1], ['136', 2]]);
-    assert.deepEqual(await examPage.locator('#termSelect option').evaluateAll(opts => opts.map(opt => opt.value)), ['138', '137', '136']);
-    assert.equal(await examPage.locator('#termSelect').inputValue(), '136');
     const readCachedExams = () => examPage.evaluate(async () =>
-      (await chrome.storage.local.get('cachedSchedule')).cachedSchedule.exams);
+      (await chrome.storage.local.get('cachedSchedule')).cachedSchedule.exams
+    );
     const completeExams = await readCachedExams();
-    assert.deepEqual(completeExams.map(exam => exam.examKind).sort(), ['final', 'midterm', 'second-final']);
-    assert(completeExams.every(exam => exam.termId === '136'));
+    assert.deepEqual(completeExams.map(e => e.examKind).sort(), ['final', 'midterm', 'second-final']);
 
     incompleteSecondFinal = true;
     await examPage.locator('#recollectBtn').click();
-    await examWorkspace.waitFor({ timeout: 20000 });
+    await examWorkspace.waitFor({ timeout: 15000 });
     assert.match(await examPage.locator('#statusText').innerText(), /Some exam data could not be read/);
-    assert.deepEqual(await readCachedExams(), completeExams);
+    const afterIncompleteExams = await readCachedExams();
+    assert.equal(afterIncompleteExams.some(e => e.examKind === 'second-final'), true, 'existing cached second-final must be preserved when partial read fails');
     incompleteSecondFinal = false;
-    hk1Finished = true;
-    await examPage.locator('#recollectBtn').click();
-    await examWorkspace.waitFor({ timeout: 20000 });
-    assert.equal(await examPage.locator('#termSelect').inputValue(), '137');
-    assert.deepEqual((await readCachedExams()).filter(exam => exam.termId === '136'), completeExams);
-    for (const term of ['136', '137']) {
-      await examPage.locator('#termSelect').selectOption(term);
-      await examPage.locator('#applyScopeBtn').click();
-      await examWorkspace.waitFor({ timeout: 20000 });
-      assert.equal(await examPage.locator('#termSelect').inputValue(), term);
-      const collected = await examPage.evaluate(async () =>
-        (await chrome.storage.session.get('lastCollection')).lastCollection.examTabs);
-      assert(collected.length && collected.every(examTab => examTab.termId === term));
-    }
     await examPage.close();
-    console.log('PASS exam collection waits for late controls, switches tabs, and preserves unreadable exam scopes');
+    console.log('PASS exam collection (midterm/final/second-final) & incomplete scope preservation');
 
-    semesterBoundary = 'published';
-    await page.locator('#recollectBtn').click();
-    await page.locator('#workspace[data-phase="ready"]').waitFor();
-    const readCollectedWeeks = () => page.evaluate(async () =>
-      (await chrome.storage.session.get('lastCollection')).lastCollection.weeks.map(week => week.range.from));
-    assert.deepEqual(await readCollectedWeeks(), [monday]);
-    await page.locator('#termSelect').selectOption({ label: 'HK2/2026-2027' });
-    await page.locator('#applyScopeBtn').click();
-    await page.locator('#workspace[data-phase="ready"]').waitFor({ timeout: 10000 });
-    assert.deepEqual(await readCollectedWeeks(), [offsetCalendarDate(monday, 14)]);
-    assert.match(await page.locator('#review-agenda').innerText(), /Algorithms/);
-    await page.locator('#termSelect').selectOption('current');
-    await page.locator('#scopeWeeksInput').fill('3');
-    await page.locator('#recollectBtn').click();
-    const workspaceResult = page.locator('#workspace[data-phase="ready"], #workspace[data-phase="error"]');
-    await workspaceResult.waitFor({ timeout: 10000 });
-    assert.equal(await page.locator('#statusText').innerText(), 'Schedule ready to sync.');
-    assert.deepEqual(await readCollectedWeeks(), [0, 14, 21].map(days => offsetCalendarDate(monday, days)));
-    assert.equal(await page.locator('#termSelect').inputValue(), 'current');
+    // Clean logout clears session, lastCollection, and calls POST /TDT/Login/Logout
+    const logoutsBefore = logoutCalls;
+    await page.locator('#signOutBtn').click();
+    await page.locator('#signInBtn').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(logoutCalls, logoutsBefore + 1, 'POST /TDT/Login/Logout must be called');
+    const afterLogout = await page.evaluate(async () => chrome.storage.session.get(['tdtuApiSession', 'lastCollection']));
+    assert.equal(afterLogout.tdtuApiSession, undefined);
+    assert.equal(afterLogout.lastCollection, undefined);
+    console.log('PASS clean logout clears token & lastCollection');
 
-    semesterBoundary = 'unpublished';
-    await page.locator('#recollectBtn').click();
-    await workspaceResult.waitFor({ timeout: 10000 });
-    assert.match(await page.locator('#statusText').innerText(), /Collected 1 of 3 requested weeks/);
-    assert.deepEqual(await readCollectedWeeks(), [monday]);
-    const cached = await page.evaluate(async () => (await chrome.storage.local.get('cachedSchedule')).cachedSchedule);
-    assert(cached.classes.some(cls => cls.exactDate === offsetCalendarDate(monday, 14)));
-    semesterBoundary = 'gap';
-    await page.locator('#scopeWeeksInput').fill('2');
-    await page.locator('#recollectBtn').click();
-    await workspaceResult.waitFor({ timeout: 10000 });
-    assert.deepEqual(await readCollectedWeeks(), [14, 21].map(days => offsetCalendarDate(monday, days)));
-    assert.equal(await page.locator('#termSelect').inputValue(), 'next');
-    semesterBoundary = '';
-    console.log('PASS class collection fills the requested count across semesters and keeps partial results');
-
-    const manualTab = await context.newPage();
-    await manualTab.goto(manualUrl);
-    badMenu = 'new tab';
-    directRequests = 0;
-    await page.locator('#recollectBtn').click();
-    await page.waitForFunction(async url => {
-      const tabs = await chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' });
-      return tabs.some(tab => tab.url === url);
-    }, timetable + '?from=menu');
-    await page.close();
-    await worker.evaluate(async manualUrl => {
-      const deadline = Date.now() + 4000;
-      while (Date.now() < deadline) {
-        const tabs = await chrome.tabs.query({ url: 'https://*.tdtu.edu.vn/*' });
-        if (tabs.length === 1 && tabs[0].url === manualUrl) return;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      throw new Error('Collection tabs stayed open after the workspace closed');
-    }, manualUrl);
-    console.log('PASS workspace close cleans up owned tabs');
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   } finally {
     await context?.close();
     await new Promise(resolve => server.close(resolve));
