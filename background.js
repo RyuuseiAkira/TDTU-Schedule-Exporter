@@ -1,17 +1,23 @@
-// background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol).
-import { ext, loadSettings, schedulePage, SETTINGS } from './lib/shared.mjs';
-import { PORTAL_URL, SCHEDULE_URL } from './lib/config.mjs';
+// background.js — MV3 ES-module service worker / event page for TDTU Schedule Exporter (v3 Job Protocol + Mobile API Protocol).
+import { ext, loadSettings, saveSettings, SETTINGS } from './lib/shared.mjs';
 import { tr } from './lib/i18n.mjs';
 import { computeExamCountdown, loadCachedSchedule } from './lib/analytics.mjs';
 import { saveCachedSchedule } from './lib/schedule-cache.mjs';
 import { readDiagnostics, recordDiagnostic } from './lib/diagnostics.mjs';
+import { collectAllExamTabs, collectWeeks } from './lib/collector.mjs';
+import {
+  apiLogin, apiLogout, apiValidateToken, readApiSession, toPublicSession
+} from './lib/tdtu-api.mjs';
+import {
+  getPortalVaultStatus, markPortalLoginFailed, savePortalCredentials
+} from './lib/portal-vault.mjs';
 import {
   clearCachedToken, createDedicatedCalendar, getToken, listWritableCalendars,
   readCachedAuth, testCalendarConnection, writeCachedAuth
 } from './lib/google-auth.mjs';
 import {
   AUTO_RECHECK_ALARM_NAME, bindNotificationClickHandler, clearScheduleAlert,
-  isRecheckInFlight, runSilentRecheck, sweepStaleRecheckTabs, syncAutoRecheckAlarm
+  isRecheckInFlight, runSilentRecheck, syncAutoRecheckAlarm
 } from './lib/bg-recheck.mjs';
 import {
   executePurgeSyncedEvents, nextId, previewSync, recordSyncHistory,
@@ -28,53 +34,14 @@ export {
 const FRESHNESS_ALARM_NAME = 'tdtu-freshness-check';
 const FRESHNESS_PERIOD_MINUTES = 360;
 const DAY_MS = 86400000;
-const collectionTabPrefix = 'collectionTab:';
-
-async function trackCollectionTab(id, owner) {
-  const key = collectionTabPrefix + id;
-  await ext.tabs.get(owner);
-  await ext.storage.session.set({ [key]: owner });
-  try {
-    await ext.tabs.get(owner);
-  } catch (err) {
-    await ext.storage.session.remove(key).catch(() => {});
-    throw err;
-  }
-}
-
-ext.tabs?.onCreated?.addListener(async tab => {
-  if (!Number.isInteger(tab.openerTabId)) return;
-  const key = collectionTabPrefix + tab.openerTabId;
-  const owner = (await ext.storage.session.get(key).catch(() => null))?.[key];
-  if (Number.isInteger(owner)) {
-    await trackCollectionTab(tab.id, owner).catch(() => ext.tabs.remove(tab.id).catch(() => {}));
-  }
-});
-
-ext.tabs?.onRemoved?.addListener(async id => {
-  const storage = ext.storage.session;
-  const records = await storage?.get(null).catch(() => null);
-  const children = Object.keys(records || {}).filter(key => key.startsWith(collectionTabPrefix) && records[key] === id);
-  await Promise.all(children.map(key => ext.tabs.remove(Number(key.slice(collectionTabPrefix.length))).catch(() => {})));
-  await storage?.remove([collectionTabPrefix + id, ...children]).catch(() => {});
-});
 
 let activeJob = null; // { jobId, controller }
 let previewInFlight = false;
 let freshnessQueue = Promise.resolve();
+const activeApiCollections = new Map(); // requestId -> AbortController
 
 function isSyncBusy() {
   return Boolean(activeJob || previewInFlight || isRecheckInFlight());
-}
-
-async function hasActiveCollectionTabs() {
-  try {
-    const records = await ext.storage?.session?.get?.(null);
-    return Boolean(records && typeof records === 'object' &&
-      Object.keys(records).some(key => key.startsWith(collectionTabPrefix)));
-  } catch {
-    return false;
-  }
 }
 
 async function clearStaleRunningSyncJob() {
@@ -93,7 +60,7 @@ async function clearStaleRunningSyncJob() {
 }
 
 async function triggerSilentRecheck({ force = false } = {}) {
-  if (!force && await hasActiveCollectionTabs()) {
+  if (!force && activeApiCollections.size > 0) {
     return { status: 'skipped', reason: 'collection_active' };
   }
   const result = await runSilentRecheck({
@@ -187,14 +154,12 @@ async function runCheckScheduleFreshness(now = Date.now()) {
 ext.runtime?.onInstalled?.addListener(() => {
   console.log('TDTU Schedule Exporter installed');
   clearStaleRunningSyncJob().catch(() => {});
-  sweepStaleRecheckTabs().catch(() => {});
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
   syncAutoRecheckAlarm().catch(() => {});
 });
 
 ext.runtime?.onStartup?.addListener(() => {
   clearStaleRunningSyncJob().catch(() => {});
-  sweepStaleRecheckTabs().catch(() => {});
   syncFreshnessAlarm().then(() => checkScheduleFreshness()).catch(() => {});
   syncAutoRecheckAlarm().catch(() => {});
 });
@@ -235,9 +200,7 @@ ext.commands?.onCommand?.addListener(async command => {
       await ext.tabs.update(existing[0].id, { active: true });
       return;
     }
-    const [activeTab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-    const dest = schedulePage(activeTab?.url || '') === 'exam' ? baseUrl + '?mode=exams' : baseUrl;
-    await ext.tabs.create({ url: dest });
+    await ext.tabs.create({ url: baseUrl });
   } catch (err) {
     console.error('open-collection command failed:', err);
   }
@@ -247,6 +210,17 @@ function isAllowedSender(sender, pages) {
   if (!sender || sender.id !== ext.runtime.id || !sender.url) return false;
   const cleanUrl = sender.url.split(/[?#]/)[0];
   return pages.some(page => cleanUrl === ext.runtime.getURL(page));
+}
+
+function defaultVaultStatus() {
+  return {
+    configured: false,
+    mode: 'none',
+    unlocked: false,
+    studentIdMask: '',
+    failed: false,
+    updatedAt: 0
+  };
 }
 
 ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
@@ -262,20 +236,73 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message?.type === 'collection:open-tab') {
-    if (!isAllowedSender(sender, ['collection.html']) || !Number.isInteger(sender.tab?.id)) return false;
-    const { url } = message;
-    if (![PORTAL_URL, SCHEDULE_URL + '/tkb2.aspx', SCHEDULE_URL + '/xemlichthi.aspx'].includes(url)) return false;
+  if (message?.type === 'tdtu:session') {
+    if (!isAllowedSender(sender, ['popup.html', 'collection.html', 'options.html'])) return false;
     (async () => {
-      const tab = await ext.tabs.create({ url, active: false, windowId: sender.tab.windowId });
-      try {
-        await trackCollectionTab(tab.id, sender.tab.id);
-        return { tab };
-      } catch (error) {
-        await ext.tabs.remove(tab.id).catch(() => {});
-        throw error;
+      let session = null;
+      const existing = await readApiSession().catch(() => null);
+      if (existing) {
+        if (message.verify === true) {
+          try {
+            const validated = await apiValidateToken();
+            session = validated?.valid ? (validated.session || null) : null;
+          } catch {
+            const current = await readApiSession().catch(() => null);
+            session = toPublicSession(current);
+          }
+        } else {
+          session = toPublicSession(existing);
+        }
       }
-    })().then(sendResponse, error => sendResponse({ error: error.message }));
+      const vault = await getPortalVaultStatus().catch(() => defaultVaultStatus());
+      return { authenticated: Boolean(session), session, vault };
+    })().then(sendResponse, () => sendResponse({ authenticated: false, session: null, vault: defaultVaultStatus() }));
+    return true;
+  }
+
+  if (message?.type === 'tdtu:login') {
+    if (!isAllowedSender(sender, ['popup.html', 'collection.html', 'options.html'])) return false;
+    (async () => {
+      const { session } = await apiLogin({
+        username: message.username,
+        password: message.password
+      });
+      if (message.saveToVault === true) {
+        await savePortalCredentials({
+          studentId: typeof message.username === 'string' ? message.username.trim() : '',
+          password: message.password,
+          pin: typeof message.pin === 'string' ? message.pin : ''
+        });
+        await markPortalLoginFailed(false).catch(() => {});
+        await loadSettings();
+        if (!SETTINGS.autoPortalLogin) {
+          await saveSettings({ ...SETTINGS, autoPortalLogin: true });
+        }
+      }
+      const vault = await getPortalVaultStatus().catch(() => defaultVaultStatus());
+      return { ok: true, session, vault };
+    })().then(
+      sendResponse,
+      error => sendResponse({
+        ok: false,
+        code: error?.code || 'API_ERROR',
+        error: error?.message || 'Sign-in failed'
+      })
+    );
+    return true;
+  }
+
+  if (message?.type === 'tdtu:logout') {
+    if (!isAllowedSender(sender, ['popup.html', 'collection.html', 'options.html'])) return false;
+    for (const controller of activeApiCollections.values()) {
+      controller.abort();
+    }
+    activeApiCollections.clear();
+    (async () => {
+      await apiLogout().catch(() => {});
+      await Promise.resolve(ext.storage?.session?.remove?.('lastCollection')).catch(() => {});
+      return { ok: true };
+    })().then(sendResponse, () => sendResponse({ ok: true }));
     return true;
   }
 
@@ -374,6 +401,97 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   }
 
   if (!isAllowedSender(sender, ['popup.html', 'collection.html'])) return false;
+
+  if (message?.type === 'tdtu:collect-weeks') {
+    const reqId = String(message.requestId || nextId('collect'));
+    const prev = activeApiCollections.get(reqId);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    activeApiCollections.set(reqId, controller);
+    (async () => {
+      let portalOptions = null;
+      const weeks = await collectWeeks({
+        count: message.count,
+        startIso: message.startIso ?? null,
+        termId: message.termId ?? null,
+        onPortalOptions: opts => { portalOptions = opts; },
+        onProgress: () => {},
+        onStatus: () => {},
+        signal: controller.signal,
+        silent: false
+      });
+      const session = toPublicSession(await readApiSession().catch(() => null));
+      return { ok: true, weeks, portalOptions, session };
+    })()
+      .finally(() => {
+        if (activeApiCollections.get(reqId) === controller) {
+          activeApiCollections.delete(reqId);
+        }
+      })
+      .then(
+        sendResponse,
+        error => sendResponse({
+          ok: false,
+          code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
+          error: error?.message || tr('collection.readFailed')
+        })
+      );
+    return true;
+  }
+
+  if (message?.type === 'tdtu:collect-exams') {
+    const reqId = String(message.requestId || nextId('exams'));
+    const prev = activeApiCollections.get(reqId);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    activeApiCollections.set(reqId, controller);
+    (async () => {
+      let portalOptions = null;
+      const examTabs = await collectAllExamTabs({
+        termId: message.termId ?? null,
+        onPortalOptions: opts => { portalOptions = opts; },
+        onProgress: () => {},
+        onStatus: () => {},
+        signal: controller.signal,
+        silent: false
+      });
+      const session = toPublicSession(await readApiSession().catch(() => null));
+      return { ok: true, examTabs, portalOptions, session };
+    })()
+      .finally(() => {
+        if (activeApiCollections.get(reqId) === controller) {
+          activeApiCollections.delete(reqId);
+        }
+      })
+      .then(
+        sendResponse,
+        error => sendResponse({
+          ok: false,
+          code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
+          error: error?.message || tr('collection.examReadFailed')
+        })
+      );
+    return true;
+  }
+
+  if (message?.type === 'tdtu:cancel') {
+    const reqId = message.requestId != null ? String(message.requestId) : '';
+    if (reqId && activeApiCollections.has(reqId)) {
+      const controller = activeApiCollections.get(reqId);
+      activeApiCollections.delete(reqId);
+      controller.abort();
+      sendResponse({ cancelled: true });
+    } else if (!reqId && activeApiCollections.size > 0) {
+      for (const controller of activeApiCollections.values()) {
+        controller.abort();
+      }
+      activeApiCollections.clear();
+      sendResponse({ cancelled: true });
+    } else {
+      sendResponse({ cancelled: false });
+    }
+    return false;
+  }
 
   if (message?.type === 'schedule:cache-save') {
     const { classes, exams, replaceRanges, replaceExamScopes } = message.options || {};
