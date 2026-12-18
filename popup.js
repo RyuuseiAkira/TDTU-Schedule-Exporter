@@ -256,27 +256,29 @@ const syncCtrl = createPopupSyncController({
 
 const EXAM_KIND_KEYS = { midterm: 'exam.midterm', final: 'exam.final', 'second-final': 'exam.secondFinal' };
 
-function renderExamTabStrip() {
+function renderExamTabStrip({ restoreFocus = false } = {}) {
   if (!examSchedule || examTabs.length <= 1) {
     els.examTabStrip.hidden = true;
     els.examTabStrip.replaceChildren();
     return;
   }
   const frag = document.createDocumentFragment();
+  let activeBtn = null;
   examTabs.forEach((tab, idx) => {
+    const isActive = idx === activeExamTabIndex;
     const btn = h('button', {
       type: 'button',
       class: 'exam-tab-pill',
-      'aria-pressed': String(idx === activeExamTabIndex),
+      'aria-pressed': String(isActive),
       text: tr(EXAM_KIND_KEYS[tab.kind] || 'exam.title')
     });
+    if (isActive) activeBtn = btn;
     btn.disabled = isReadingSchedule || syncCtrl.isRunning() || signingOut;
     btn.addEventListener('click', () => {
-      if (idx === activeExamTabIndex || isReadingSchedule || syncCtrl.isRunning()) return;
+      if (idx === activeExamTabIndex || isReadingSchedule || syncCtrl.isRunning() || signingOut) return;
       activeExamTabIndex = idx;
       examSchedule = examTabs[activeExamTabIndex];
-      renderExamTabStrip();
-      renderExamSchedule();
+      renderExamSchedule({ restoreTabFocus: true });
       updateWorkflow('ready');
     });
     frag.appendChild(btn);
@@ -284,11 +286,14 @@ function renderExamTabStrip() {
   els.examTabStrip.replaceChildren(frag);
   els.examTabStrip.hidden = false;
   wireSegmentedKeys(els.examTabStrip.querySelectorAll('.exam-tab-pill'));
+  if (restoreFocus && activeBtn && !activeBtn.disabled) {
+    activeBtn.focus({ preventScroll: true });
+  }
 }
 
-function renderExamSchedule() {
+function renderExamSchedule({ restoreTabFocus = false } = {}) {
   lastOverlapCount = 0;
-  renderExamTabStrip();
+  renderExamTabStrip({ restoreFocus: restoreTabFocus });
   renderPopupExamView({
     els,
     exams: visibleExams(),
@@ -533,6 +538,7 @@ async function handleSignInSubmit(event) {
   syncControlsUI();
   setStatus('loading', tr('auth.signingIn'));
 
+  let focusTarget = null;
   try {
     const res = await ext.runtime.sendMessage({
       type: 'tdtu:login',
@@ -551,7 +557,7 @@ async function handleSignInSubmit(event) {
       setSignInError('');
       updateWorkflow('idle', { preserveStatus: true });
       setStatus('success', tr('popup.signedInStatus'));
-      els.fetchBtn.focus();
+      focusTarget = els.fetchBtn;
       return;
     }
     reportDiagnostic('auth.login-failed');
@@ -564,17 +570,20 @@ async function handleSignInSubmit(event) {
           : tr('auth.errInvalid');
     setSignInError(msg);
     setStatus('error', msg);
-    els.popupPassword.focus();
+    focusTarget = els.popupPassword;
   } catch {
     if (signingOut) return;
     reportDiagnostic('auth.login-failed');
     setSignInError(tr('auth.errNetwork'));
     setStatus('error', tr('auth.errNetwork'));
-    els.popupPassword.focus();
+    focusTarget = els.popupPassword;
   } finally {
     wipePopupPassword();
     isSigningIn = false;
     syncControlsUI();
+    if (!signingOut && focusTarget && !focusTarget.disabled && !focusTarget.hidden) {
+      focusTarget.focus();
+    }
   }
 }
 
@@ -628,7 +637,10 @@ async function handleFetchClick() {
       if (res.ok === true) break;
 
       const code = typeof res.code === 'string' ? res.code : 'API_ERROR';
-      if (code === 'ABORTED') return;
+      if (code === 'ABORTED') {
+        updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle');
+        return;
+      }
 
       if (code === 'VAULT_LOCKED' && !vaultAttempted) {
         vaultAttempted = true;
@@ -815,11 +827,12 @@ ext.storage.onChanged.addListener((ch, area) => {
       const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
       if (!nextRaw && hadOld && !signingOut) {
         clearPopupForSignOut();
-      } else if (!signingOut) {
+      } else if (!signingOut && !isSigningIn) {
         currentSession = toPublicSessionSummary(nextRaw);
         if (currentSession) forceSignInPanel = false;
         const hasLoaded = Boolean(examSchedule || scheduleData.length);
-        updateWorkflow(hasLoaded ? 'ready' : 'idle', { preserveStatus: hasLoaded });
+        const preserveStatus = hasLoaded || els.statusText.textContent === tr('popup.signedInStatus');
+        updateWorkflow(hasLoaded ? 'ready' : 'idle', { preserveStatus });
       }
     }
     return;
@@ -858,7 +871,8 @@ ext.storage.onChanged.addListener((ch, area) => {
       renderStale();
       if (examSchedule) renderExamSchedule();
       else if (scheduleData.length) renderSchedule(scheduleData);
-      updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle');
+      const preserveStatus = isSigningIn || els.statusText.textContent === tr('popup.signedInStatus');
+      updateWorkflow(examSchedule || scheduleData.length ? 'ready' : 'idle', { preserveStatus });
     }).catch(() => {
       reportDiagnostic('settings.load-failed');
       setStatus('error', tr('settings.loadFailed'));
