@@ -630,3 +630,110 @@ test('runSilentRecheck uses Mobile API with zero chrome.tabs/scripting calls, de
   assert.equal(tabCreateCalls, 0);
   assert.equal(scriptingCalls, 0);
 });
+
+test('auxiliary-term HTTP 500 errors preserve primary-term data in collectWeeks and collectAllExamTabs while still propagating auth errors', async t => {
+  const { collector } = await modPromise;
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-18T09:00:00+07:00'));
+
+  const { sessionData } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-aux-1' },
+    { tdtuApiSession: makeSession() }
+  );
+
+  let nextTermStatus = 500;
+  let prevExamStatus = 500;
+
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { TermID: '20261', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' },
+          { TermID: '20262', DisplayName: 'HK2/2026-2027', strYear: '2026-2027' },
+          { TermID: '20271', DisplayName: 'HK1/2027-2028', strYear: '2027-2028' }
+        ],
+        lstTuanHoc: [
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2026-11-16T00:00:00', NgayKetThuc: '2026-11-22T00:00:00', TuanStr: 'Tuần 1', HocKy: '1', NamHoc: '2026-2027' },
+          { ThuTuTheoNamHoc: 20, NgayBatDau: '2027-01-11T00:00:00', NgayKetThuc: '2027-01-17T00:00:00', TuanStr: 'Tuần 20', HocKy: '2', NamHoc: '2026-2027' },
+          { ThuTuTheoNamHoc: 1, NgayBatDau: '2027-08-16T00:00:00', NgayKetThuc: '2027-08-22T00:00:00', TuanStr: 'Tuần 1', HocKy: '1', NamHoc: '2027-2028' }
+        ]
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      if (body.termID === '20261') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            { MaMH: '501042', TenMonHoc: 'Primary Class', Nhom: '01', TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '1', Phong: 'F307', ScheduldeType: 'Regular', BeginDate: '0001-01-01T00:00:00' }
+          ]
+        });
+      }
+      if (body.termID === '20262') {
+        return new Response('Server error', { status: nextTermStatus });
+      }
+      if (body.termID === '20271') {
+        return new Response('Server error', { status: 500 });
+      }
+    }
+    if (url.endsWith('LichThi/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { TermID: '170', DisplayName: 'HK1/2026-2027', strYear: '2026-2027' },
+          { TermID: '168', DisplayName: 'Học kỳ hè/2025-2026', strYear: '2025-2026' }
+        ]
+      });
+    }
+    if (url.endsWith('LichThi/GetLichThi')) {
+      if (body.termID === '170') {
+        // Past exam in current term -> triggers optional prevTerm lookup
+        return jsonResponse({
+          lstLichThi: [
+            {
+              MonHocID: '501042', TenMonHoc: 'Past Exam', NhomThi: '01',
+              NgayThi: '2026-10-10T00:00:00', GioThi: '08:00', ThoiLuong: '60',
+              Phong: 'A401', LoaiKyThi: 'GK', LoaiKyThiStr: 'Giữa kỳ'
+            }
+          ]
+        });
+      }
+      if (body.termID === '168') {
+        return new Response('Server error', { status: prevExamStatus });
+      }
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  // 1) collectWeeks: HTTP 500 on future terms skips them and preserves primary activeTerm weeks
+  const weeks = await collector.collectWeeks({ count: 3, termId: '20261', startIso: '2026-11-16' });
+  assert.equal(weeks.length, 1);
+  assert.equal(weeks[0].range.from, '2026-11-16');
+  assert.equal(weeks[0].classes[0].name, 'Primary Class');
+
+  // 2) collectWeeks: 401/AUTH_REQUIRED on future term is NOT swallowed
+  nextTermStatus = 401;
+  await assert.rejects(
+    () => collector.collectWeeks({ count: 2, termId: '20261', startIso: '2026-11-16' }),
+    err => err.code === 'AUTH_REQUIRED'
+  );
+
+  // Restore session after 401 eviction
+  sessionData.tdtuApiSession = makeSession();
+  nextTermStatus = 500;
+
+  // 3) collectAllExamTabs: HTTP 500 on optional prevTerm returns currentTerm tabs cleanly
+  let examOpts = null;
+  const examTabs = await collector.collectAllExamTabs({
+    onPortalOptions: opts => { examOpts = opts; }
+  });
+  assert.equal(examTabs.length, 1);
+  assert.equal(examTabs[0].termId, '170');
+  assert.equal(examTabs[0].exams[0].name, 'Past Exam');
+  assert.equal(examOpts.currentTermId, '170');
+  assert.equal(examOpts.terms.find(x => x.selected)?.value, '170');
+
+  // 4) collectAllExamTabs: 401/AUTH_REQUIRED on optional prevTerm is NOT swallowed
+  prevExamStatus = 401;
+  await assert.rejects(
+    () => collector.collectAllExamTabs(),
+    err => err.code === 'AUTH_REQUIRED'
+  );
+});
