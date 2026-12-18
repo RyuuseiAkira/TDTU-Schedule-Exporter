@@ -1,0 +1,455 @@
+// tests/unit/tdtu-api.test.cjs — Mobile API client transport, session hygiene, single-flight vault re-auth, and endpoints.
+const { test, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { installChromeMock } = require('../helpers/chrome-mock.cjs');
+
+const { mockChrome, reset } = installChromeMock();
+const realFetch = globalThis.fetch;
+
+function installMemoryStorage(localData = {}, sessionData = {}) {
+  mockChrome.storage.local = {
+    get: async k => {
+      if (k === undefined || k === null) return { ...localData };
+      if (typeof k === 'string') return { [k]: localData[k] };
+      if (Array.isArray(k)) return Object.fromEntries(k.map(x => [x, localData[x]]));
+      return Object.fromEntries(Object.keys(k).map(x => [x, x in localData ? localData[x] : k[x]]));
+    },
+    set: async o => Object.assign(localData, o),
+    remove: async k => { for (const x of [k].flat()) delete localData[x]; }
+  };
+  mockChrome.storage.session = {
+    get: async k => {
+      if (k === undefined || k === null) return { ...sessionData };
+      if (typeof k === 'string') return { [k]: sessionData[k] };
+      if (Array.isArray(k)) return Object.fromEntries(k.map(x => [x, sessionData[x]]));
+      return Object.fromEntries(Object.keys(k).map(x => [x, x in sessionData ? sessionData[x] : k[x]]));
+    },
+    set: async o => Object.assign(sessionData, o),
+    remove: async k => { for (const x of [k].flat()) delete sessionData[x]; }
+  };
+  return { localData, sessionData };
+}
+
+afterEach(async () => {
+  globalThis.fetch = realFetch;
+  reset();
+  const vault = await import('../../lib/portal-vault.mjs');
+  const settings = await import('../../lib/settings.mjs');
+  vault.setVaultKeyStoreForTests(null);
+  settings.applyRawSettings(null);
+});
+
+test('apiLogin sends exact 7 form fields with credentials:omit, persists deviceid in local & token in session, never stores password', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const calls = [];
+  const { localData, sessionData } = installMemoryStorage();
+
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-1', username: '52200123', email: '52200123@student.tdtu.edu.vn' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123', HoTen: 'NGUYEN VAN A', LopCN2: '22060101' } }), { status: 200 });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const { session } = await api.apiLogin({ username: '52200123', password: 'SecretPassword!9' });
+  assert.equal(calls[0].url, 'https://mobile-api.tdtu.edu.vn/TDT/login/checklogin');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.credentials, 'omit');
+  assert.equal(calls[0].init.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  assert.equal(calls[0].init.headers.Authorization, undefined);
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+
+  const params = new URLSearchParams(calls[0].init.body);
+  assert.deepEqual([...params.keys()].sort(), ['deviceName', 'deviceid', 'devicetype', 'model', 'password', 'systemversion', 'username']);
+  assert.equal(params.get('devicetype'), 'Android');
+  assert.equal(params.get('username'), '52200123');
+  assert.equal(params.get('password'), 'SecretPassword!9');
+
+  assert.equal(typeof localData.tdtuDeviceId, 'string');
+  assert.ok(localData.tdtuDeviceId.length >= 16);
+  assert.equal(params.get('deviceid'), localData.tdtuDeviceId);
+
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-1');
+  assert.equal(JSON.stringify(localData).includes('SecretPassword!9'), false);
+  assert.equal(JSON.stringify(sessionData).includes('SecretPassword!9'), false);
+  assert.equal(session.mssv, '52200123');
+  assert.equal(session.fullName, 'NGUYEN VAN A');
+  assert.equal(session.email, '52200123@student.tdtu.edu.vn');
+  assert.equal(session.hasSecondMajor, true);
+  assert.equal(typeof session.authenticatedAt, 'number');
+  assert.equal('token' in session, false);
+});
+
+test('apiLogin handles best-effort GetInfo failure, invalid credentials, token field fallbacks, and never leaks password in errors', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const { sessionData } = installMemoryStorage();
+
+  // Empty credentials
+  await assert.rejects(
+    () => api.apiLogin({ username: '   ', password: 'SecretPassword!9' }),
+    err => err.code === 'INVALID_CREDENTIALS' && !err.message.includes('SecretPassword!9')
+  );
+
+  // login: false -> INVALID_CREDENTIALS
+  globalThis.fetch = async () => new Response(JSON.stringify({ login: false, message: 'Sai mật khẩu' }), { status: 200 });
+  await assert.rejects(
+    () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9' }),
+    err => err.code === 'INVALID_CREDENTIALS' && !err.message.includes('SecretPassword!9')
+  );
+  assert.equal(sessionData.tdtuApiSession, undefined);
+
+  // Alternative `Token` key + failing StudentInfo/GetInfo still succeeds best-effort
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, Token: 'tok-alt', username: '52200123', fullName: 'TRAN VAN B' }), { status: 200 });
+    }
+    return new Response('Internal error', { status: 500 });
+  };
+  const { session } = await api.apiLogin({ username: '52200123', password: 'SecretPassword!9' });
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-alt');
+  assert.equal(session.fullName, 'TRAN VAN B');
+  assert.equal(session.hasSecondMajor, false);
+  assert.equal('token' in session, false);
+
+  // Missing token when login: true -> API_ERROR
+  globalThis.fetch = async () => new Response(JSON.stringify({ login: true }), { status: 200 });
+  await assert.rejects(
+    () => api.apiLogin({ username: '52200123', password: 'SecretPassword!9' }),
+    err => err.code === 'API_ERROR'
+  );
+});
+
+test('Review Focus #3 & cold-start SW: session===null loads settings & vault without bogus pre-login fetch; concurrent 401s coalesce onto one re-login and trip fuse on login:false', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const settings = await import('../../lib/settings.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  const { sessionData } = installMemoryStorage({ settings: { schemaVersion: 6, autoPortalLogin: true } }, {});
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  settings.applyRawSettings(null); // Simulate cold SW where in-memory SETTINGS.autoPortalLogin === false
+
+  const seenUrls = [];
+  let loginCalls = 0;
+  let failLogin = false;
+  globalThis.fetch = async (url, init) => {
+    seenUrls.push({ url, auth: init.headers?.Authorization || '' });
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      if (failLogin) return new Response(JSON.stringify({ login: false, message: 'Wrong password' }), { status: 200 });
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-' + loginCalls, username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    if (init.headers?.Authorization === 'Bearer old-tok') return new Response('', { status: 401 });
+    return new Response(JSON.stringify({ lstThoiKhoaBieu: [] }), { status: 200 });
+  };
+
+  // Cold start (session === null): must NOT send Bearer undefined before checklogin
+  await api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '1' });
+  assert.equal(seenUrls[0].url.endsWith('login/checklogin'), true);
+  assert.equal(seenUrls.some(c => c.auth.includes('undefined')), false);
+  assert.equal(loginCalls, 1);
+
+  // Concurrent 401 stampede across cn=1 and cn=2 coalesces to ONE login/checklogin
+  sessionData.tdtuApiSession.token = 'old-tok';
+  await Promise.all([
+    api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '1' }),
+    api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '2' })
+  ]);
+  assert.equal(loginCalls, 2);
+
+  // login:false trips vault failure fuse and clears session
+  sessionData.tdtuApiSession.token = 'old-tok';
+  failLogin = true;
+  await assert.rejects(
+    () => api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '1' }),
+    err => err.code === 'VAULT_FAILED'
+  );
+  assert.equal((await vault.getPortalVaultStatus()).failed, true);
+  assert.equal(sessionData.tdtuApiSession, undefined);
+});
+
+test('apiPost retries at most once on persistent 401 and clears session', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  const { sessionData } = installMemoryStorage(
+    { settings: { schemaVersion: 6, autoPortalLogin: true } },
+    { tdtuApiSession: { token: 'expired-tok', mssv: '52200123', fullName: '', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+
+  let loginCalls = 0;
+  let endpointCalls = 0;
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      return new Response(JSON.stringify({ login: true, id_token: 'fresh-tok-' + loginCalls, username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    endpointCalls++;
+    return new Response('', { status: 401 });
+  };
+
+  await assert.rejects(
+    () => api.fetchExamTerms(),
+    err => err.code === 'AUTH_REQUIRED' && err.status === 401
+  );
+  assert.equal(loginCalls, 1);
+  assert.equal(endpointCalls, 2); // initial 401 + single retry 401
+  assert.equal(sessionData.tdtuApiSession, undefined);
+});
+
+test('vault state error codes map accurately for both interactive and silent modes including mixed concurrent callers', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  // 1) autoPortalLogin === false -> AUTH_REQUIRED / SILENT_AUTH_REQUIRED
+  installMemoryStorage({ settings: { schemaVersion: 6, autoPortalLogin: false } }, {});
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'AUTH_REQUIRED');
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: true }), err => err.code === 'SILENT_AUTH_REQUIRED');
+
+  // 2) unconfigured vault -> AUTH_REQUIRED / SILENT_AUTH_REQUIRED
+  installMemoryStorage({ settings: { schemaVersion: 6, autoPortalLogin: true } }, {});
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'AUTH_REQUIRED');
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: true }), err => err.code === 'SILENT_AUTH_REQUIRED');
+
+  // 3) locked PIN vault -> VAULT_LOCKED / SILENT_VAULT_LOCKED (including concurrent mixed callers)
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9', pin: '7391' });
+  await vault.lockPortalVault();
+  const [resInteractive, resSilent] = await Promise.allSettled([
+    api.fetchTimetableTerms({ silent: false }),
+    api.fetchTimetableTerms({ silent: true })
+  ]);
+  assert.equal(resInteractive.status, 'rejected');
+  assert.equal(resInteractive.reason.code, 'VAULT_LOCKED');
+  assert.equal(resSilent.status, 'rejected');
+  assert.equal(resSilent.reason.code, 'SILENT_VAULT_LOCKED');
+
+  // 4) failed vault fuse -> VAULT_FAILED / SILENT_AUTH_REQUIRED
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  await vault.markPortalLoginFailed(true);
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'VAULT_FAILED');
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: true }), err => err.code === 'SILENT_AUTH_REQUIRED');
+
+  // 5) key_missing device vault -> VAULT_KEY_MISSING / SILENT_AUTH_REQUIRED
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  keyMap.clear();
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'VAULT_KEY_MISSING');
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: true }), err => err.code === 'SILENT_AUTH_REQUIRED');
+
+  // 6) allowVaultRelogin: false -> AUTH_REQUIRED / SILENT_AUTH_REQUIRED without calling checklogin
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  let fetchCalled = false;
+  globalThis.fetch = async () => { fetchCalled = true; return new Response('{}', { status: 200 }); };
+  await assert.rejects(() => api.fetchTimetableTerms({ allowVaultRelogin: false }), err => err.code === 'AUTH_REQUIRED');
+  await assert.rejects(() => api.fetchTimetableTerms({ allowVaultRelogin: false, silent: true }), err => err.code === 'SILENT_AUTH_REQUIRED');
+  assert.equal(fetchCalled, false);
+});
+
+test('Review Focus #5: apiLogout clears session in finally even on network failure or empty body; RefeshValidateToken handles literal spelling and rotation', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const { sessionData } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-1' },
+    { tdtuApiSession: { token: 'tok-1', mssv: '52200123', fullName: 'NGUYEN VAN A', email: 'a@tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith('Login/RefeshValidateToken')) return new Response(JSON.stringify({ id_token: 'tok-rotated' }), { status: 200 });
+    throw new Error('offline');
+  };
+
+  const validated = await api.apiValidateToken();
+  assert.equal(calls[0].url, 'https://mobile-api.tdtu.edu.vn/TDT/Login/RefeshValidateToken');
+  const valParams = new URLSearchParams(calls[0].init.body);
+  assert.deepEqual([...valParams.keys()].sort(), ['deviceName', 'deviceType', 'deviceid', 'model', 'systemVersion']);
+  assert.equal(validated.valid, true);
+  assert.equal('token' in validated.session, false);
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-rotated');
+
+  const out = await api.apiLogout();
+  assert.equal(calls[1].url, 'https://mobile-api.tdtu.edu.vn/TDT/Login/Logout');
+  assert.deepEqual(out, { ok: true });
+  assert.equal(sessionData.tdtuApiSession, undefined);
+
+  // apiValidateToken with empty session returns { valid: false, session: null } without fetch
+  const prevLen = calls.length;
+  const noSess = await api.apiValidateToken();
+  assert.deepEqual(noSess, { valid: false, session: null });
+  assert.equal(calls.length, prevLen);
+
+  // apiValidateToken on 401 clears session
+  sessionData.tdtuApiSession = { token: 'tok-dead', mssv: '52200123', fullName: '', email: '', hasSecondMajor: false, authenticatedAt: 2 };
+  globalThis.fetch = async () => new Response('', { status: 401 });
+  const dead = await api.apiValidateToken();
+  assert.deepEqual(dead, { valid: false, session: null });
+  assert.equal(sessionData.tdtuApiSession, undefined);
+
+  // apiLogout tolerates empty/plain-text 200 body and clears session
+  sessionData.tdtuApiSession = { token: 'tok-plain', mssv: '52200123', fullName: '', email: '', hasSecondMajor: false, authenticatedAt: 3 };
+  globalThis.fetch = async () => new Response('OK', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+  assert.deepEqual(await api.apiLogout(), { ok: true });
+  assert.equal(sessionData.tdtuApiSession, undefined);
+});
+
+test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, AbortSignal, and HTTP/JSON error codes', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const { localData } = installMemoryStorage(
+    {},
+    { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: 'a@tdtu.edu.vn', hasSecondMajor: false, authenticatedAt: 100 } }
+  );
+
+  // getOrCreateDeviceId coalesces concurrent creation and persists
+  const [d1, d2] = await Promise.all([api.getOrCreateDeviceId(), api.getOrCreateDeviceId()]);
+  assert.equal(d1, d2);
+  assert.equal(localData.tdtuDeviceId, d1);
+
+  // toPublicSession strips token and handles null/invalid
+  assert.equal(api.toPublicSession(null), null);
+  const pub = api.toPublicSession({ token: 'secret', mssv: '52200123', fullName: 'A', email: 'e', hasSecondMajor: 1, authenticatedAt: 42 });
+  assert.deepEqual(pub, { mssv: '52200123', fullName: 'A', email: 'e', hasSecondMajor: true, authenticatedAt: 42 });
+  assert.equal('token' in pub, false);
+
+  // createApiError attaches code, status, cause
+  const cause = new Error('root');
+  const err = api.createApiError('API_ERROR', 'boom', { status: 503, cause });
+  assert.equal(err.code, 'API_ERROR');
+  assert.equal(err.status, 503);
+  assert.equal(err.cause, cause);
+
+  // Endpoint wrappers send exact paths, Bearer token, and form parameters
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url, auth: init.headers.Authorization, body: Object.fromEntries(new URLSearchParams(init.body)) });
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123', HoTen: 'LE VAN C', Email: 'c@tdtu.edu.vn', LopCN2: '22CN2' } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const info = await api.fetchStudentInfo();
+  assert.equal(info.mssv, '52200123');
+  assert.equal(info.fullName, 'LE VAN C');
+  assert.equal(info.hasSecondMajor, true);
+
+  await api.fetchTimetableTerms();
+  await api.fetchTimetable({ termID: '20251', year: '2025-2026', cn: '2' });
+  await api.fetchExamTerms();
+  await api.fetchExams({ termID: '20251' });
+
+  assert.deepEqual(seen.map(s => s.url.replace('https://mobile-api.tdtu.edu.vn/TDT/', '')), [
+    'StudentInfo/GetInfo',
+    'ThoiKhoaBieu/GetListTerm',
+    'ThoiKhoaBieu/GetThoiKhoaBieuV2',
+    'LichThi/GetListTerm',
+    'LichThi/GetLichThi'
+  ]);
+  for (const s of seen) {
+    assert.equal(s.auth, 'Bearer tok-live');
+    assert.equal(s.body.deviceid, d1);
+  }
+  assert.deepEqual(seen[2].body, { deviceid: d1, termID: '20251', year: '2025-2026', cn: '2' });
+  assert.deepEqual(seen[4].body, { deviceid: d1, termID: '20251' });
+
+  // Caller AbortSignal -> ABORTED
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => api.fetchExamTerms({ signal: ac.signal }), err => err.code === 'ABORTED');
+
+  // HTTP 500 -> API_ERROR with status
+  globalThis.fetch = async () => new Response('Server error', { status: 500 });
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR' && err.status === 500);
+
+  // Malformed JSON -> API_ERROR
+  globalThis.fetch = async () => new Response('<html>oops</html>', { status: 200 });
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR');
+
+  // Network failure -> NETWORK_ERROR
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'NETWORK_ERROR');
+
+  // TimeoutError -> NETWORK_ERROR
+  globalThis.fetch = async () => { throw new DOMException('The operation timed out.', 'TimeoutError'); };
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'NETWORK_ERROR');
+});
+
+test('single-flight recovery reuses already-rotated token, isolates per-caller abort, and apiValidateToken handles empty/false bodies', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({ get: async id => keyMap.get(id) ?? null, set: async (id, v) => keyMap.set(id, v), del: async id => keyMap.delete(id) });
+
+  const { sessionData } = installMemoryStorage(
+    { settings: { schemaVersion: 6, autoPortalLogin: true } },
+    { tdtuApiSession: { token: 'stale-tok', mssv: '52200123', fullName: '', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+
+  // 1) Mid-recovery abort on caller A must not abort sibling caller B
+  let releaseLogin;
+  let loginCalls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      await new Promise(r => { releaseLogin = r; });
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-shared', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) return new Response(JSON.stringify({ sinhVien: { MSSV: '52200123' } }), { status: 200 });
+    if (init.headers?.Authorization === 'Bearer stale-tok') return new Response('', { status: 401 });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const acA = new AbortController();
+  const pA = api.fetchExamTerms({ signal: acA.signal });
+  const pB = api.fetchTimetableTerms();
+  while (!releaseLogin) await new Promise(r => setTimeout(r, 5));
+  acA.abort();
+  await assert.rejects(() => pA, err => err.code === 'ABORTED');
+  releaseLogin();
+  assert.deepEqual(await pB, { ok: true });
+  assert.equal(loginCalls, 1);
+
+  // 2) If token rotates in storage while a stale request is in-flight, stale 401 reuses rotated token without checklogin
+  sessionData.tdtuApiSession.token = 'tok-old';
+  let firstRequest = true;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      return new Response(JSON.stringify({ login: true, id_token: 'unexpected', username: '52200123' }), { status: 200 });
+    }
+    if (firstRequest && init.headers?.Authorization === 'Bearer tok-old') {
+      firstRequest = false;
+      sessionData.tdtuApiSession.token = 'tok-already-rotated';
+      return new Response('', { status: 401 });
+    }
+    if (init.headers?.Authorization === 'Bearer tok-already-rotated') {
+      return new Response(JSON.stringify({ reused: true }), { status: 200 });
+    }
+    return new Response('', { status: 401 });
+  };
+  assert.deepEqual(await api.fetchExamTerms(), { reused: true });
+  assert.equal(loginCalls, 1);
+
+  // 3) apiValidateToken tolerates empty 200 body and rejects explicit { valid: false }
+  globalThis.fetch = async () => new Response('', { status: 200 });
+  const okEmpty = await api.apiValidateToken();
+  assert.equal(okEmpty.valid, true);
+  assert.equal(sessionData.tdtuApiSession.token, 'tok-already-rotated');
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ valid: false }), { status: 200 });
+  const explicitInvalid = await api.apiValidateToken();
+  assert.deepEqual(explicitInvalid, { valid: false, session: null });
+  assert.equal(sessionData.tdtuApiSession, undefined);
+});
