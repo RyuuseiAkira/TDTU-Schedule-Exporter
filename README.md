@@ -6,7 +6,7 @@
 
 **English** · [Tiếng Việt](README.vn.md)
 
-A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.10**). Sign in directly with your TDTU Student ID via the official TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—with no background tabs or HTML scraping—then export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes (including dual-major curricula) and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
+A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.11**). Sign in directly with your TDTU Student ID via the official TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—with no background tabs or HTML scraping—then export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes (including dual-major curricula) and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
@@ -66,7 +66,7 @@ Open the toolbar popup anywhere in the browser—or press **`Alt+Shift+S`** to o
 ### Full workspace (1–20 weeks & all exams)
 
 Click **Open full workspace →** in the popup (or press `Alt+Shift+S`) to launch the full-tab workspace. From there you can:
-- Switch between **Classes** (**1–20 weeks**, continuing into the next published semester to reach your selected count) and **Exam schedule** (Midterms, Finals, Second finals), with a **Semester & Start-Week Picker** right in the rail.
+- Switch between **Classes** (**1–20 weeks**, automatically scanning forward across finished or break semesters in chronological TDTU order `HK1 → HK2 → HK hè → next year HK1` and continuing into the next published semester to reach your selected count) and **Exam schedule** (Midterms, Finals, Second finals), with a **Semester & Start-Week Picker** (`Auto` / `Auto · {term}` or explicit semester) right in the rail.
 - Enable optional **Silent background auto-recheck** (every 6 / 12 / 24 hours) under **Settings → Collection & TDTU Account** to re-fetch up to 4 upcoming weeks silently via the Mobile API and alert on room moves, cancellations, or makeup classes without opening any tabs.
 - Customize **Dark / Light / Follow system** themes, **Minimal mode** (hide mascot & decorative accents), and **Custom event title/description templates** with live preview under **Settings → Appearance**.
 - Use the interactive 4-step **Google OAuth setup wizard** and **Test connection** button under **Settings → Google Calendar** to verify write access before your first sync.
@@ -82,7 +82,7 @@ Click **Open full workspace →** in the popup (or press `Alt+Shift+S`) to launc
 
 ### Popup quick view & insights
 
-From the 320px toolbar popup you can switch between **Classes** (current week) and **Exams** directly:
+From the 320px toolbar popup you can switch between **Classes** (current week) and **Exams** directly, and pick a semester via the compact **Semester** selector (`Auto · {term}` by default, automatically scanning forward in `HK1 → HK2 → HK hè → next year HK1` order and respecting **Show past semesters**):
 - **Up Next** card highlights your live ongoing or next upcoming class/exam within 7 days (Vietnam time), an expandable **Today's remaining classes** list, and your next exam's **`D-N` countdown** (`Today`, `Tomorrow`, `D-3`, etc.).
 - **D-1 Exam Alarm Alert** (`!` toolbar badge and popup banner when an exam is today or tomorrow), **Background Change Alert** (`!`), and **Schedule Freshness Alert** (`•` toolbar badge and refresh prompt when cached data gets older than 3 or 7 days).
 - Click **Get this week** or **Get exams** to inspect, recolor inline, filter by day, export `.ics`/`.csv`/`.png`, or sync directly to Google Calendar.
@@ -104,7 +104,7 @@ The interface starts in English. Change it under **Settings → Appearance → I
 
 Switch to **Exams** in the popup or **Exam schedule** in the Collection Workspace to fetch all available exam periods (**Midterms**, **Finals**, **Second finals**) in one direct API call:
 
-1. Select the semester in the Collection Workspace rail (by default, the current active exam semester is selected automatically).
+1. Select the semester in the popup or Collection Workspace rail (by default, **Auto** scans upcoming semesters in `HK1 → HK2 → HK hè → next year HK1` order first and falls back to the latest active exam semester).
 2. Review dated exams with `D-N` countdowns and automatic clash warnings against your cached classes.
 3. Choose **Sync exam schedule** (or **Sync to Google Calendar** in the popup), or choose **Download exams…** to export `.ics` or `.csv`.
 
@@ -262,7 +262,7 @@ Run `node build.js` from a source checkout to build and statically verify `dist/
 
 For internal architecture, Mobile API protocol, Schema v6 storage, sync engine mechanics, vault security design, and local test commands, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json`, `package.json`, the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), and current version references in `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, and `docs/ARCHITECTURE.md` (verified by `npm test`), then push a matching annotated tag such as `v2.1.10` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
+GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json`, `package.json`, the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), and current version references in `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, and `docs/ARCHITECTURE.md` (verified by `npm test`), then push a matching annotated tag such as `v2.1.11` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
 ## License
 
