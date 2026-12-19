@@ -10,7 +10,7 @@ Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi 
 
 [Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
 
-Đây là dự án cá nhân, không liên kết với TDTU hoặc Google. Dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
+Đây là dự án cá nhân, không liên kết với TDTU hoặc Google. Ban đầu lấy cảm hứng từ [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
 ## Xem trước
 
@@ -266,4 +266,4 @@ GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request 
 
 ## Giấy phép
 
-[MIT](LICENSE). Dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
+[MIT](LICENSE). Các phiên bản đầu tiên dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT).

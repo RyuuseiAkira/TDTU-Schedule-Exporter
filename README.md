@@ -10,7 +10,7 @@ A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.11**). Sign in 
 
 [Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
 
-This is a personal project, not affiliated with TDTU or Google. Based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
+This is a personal project, not affiliated with TDTU or Google. Originally inspired by [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
 ## Preview
 
@@ -266,4 +266,4 @@ GitHub Actions tests and builds both packages for pull requests and pushes to `m
 
 ## License
 
-[MIT](LICENSE). Based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
+[MIT](LICENSE). Early versions were based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT).
