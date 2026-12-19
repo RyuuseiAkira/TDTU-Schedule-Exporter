@@ -18,11 +18,7 @@ node_modules/
 __pycache__/
 *.pyc
 
-# E-Ink server runtime secrets, local config, cache & firmware secrets
-eink/.env
-eink/config.json
-eink/data/
-eink/node_modules/
+# E-Ink firmware local secrets & build artifacts
 firmware/src/config.h
 firmware/tdtu_eink/config.h
 firmware/.pio/

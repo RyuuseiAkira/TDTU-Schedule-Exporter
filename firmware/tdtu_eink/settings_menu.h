@@ -25,7 +25,7 @@ inline void formatRefresh(uint32_t intervalSec, char* out, size_t outSize) {
 inline void formatValue(const State& state, uint8_t index, char* out, size_t outSize) {
   switch (static_cast<Item>(index)) {
     case Item::View:
-      snprintf(out, outSize, "%s", state.draft.view == 0 ? "Agenda" : state.draft.view == 1 ? "Weekly" : "Server");
+      snprintf(out, outSize, "%s", state.draft.view == 0 ? "Agenda" : "Weekly");
       break;
     case Item::Week:
       snprintf(out, outSize, "%s", state.weekOffset == 0 ? "This week" : state.weekOffset == 1 ? "Next week" : "+2 weeks");
@@ -61,7 +61,7 @@ inline void draw(GFXcanvas1& canvas, const State& state) {
   static constexpr const char* labels[] = {
     "Display view",
     "Calendar week",
-    "Refresh interval",
+    "Sync interval",
     "Switch refresh",
     "Clock format",
     "Theme",

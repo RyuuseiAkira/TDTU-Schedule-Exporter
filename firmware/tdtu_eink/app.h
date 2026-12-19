@@ -1,30 +1,23 @@
-// firmware/tdtu_eink/app.h — C++ / Arduino ESP32-S3 / GxEPD2 4.2" 400x300 thin client (Setup AP 192.168.1.1, ETag 304, NVS, deep sleep, OTA).
+// firmware/tdtu_eink/app.h — Standalone ESP32-S3 / GxEPD2 4.2" 400x300 client pulling directly from TDTU Student Mobile API.
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <LittleFS.h>
 #include <esp_random.h>
-#include <WiFiClient.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <Update.h>
 #include <Preferences.h>
 #include <SPI.h>
 #include <GxEPD2_BW.h>
 #include <Fonts/FreeMonoBold9pt7b.h>
-#include <memory>
 #include <time.h>
 #include "schedule_view.h"
+#include "schedule_builder.h"
+#include "schedule_store.h"
 #include "frame_cache.h"
 #include "error_info.h"
+#include "tdtu_api_client.h"
 
-#ifndef SERVER_ROOT_CA
-#define SERVER_ROOT_CA nullptr
-#endif
-#ifndef SERVER_TLS_INSECURE
-#define SERVER_TLS_INSECURE 0
-#endif
 #ifndef SETUP_AP_SSID
 #define SETUP_AP_SSID "TDTU-EInk-Setup"
 #endif
@@ -37,57 +30,53 @@
 #ifndef RGB_LED_PIN
 #define RGB_LED_PIN 48
 #endif
+#ifndef API_SYNC_INTERVAL_MIN
+#define API_SYNC_INTERVAL_MIN 180
+#endif
+#ifndef API_WEEKS_TO_COLLECT
+#define API_WEEKS_TO_COLLECT 4
+#endif
+#ifndef IGNORE_ABSENT_DEFAULT
+#define IGNORE_ABSENT_DEFAULT 1
+#endif
+#ifndef HIDE_CODES_DEFAULT
+#define HIDE_CODES_DEFAULT "000000"
+#endif
+#ifndef TDTU_STUDENT_ID
+#define TDTU_STUDENT_ID ""
+#endif
+#ifndef TDTU_PASSWORD
+#define TDTU_PASSWORD ""
+#endif
+
+static constexpr const char* ScheduleCachePath = "/schedule.json";
+static constexpr const char* ScheduleCacheTmpPath = "/schedule.tmp";
+static constexpr time_t MinValidEpoch = 1700000000; // Nov 2023
 
 static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
   EPD_DRIVER_CLASS(EPD_PIN_CS, EPD_PIN_DC, EPD_PIN_RST, EPD_PIN_BUSY)
 );
 
-static uint8_t frameBuffer[EPD_BUF_SIZE];
 static uint8_t preparedFrame[EPD_BUF_SIZE];
 static uint8_t baseScheduleFrame[EPD_BUF_SIZE];
 static bool hasBaseSchedule = false;
 static bool errorOverlayVisible = false;
-static char refreshStatusBuf[104] = "Waiting for a schedule frame";
-static char serverSyncWarning[104]{};
+static bool littleFsReady = false;
+static TdtuParser::ScheduleStore scheduleStore;
+static char refreshStatusBuf[104] = "Waiting for schedule sync";
+static char apiSyncWarning[104]{};
 static ErrorInfo::Message lastFetchError;
 static Preferences prefs;
 static FrameCache::PanelFrameState<EPD_BUF_SIZE> panelFrame;
-static FrameCache::ViewCache viewCache;
-static uint8_t pendingPrefetch = 0;
 static bool preferCachedView = false;
-static uint32_t prefetchDueAt = 0;
 static RTC_DATA_ATTR uint8_t panelView = 255;
 static RTC_DATA_ATTR uint8_t panelWeek = 255;
 static RTC_DATA_ATTR uint32_t lastErrorSig = 0;
-static_assert(EPD_BUF_SIZE > ScheduleView::MaxPayload, "Schedule JSON must fit in the receive buffer");
 
 static uint32_t clampSleepSec(long raw) {
   if (raw < MIN_SLEEP_SEC) return MIN_SLEEP_SEC;
   if (raw > MAX_SLEEP_SEC) return MAX_SLEEP_SEC;
   return static_cast<uint32_t>(raw);
-}
-
-static uint32_t cacheDeadline(uint32_t ttlSec, long rolloverSec) {
-  if (rolloverSec > 0 && static_cast<unsigned long>(rolloverSec) < ttlSec) ttlSec = rolloverSec;
-  return millis() + ttlSec * 1000;
-}
-
-static bool startsWithIgnoreCase(const String& str, const char* prefix) {
-  size_t prefixLen = strlen(prefix);
-  if (str.length() < prefixLen) return false;
-  for (size_t i = 0; i < prefixLen; ++i) {
-    char a = str[i];
-    char b = prefix[i];
-    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
-    if (a != b) return false;
-  }
-  return true;
-}
-
-static bool hasVerifiedServerTls(const String& url) {
-  const char* rootCa = SERVER_ROOT_CA;
-  return startsWithIgnoreCase(url, "https://") && rootCa != nullptr && rootCa[0] != '\0';
 }
 
 static void invalidatePanelSchedule() {
@@ -113,7 +102,12 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
   ledR = r;
   ledG = g;
   ledB = b;
+#if defined(ESP_ARDUINO_VERSION) && defined(ESP_ARDUINO_VERSION_VAL) && \
+    ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+  rgbLedWrite(RGB_LED_PIN, r, g, b);
+#else
   neopixelWrite(RGB_LED_PIN, r, g, b);
+#endif
 }
 
 #include "settings_menu.h"
@@ -128,6 +122,12 @@ struct ScopedButtonCapture {
 };
 #include "settings.h"
 
+static uint32_t effectiveApiSyncIntervalSec() {
+  if (settings.intervalSec >= 900 && settings.intervalSec <= 43200) return settings.intervalSec;
+  const uint32_t def = static_cast<uint32_t>(API_SYNC_INTERVAL_MIN) * 60U;
+  return def >= 900 ? def : 10800U;
+}
+
 struct ScopedRgbLed {
   bool on;
   uint8_t prevR, prevG, prevB;
@@ -139,6 +139,80 @@ struct ScopedRgbLed {
     if (on) setRgbLed(prevR, prevG, prevB);
   }
 };
+
+static ScheduleBuilder::FilterConfig currentFilterConfig() {
+  ScheduleBuilder::FilterConfig cfg{};
+  cfg.ignoreAbsent = cfgIgnoreAbsent != 0;
+  cfg.hideCodes.clear();
+  const std::string raw(HIDE_CODES_DEFAULT);
+  size_t pos = 0;
+  while (pos < raw.size()) {
+    size_t comma = raw.find(',', pos);
+    std::string tok = TdtuDates::trimStr(raw.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
+    if (!tok.empty()) cfg.hideCodes.push_back(std::move(tok));
+    if (comma == std::string::npos) break;
+    pos = comma + 1;
+  }
+  return cfg;
+}
+
+static void loadScheduleCache() {
+  if (!littleFsReady || !LittleFS.exists(ScheduleCachePath)) return;
+  File f = LittleFS.open(ScheduleCachePath, "r");
+  if (!f) return;
+  const size_t size = f.size();
+  if (size == 0 || size > 256 * 1024) {
+    f.close();
+    return;
+  }
+  auto buf = TdtuApi::allocResponseBuf(size + 1);
+  if (!buf) { f.close(); return; }
+  const size_t got = f.read(buf.get(), size);
+  f.close();
+  buf.get()[got] = '\0';
+  TdtuParser::ScheduleStore loaded;
+  if (TdtuParser::deserializeStore(reinterpret_cast<const char*>(buf.get()), got, loaded)) {
+    scheduleStore = std::move(loaded);
+    Serial.printf("[cache] loaded classes=%u exams=%u lastSync=%lld\n",
+                  static_cast<unsigned>(scheduleStore.classes.size()),
+                  static_cast<unsigned>(scheduleStore.exams.size()),
+                  static_cast<long long>(scheduleStore.lastSyncEpoch));
+  } else {
+    Serial.println("[cache] ignoring unreadable schedule cache");
+  }
+}
+
+static void saveScheduleCache(int64_t nowEpochUtc) {
+  if (!littleFsReady) return;
+  const TdtuDates::LocalTime now = TdtuDates::localTimeFromEpoch(nowEpochUtc);
+  const std::string minIso = TdtuDates::offsetCalendarDateStr(TdtuDates::mondayOfIsoStr(now.dateIso), -7);
+  const std::string json = TdtuParser::serializeStore(scheduleStore, minIso);
+  if (json.empty()) return;
+  File f = LittleFS.open(ScheduleCacheTmpPath, "w");
+  if (!f) {
+    Serial.println("[cache] failed to open tmp file for write");
+    return;
+  }
+  const size_t written = f.write(reinterpret_cast<const uint8_t*>(json.data()), json.size());
+  f.close();
+  if (written != json.size()) {
+    LittleFS.remove(ScheduleCacheTmpPath);
+    Serial.println("[cache] short write saving cache");
+    return;
+  }
+  if (!LittleFS.rename(ScheduleCacheTmpPath, ScheduleCachePath)) {
+    LittleFS.remove(ScheduleCacheTmpPath);
+    Serial.println("[cache] rename failed");
+  }
+}
+
+static void clearScheduleCache() {
+  scheduleStore = {};
+  clearBaseSchedule();
+  if (littleFsReady && LittleFS.exists(ScheduleCachePath)) {
+    LittleFS.remove(ScheduleCachePath);
+  }
+}
 
 static void enterDeepSleep(uint32_t seconds) {
   Serial.printf("[sleep] entering deep sleep for %lu s\n", static_cast<unsigned long>(seconds));
@@ -174,249 +248,24 @@ static bool ensureWifi() {
   return true;
 }
 
-static String buildServerUrl(const char* path) {
-  String base = cfgServerUrl;
-  while (base.endsWith("/")) {
-    base.remove(base.length() - 1);
+static bool ensureNtpTime(int64_t& outEpochUtc) {
+  time_t now = time(nullptr);
+  if (now >= MinValidEpoch) {
+    outEpochUtc = static_cast<int64_t>(now);
+    return true;
   }
-  return base + path;
-}
-
-static String buildNativeScheduleUrl(uint8_t view, uint8_t weekOffset) {
-  String url = buildServerUrl("/api/schedule.json");
-  url += "?view=";
-  url += views[view];
-  if (view == 0) url += "&days=dynamic";
-  if (view == 1 && weekOffset > 0) {
-    url += "&week=";
-    url += weekOffset;
-  }
-  if (cfgClockFormat == 12) url += "&clock=12";
-  return url;
-}
-
-struct HttpTransport {
-  std::unique_ptr<WiFiClient> plainClient;
-  std::unique_ptr<WiFiClientSecure> secureClient;
-  HTTPClient http;
-  bool active = false;
-
-  HttpTransport() = default;
-  HttpTransport(const HttpTransport&) = delete;
-  HttpTransport& operator=(const HttpTransport&) = delete;
-
-  ~HttpTransport() {
-    end();
-  }
-
-  void end() {
-    if (active) {
-      http.end();
-      active = false;
-    }
-    secureClient.reset();
-    plainClient.reset();
-  }
-
-  bool begin(const String& url) {
-    end();
-
-    if (startsWithIgnoreCase(url, "https://")) {
-      const char* rootCa = SERVER_ROOT_CA;
-      const bool hasRootCa = (rootCa != nullptr && rootCa[0] != '\0');
-      const bool allowInsecure = (SERVER_TLS_INSECURE) != 0;
-
-      if (!hasRootCa && !allowInsecure) {
-        Serial.println("[tls] refusing https:// connection: set SERVER_ROOT_CA or explicitly set SERVER_TLS_INSECURE=1");
-        return false;
-      }
-
-      secureClient.reset(new WiFiClientSecure());
-      if (!secureClient) {
-        Serial.println("[tls] failed to allocate WiFiClientSecure");
-        return false;
-      }
-
-      if (hasRootCa) {
-        secureClient->setCACert(rootCa);
-      } else {
-        Serial.println("[tls] WARNING: SERVER_TLS_INSECURE=1; TLS certificate verification disabled");
-        secureClient->setInsecure();
-      }
-
-      if (!http.begin(*secureClient, url)) {
-        Serial.printf("[http] begin failed for %s\n", url.c_str());
-        secureClient.reset();
-        return false;
-      }
-
-      active = true;
+  configTime(TdtuDates::VietnamTzOffsetSec, 0, "time.nist.gov", "pool.ntp.org", "time.google.com");
+  const uint32_t start = millis();
+  while (millis() - start < 20000) {
+    now = time(nullptr);
+    if (now >= MinValidEpoch) {
+      outEpochUtc = static_cast<int64_t>(now);
       return true;
     }
-
-    if (startsWithIgnoreCase(url, "http://")) {
-      plainClient.reset(new WiFiClient());
-      if (!plainClient) {
-        Serial.println("[http] failed to allocate WiFiClient");
-        return false;
-      }
-
-      if (!http.begin(*plainClient, url)) {
-        Serial.printf("[http] begin failed for %s\n", url.c_str());
-        plainClient.reset();
-        return false;
-      }
-
-      active = true;
-      return true;
-    }
-
-    Serial.printf("[http] unsupported URL scheme (expected http:// or https://): %s\n", url.c_str());
-    return false;
+    delay(200);
   }
-};
-
-static bool readExactBytes(WiFiClient& stream, uint8_t* dst, size_t expectedLen, uint32_t timeoutMs) {
-  size_t got = 0;
-  uint32_t lastActivity = millis();
-  while (got < expectedLen && (millis() - lastActivity) < timeoutMs) {
-    int avail = stream.available();
-    if (avail > 0) {
-      size_t want = expectedLen - got;
-      size_t toRead = static_cast<size_t>(avail) < want ? static_cast<size_t>(avail) : want;
-      size_t n = stream.readBytes(dst + got, toRead);
-      if (n > 0) {
-        got += n;
-        lastActivity = millis();
-      }
-    } else if (!stream.connected()) {
-      break;
-    } else {
-      delay(5);
-    }
-  }
-  return got == expectedLen;
-}
-
-static size_t readBoundedBytes(WiFiClient& stream, uint8_t* dst, size_t maxLen, uint32_t timeoutMs) {
-  size_t got = 0;
-  uint32_t lastActivity = millis();
-  while ((millis() - lastActivity) < timeoutMs) {
-    int avail = stream.available();
-    if (avail > 0) {
-      if (got >= maxLen) return 0;
-      size_t want = maxLen - got;
-      size_t toRead = static_cast<size_t>(avail) < want ? static_cast<size_t>(avail) : want;
-      size_t n = stream.readBytes(dst + got, toRead);
-      if (n > 0) {
-        got += n;
-        lastActivity = millis();
-      }
-    } else if (!stream.connected()) {
-      return got;
-    } else {
-      delay(5);
-    }
-  }
-  // A timeout is not an end-of-body marker for close-delimited HTTP.
-  return 0;
-}
-
-static void tryOtaUpdate(const String& expectedVersion) {
-  String otaUrl = buildServerUrl("/api/firmware.bin");
-  if (!hasVerifiedServerTls(otaUrl)) {
-    Serial.println("[ota] certificate-verified HTTPS required; update skipped");
-    return;
-  }
-  Serial.printf("[ota] pulling firmware from %s\n", otaUrl.c_str());
-
-  HttpTransport transport;
-  if (!transport.begin(otaUrl)) {
-    return;
-  }
-
-  transport.http.setTimeout(HTTP_TIMEOUT_MS);
-  transport.http.useHTTP10(true);
-  transport.http.addHeader("Accept-Encoding", "identity");
-  const char* headerKeys[] = { "ETag", "X-Firmware-Version" };
-  transport.http.collectHeaders(headerKeys, 2);
-  if (cfgDeviceToken.length() > 0) {
-    transport.http.addHeader("X-Device-Token", cfgDeviceToken);
-  }
-
-  int code = transport.http.GET();
-  if (code != HTTP_CODE_OK) {
-    Serial.printf("[ota] GET /api/firmware.bin failed code=%d err=%s\n",
-      code, transport.http.errorToString(code).c_str());
-    transport.end();
-    return;
-  }
-
-  String artifactTag = transport.http.header("ETag");
-  if (transport.http.header("X-Firmware-Version") != expectedVersion || artifactTag.length() == 0) {
-    Serial.println("[ota] firmware version or image identifier mismatch; update skipped");
-    return;
-  }
-  String lastArtifactTag = prefs.getString("otaImage", "");
-  if (artifactTag == lastArtifactTag) {
-    Serial.println("[ota] this image was already installed; check the staged firmware version");
-    return;
-  }
-
-  int contentLen = transport.http.getSize();
-  if (contentLen <= 0) {
-    Serial.printf("[ota] invalid Content-Length=%d\n", contentLen);
-    transport.end();
-    return;
-  }
-
-  size_t expectedLen = static_cast<size_t>(contentLen);
-  if (!Update.begin(expectedLen)) {
-    Serial.printf("[ota] Update.begin(%u) failed (%u): %s\n",
-      static_cast<unsigned>(expectedLen),
-      static_cast<unsigned>(Update.getError()),
-      Update.errorString());
-    Update.abort();
-    transport.end();
-    return;
-  }
-
-  WiFiClient* stream = transport.http.getStreamPtr();
-  if (stream == nullptr) {
-    Serial.println("[ota] null HTTP response stream");
-    Update.abort();
-    transport.end();
-    return;
-  }
-
-  size_t written = Update.writeStream(*stream);
-  if (written != expectedLen) {
-    Serial.printf("[ota] short write %u/%u (%u): %s\n",
-      static_cast<unsigned>(written),
-      static_cast<unsigned>(expectedLen),
-      static_cast<unsigned>(Update.getError()),
-      Update.errorString());
-    Update.abort();
-    transport.end();
-    return;
-  }
-
-  if (!Update.end()) {
-    Serial.printf("[ota] Update.end failed (%u): %s\n",
-      static_cast<unsigned>(Update.getError()),
-      Update.errorString());
-    Update.abort();
-    transport.end();
-    return;
-  }
-  if (!prefs.putString("otaImage", artifactTag)) Serial.println("[ota] failed to record installed image");
-
-  Serial.printf("[ota] update succeeded (%u bytes), restarting...\n",
-    static_cast<unsigned>(written));
-  Serial.flush();
-  transport.end();
-  prefs.end();
-  ESP.restart();
+  Serial.println("[ntp] time sync failed");
+  return false;
 }
 
 static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
@@ -440,7 +289,6 @@ static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
     // Waking from hibernate() resets controller RAM; restore current glass image to 0x26.
     display.epd2.writeImageToPrevious(panelFrame.frame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   }
-  // Both frame sources use 1=WHITE, 0=BLACK and are stored in RAM.
   display.writeImage(preparedFrame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   display.refresh(usePartial);
   panelFrame.commit(preparedFrame, mode);
@@ -474,11 +322,43 @@ static bool fetchErrorBlink = false;
 static uint32_t fetchErrorBlinkAt = 0;
 
 static ErrorInfo::Message makeError(ErrorInfo::Kind kind, int httpCode = 0,
-                                    const char* serverCode = "", const char* serverMsg = "",
-                                    long retryAfterSec = 0) {
-  return ErrorInfo::classify(kind, httpCode, serverCode, serverMsg, retryAfterSec,
+                                    const char* detailMsg = "", long retryAfterSec = 0) {
+  return ErrorInfo::classify(kind, httpCode, detailMsg, retryAfterSec,
                              static_cast<uint32_t>(FAIL_SLEEP_SEC), 15U,
                              static_cast<uint32_t>(MAX_SLEEP_SEC));
+}
+
+static bool drawCurrentView(bool partial, int64_t nowEpochUtc, bool overlayError = false) {
+  const TdtuDates::LocalTime now = TdtuDates::localTimeFromEpoch(nowEpochUtc);
+  const ScheduleBuilder::FilterConfig filter = currentFilterConfig();
+  const std::string json = ScheduleBuilder::buildViewJson(
+    scheduleStore, now, settings.view == 1, cfgWeekOffset, cfgClockFormat, filter);
+  if (json.empty() || json.size() > ScheduleView::MaxPayload) {
+    Serial.printf("[view] generated JSON invalid size=%u\n", static_cast<unsigned>(json.size()));
+    return false;
+  }
+  GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
+  if (!ScheduleView::draw(canvas, json.c_str(), json.size(), settings.view == 1)) {
+    Serial.println("[view] ScheduleView::draw failed");
+    return false;
+  }
+  Serial.printf("[view] %s date=%s classes=%u exams=%u json=%u\n",
+                settings.view == 1 ? "weekly" : "agenda",
+                now.dateIso,
+                static_cast<unsigned>(scheduleStore.classes.size()),
+                static_cast<unsigned>(scheduleStore.exams.size()),
+                static_cast<unsigned>(json.size()));
+  memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
+  hasBaseSchedule = true;
+  errorOverlayVisible = overlayError && lastFetchError.title[0] != '\0';
+  if (errorOverlayVisible) {
+    ScheduleView::drawErrorOverlay(canvas, lastFetchError.title, lastFetchError.detail);
+  }
+  lastErrorSig = errorOverlayVisible ? ErrorInfo::signature(lastFetchError) : 0;
+  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
+  panelView = settings.view;
+  panelWeek = cfgWeekOffset;
+  return true;
 }
 
 static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
@@ -510,7 +390,7 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   lastErrorSig = sig;
 }
 
-static uint32_t failedFetch(const ErrorInfo::Message& err) {
+static uint32_t failedFetch(const ErrorInfo::Message& err, bool redrawFromCache = false, int64_t nowEpochUtc = 0) {
   lastFetchError = err;
   if (err.detail[0]) {
     snprintf(refreshStatusBuf, sizeof(refreshStatusBuf), "%s: %s", err.title, err.detail);
@@ -520,297 +400,158 @@ static uint32_t failedFetch(const ErrorInfo::Message& err) {
   refreshStatus = refreshStatusBuf;
   Serial.printf("[err] %s | %s (retry=%lus)\n", err.title, err.detail, static_cast<unsigned long>(err.retrySec));
   if (!menuState.active && !setupApMode) {
-    drawErrorOverlayOnPanel(err);
+    if (redrawFromCache && scheduleStore.hasData() && nowEpochUtc >= MinValidEpoch) {
+      drawCurrentView(true, nowEpochUtc, true);
+    } else {
+      drawErrorOverlayOnPanel(err);
+    }
   }
   fetchErrorBlinkAt = millis();
   fetchErrorBlink = true;
   return err.retrySec;
 }
 
-static uint32_t refreshFrame(bool force = false, bool partial = true) {
-  const uint8_t cacheKey = FrameCache::ViewCache::key(settings.view, cfgWeekOffset);
-  ScopedButtonCapture capture;
-  ScopedRgbLed greenLed(force, 0, 24, 0);
-  if (WiFi.status() != WL_CONNECTED) return failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
-
-  const bool verifiedTls = hasVerifiedServerTls(cfgServerUrl);
-  if (cfgDeviceToken.length() && !verifiedTls) {
-    Serial.println("[tls] device token requires certificate-verified HTTPS");
-    return failedFetch(makeError(ErrorInfo::Kind::TlsRequired));
+static uint32_t computeWakeDelaySec(int64_t nowEpochUtc) {
+  const TdtuDates::LocalTime now = TdtuDates::localTimeFromEpoch(nowEpochUtc);
+  uint32_t wakeSec = ScheduleBuilder::computeNextWakeSec(scheduleStore, now, currentFilterConfig());
+  if (!cfgLoginFailed && cfgTdtuUser.length() > 0 && cfgTdtuPass.length() > 0 && scheduleStore.lastSyncEpoch > 0) {
+    const int64_t nextSyncEpoch = scheduleStore.lastSyncEpoch + static_cast<int64_t>(effectiveApiSyncIntervalSec());
+    const int64_t rem = nextSyncEpoch - nowEpochUtc;
+    if (rem <= static_cast<int64_t>(MIN_SLEEP_SEC)) return MIN_SLEEP_SEC;
+    if (rem < static_cast<int64_t>(wakeSec)) wakeSec = static_cast<uint32_t>(rem);
   }
-  if (verifiedTls) {
-    struct tm clockTime;
-    if (!getLocalTime(&clockTime, 0)) {
-      configTime(0, 0, "time.nist.gov", "pool.ntp.org");
-      // Allow the fallback server to reply after SNTP's 15-second receive timeout.
-      if (!getLocalTime(&clockTime, 20000)) {
-        Serial.println("[tls] time sync failed");
-        return failedFetch(makeError(ErrorInfo::Kind::ClockSyncFailed));
-      }
+  return clampSleepSec(static_cast<long>(wakeSec));
+}
+
+static uint32_t refreshFrame(bool forceApiSync = false, bool partial = true) {
+  ScopedButtonCapture capture;
+  ScopedRgbLed greenLed(forceApiSync, 0, 24, 0);
+
+  time_t rawNow = time(nullptr);
+  int64_t nowEpochUtc = static_cast<int64_t>(rawNow);
+  bool haveTime = rawNow >= MinValidEpoch;
+  const bool hasCreds = cfgTdtuUser.length() > 0 && cfgTdtuPass.length() > 0;
+
+  if (!hasCreds) {
+    String msg = "Open ESP web UI to enter TDTU ID";
+    if (WiFi.status() == WL_CONNECTED) {
+      msg = "Open http://" + WiFi.localIP().toString() + "/ to sign in";
+    }
+    return failedFetch(makeError(ErrorInfo::Kind::NoCredentials, 0, msg.c_str(), 300));
+  }
+
+  const uint32_t syncIntervalSec = effectiveApiSyncIntervalSec();
+  bool apiSyncDue = forceApiSync ||
+                    (!cfgLoginFailed && (!scheduleStore.hasData() ||
+                                         !haveTime ||
+                                         (nowEpochUtc - scheduleStore.lastSyncEpoch) >= static_cast<int64_t>(syncIntervalSec)));
+
+  if (!apiSyncDue && haveTime && scheduleStore.hasData()) {
+    const bool showErr = cfgLoginFailed != 0 || lastFetchError.title[0] != '\0';
+    if (drawCurrentView(partial, nowEpochUtc, showErr)) {
+      if (!showErr) refreshStatus = "Cached schedule shown.";
+      return computeWakeDelaySec(nowEpochUtc);
+    }
+    return failedFetch(makeError(ErrorInfo::Kind::InvalidSchedule));
+  }
+
+  if (WiFi.status() != WL_CONNECTED && !connectWifi()) {
+    if (WiFi.status() != WL_CONNECTED) {
+      return failedFetch(makeError(ErrorInfo::Kind::WifiOffline), haveTime, nowEpochUtc);
+    }
+  }
+  if (!webServerStarted) startSettingsServer();
+
+  if (!ensureNtpTime(nowEpochUtc)) {
+    return failedFetch(makeError(ErrorInfo::Kind::ClockSyncFailed), false, 0);
+  }
+  haveTime = true;
+
+  // Re-evaluate apiSyncDue now that NTP time is known.
+  if (!forceApiSync && !cfgLoginFailed && scheduleStore.hasData() &&
+      (nowEpochUtc - scheduleStore.lastSyncEpoch) < static_cast<int64_t>(syncIntervalSec)) {
+    if (drawCurrentView(partial, nowEpochUtc, lastFetchError.title[0] != '\0')) {
+      refreshStatus = "Cached schedule shown.";
+      return computeWakeDelaySec(nowEpochUtc);
     }
   }
 
-  const bool native = settings.view != 2;
-  const char* route = native ? "/api/schedule.json" : "/api/schedule.bin";
-  const char* etagKey = native ? "jsonEtag" : "etag";
-  const String storedEtag = prefs.getString(etagKey, "");
-  // After sleep an error overlay can outlive the RAM copy needed to remove it.
-  const String lastEtag = panelView == settings.view && panelWeek == cfgWeekOffset &&
-      (!lastErrorSig || hasBaseSchedule) ? storedEtag : String();
-  uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
-
-  HttpTransport transport;
-  String url = native ? buildNativeScheduleUrl(settings.view, cfgWeekOffset) : buildServerUrl(route);
-  if (!native && cfgClockFormat == 12) url += "?clock=12";
-
-  if (!transport.begin(url)) {
-    const bool missingTlsCa = startsWithIgnoreCase(url, "https://") &&
-      !hasVerifiedServerTls(url) && (SERVER_TLS_INSECURE) == 0;
-    return failedFetch(makeError(missingTlsCa ? ErrorInfo::Kind::TlsRequired : ErrorInfo::Kind::BadUrl));
+  if (cfgLoginFailed && !forceApiSync) {
+    return failedFetch(makeError(ErrorInfo::Kind::AuthFailed, 401, "Auto-login paused. Update web UI."), true, nowEpochUtc);
   }
 
-  const char* headerKeys[] = {
-    "ETag", "X-Refresh-After", "X-Firmware-Version", "X-Display-Mode",
-    "X-Error-Code", "X-Error-Message", "Retry-After", "X-Sync-Status", "X-Sync-Error", "X-Week-Rollover-After"
-  };
-  transport.http.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
-  transport.http.setTimeout(HTTP_TIMEOUT_MS);
-  transport.http.useHTTP10(true);
-  transport.http.addHeader("Accept-Encoding", "identity");
-  if (cfgDeviceToken.length() > 0) transport.http.addHeader("X-Device-Token", cfgDeviceToken);
-  if (!force && lastEtag.length() > 0) transport.http.addHeader("If-None-Match", lastEtag);
+  Serial.println("[api] starting TDTU Mobile API sync");
+  TdtuApi::SyncResult outcome = TdtuApi::syncSchedule(
+    cfgTdtuUser.c_str(), cfgTdtuPass.c_str(), cfgDeviceId.c_str(), cfgApiToken.c_str(),
+    cfgWeeksToCollect, nowEpochUtc, scheduleStore);
 
-  int code = transport.http.GET();
-  Serial.printf("[http] GET %s -> %d\n", route, code);
-
-  if (code == HTTP_CODE_NOT_MODIFIED || code == HTTP_CODE_OK) {
-    bool frameOk = false;
-    ErrorInfo::Kind failKind = ErrorInfo::Kind::DownloadFailed;
-    String refreshHdr = transport.http.header("X-Refresh-After");
-    if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
-    const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
-    const uint32_t validUntil = cacheDeadline(ttlSec, transport.http.header("X-Week-Rollover-After").toInt());
-
-    String serverFw = transport.http.header("X-Firmware-Version");
-    String newEtag = transport.http.header("ETag");
-    String displayModeHdr = transport.http.header("X-Display-Mode");
-    String syncStatusHdr = transport.http.header("X-Sync-Status");
-    String syncErrorHdr = transport.http.header("X-Sync-Error");
-
-    if (code == HTTP_CODE_OK) {
-      int contentLen = transport.http.getSize();
-      const bool knownSize = contentLen > 0;
-      const bool validSize = native
-        ? (contentLen < 0 || (contentLen > 0 && contentLen <= static_cast<int>(ScheduleView::MaxPayload)))
-        : contentLen == EPD_BUF_SIZE;
-      if (!validSize) {
-        Serial.printf("[http] unexpected payload size=%d\n", contentLen);
-      } else {
-        WiFiClient* stream = transport.http.getStreamPtr();
-        size_t payloadLen = 0;
-        bool readOk = false;
-        if (stream != nullptr) {
-          if (knownSize) {
-            payloadLen = static_cast<size_t>(contentLen);
-            readOk = readExactBytes(*stream, frameBuffer, payloadLen, HTTP_TIMEOUT_MS);
-          } else if (native) {
-            payloadLen = readBoundedBytes(*stream, frameBuffer, ScheduleView::MaxPayload, HTTP_TIMEOUT_MS);
-            readOk = payloadLen > 0;
-          }
-        }
-        if (readOk) {
-          if (native) {
-            frameBuffer[payloadLen] = '\0';
-            GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
-            frameOk = ScheduleView::draw(canvas, reinterpret_cast<const char*>(frameBuffer), payloadLen, settings.view == 1);
-            if (frameOk) {
-              const auto* cached = viewCache.get(cacheKey);
-              if (cfgWeekOffset == 0 && (!cached || newEtag != cached->etag)) {
-                viewCache.invalidate(settings.view == 0 ? 1 : 0);
-                viewCache.invalidate(FrameCache::ViewCache::NextWeek);
-              }
-              viewCache.store(cacheKey, reinterpret_cast<const char*>(frameBuffer), payloadLen, newEtag.c_str(), validUntil);
-              drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
-              memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
-              hasBaseSchedule = true;
-              errorOverlayVisible = false;
-              lastErrorSig = 0;
-            } else {
-              Serial.println("[http] invalid schedule JSON or could not allocate render buffer");
-              failKind = ErrorInfo::Kind::InvalidSchedule;
-            }
-          } else {
-            drawFrameAndHibernate(frameBuffer, partial, settings.invert != 0, settings.rotation != 0);
-            memcpy(baseScheduleFrame, frameBuffer, EPD_BUF_SIZE);
-            hasBaseSchedule = true;
-            errorOverlayVisible = false;
-            lastErrorSig = 0;
-            frameOk = true;
-          }
-          if (frameOk) {
-            Serial.printf("[epd] synced %s mode=%s\n", native ? "native frame" : "server bitmap",
-              displayModeHdr.c_str());
-            panelView = newEtag.length() && (newEtag == storedEtag || prefs.putString(etagKey, newEtag))
-              ? settings.view : 255;
-            panelWeek = panelView == settings.view ? cfgWeekOffset : 255;
-          }
-        } else {
-          Serial.println("[http] short read or oversized schedule stream");
-        }
+  const String nextToken(outcome.token.c_str());
+  if (nextToken != cfgApiToken) {
+    cfgApiToken = nextToken;
+    if (cfgApiToken.length() > 0) {
+      if (prefs.putString("apiToken", cfgApiToken) == 0) {
+        Serial.printf("[nvs] failed to save apiToken (len=%u)\n",
+                      static_cast<unsigned>(cfgApiToken.length()));
       }
     } else {
-      frameOk = !force && lastEtag.length() > 0 && newEtag == lastEtag;
-      if (frameOk) {
-        if (native) viewCache.touch(cacheKey, validUntil);
-        if ((errorOverlayVisible || !panelFrame.valid) && hasBaseSchedule) {
-          const uint8_t savedView = panelView;
-          const uint8_t savedWeek = panelWeek;
-          drawFrameAndHibernate(baseScheduleFrame, partial, settings.invert != 0, settings.rotation != 0);
-          panelView = savedView;
-          panelWeek = savedWeek;
-          errorOverlayVisible = false;
-          lastErrorSig = 0;
-          Serial.println(partial ? "[epd] 304 Not Modified, restored schedule" : "[epd] 304 Not Modified, full restored schedule");
-        } else {
-          Serial.printf("[epd] 304 Not Modified (etag=%s), skipping refresh\n", lastEtag.c_str());
-        }
-      } else {
-        Serial.println("[http] unexpected 304");
-        prefs.remove(etagKey);
-        invalidatePanelSchedule();
-        failKind = ErrorInfo::Kind::CacheMismatch;
-      }
+      prefs.remove("apiToken");
     }
-
-    transport.end();
-
-    if (serverFw.length() > 0 && serverFw != FW_VERSION) {
-      Serial.printf("[ota] server fw=%s local=%s -> updating\n", serverFw.c_str(), FW_VERSION);
-      tryOtaUpdate(serverFw);
-    }
-
-    if (!frameOk) return failedFetch(makeError(failKind, code));
-    lastFetchError = {};
-    if (native && settings.view <= 1 && cfgWeekOffset == 0 && !settings.deepSleep) {
-      pendingPrefetch = (1 << (settings.view == 0 ? 1 : 0)) | (1 << FrameCache::ViewCache::NextWeek);
-      prefetchDueAt = millis() + 2000;
-    }
-    if (fetchErrorBlink) {
-      fetchErrorBlink = false;
-      setRgbLed(0, 0, 0);
-    }
-    serverSyncWarning[0] = '\0';
-    syncStatusHdr.trim();
-    if (syncStatusHdr == "blocked" || syncStatusHdr == "error") {
-      char cleanSyncErr[68]{};
-      ErrorInfo::sanitizeAscii(cleanSyncErr, sizeof(cleanSyncErr), syncErrorHdr.c_str());
-      if (cleanSyncErr[0]) {
-        snprintf(serverSyncWarning, sizeof(serverSyncWarning),
-                 "Server sync %s: %.64s", syncStatusHdr.c_str(), cleanSyncErr);
-      } else {
-        snprintf(serverSyncWarning, sizeof(serverSyncWarning), "Server sync %s", syncStatusHdr.c_str());
-      }
-      Serial.printf("[sync] warning status=%s err=%s\n", syncStatusHdr.c_str(), cleanSyncErr);
-    }
-    refreshStatus = "Schedule shown.";
-    return ttlSec;
   }
 
-  String errCodeHdr = transport.http.header("X-Error-Code");
-  String errMsgHdr = transport.http.header("X-Error-Message");
-  String retryHdr = transport.http.header("Retry-After");
-  Serial.printf("[http] request failed code=%d err=%s serverCode=%s\n",
-    code, transport.http.errorToString(code).c_str(), errCodeHdr.c_str());
-  transport.end();
-  const ErrorInfo::Kind errKind = code > 0
-    ? ErrorInfo::Kind::HttpStatus
-    : ErrorInfo::Kind::HttpTransport;
-  const long retryAfterSec = retryHdr.length() > 0 ? retryHdr.toInt() : 0;
-  return failedFetch(makeError(errKind, code, errCodeHdr.c_str(), errMsgHdr.c_str(), retryAfterSec));
+  if (outcome.authFailed) {
+    cfgLoginFailed = 1;
+    saveCurrentRuntimeConfig();
+    return failedFetch(makeError(ErrorInfo::Kind::AuthFailed, outcome.httpCode,
+                                 outcome.errDetail.empty() ? "Login rejected (paused)" : outcome.errDetail.c_str()),
+                       true, nowEpochUtc);
+  }
+
+  if (!outcome.ok) {
+    return failedFetch(makeError(outcome.errKind, outcome.httpCode, outcome.errDetail.c_str()),
+                       true, nowEpochUtc);
+  }
+
+  if (cfgLoginFailed) {
+    cfgLoginFailed = 0;
+    saveCurrentRuntimeConfig();
+  }
+  scheduleStore = std::move(outcome.store);
+  saveScheduleCache(nowEpochUtc);
+  if (prefs.getString("fwVer", "") != FW_VERSION) {
+    prefs.putString("fwVer", FW_VERSION);
+  }
+  Serial.printf("[sync] ok term=%s (%s)%s raw=%d kept=%d exams=%d (%s)\n",
+                outcome.stats.activeTermId.c_str(),
+                TdtuDates::asciiClean(outcome.stats.activeTermLabel, 32).c_str(),
+                outcome.stats.promoted ? " [promoted]" : "",
+                outcome.stats.rawClasses,
+                outcome.stats.keptClasses,
+                outcome.stats.examCount,
+                TdtuDates::asciiClean(outcome.stats.examTermLabel, 32).c_str());
+  lastFetchError = {};
+  if (fetchErrorBlink) {
+    fetchErrorBlink = false;
+    setRgbLed(0, 0, 0);
+  }
+  if (outcome.partialWarning) {
+    snprintf(apiSyncWarning, sizeof(apiSyncWarning), "Exams refresh skipped (previous exams kept)");
+  } else {
+    apiSyncWarning[0] = '\0';
+  }
+  if (!drawCurrentView(partial, nowEpochUtc, false)) {
+    return failedFetch(makeError(ErrorInfo::Kind::InvalidSchedule));
+  }
+  refreshStatus = "Schedule synced.";
+  return computeWakeDelaySec(nowEpochUtc);
 }
 
-static bool drawCachedView(uint8_t view, bool partial = true) {
-  const uint8_t key = FrameCache::ViewCache::key(view, cfgWeekOffset);
-  if (!viewCache.isFresh(key, millis())) return false;
-  const auto* slot = viewCache.get(key);
-  if (!slot) return false;
-
-  GFXcanvas1 canvas(EPD_WIDTH, EPD_HEIGHT);
-  if (!ScheduleView::draw(canvas, slot->json, slot->len, view == 1)) return false;
-
-  memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
-  hasBaseSchedule = true;
-  if (WiFi.status() != WL_CONNECTED) lastFetchError = makeError(ErrorInfo::Kind::WifiOffline);
-  errorOverlayVisible = lastFetchError.title[0] != '\0';
-  if (errorOverlayVisible) ScheduleView::drawErrorOverlay(canvas, lastFetchError.title, lastFetchError.detail);
-  lastErrorSig = errorOverlayVisible ? ErrorInfo::signature(lastFetchError) : 0;
-  drawFrameAndHibernate(canvas.getBuffer(), partial, settings.invert != 0, settings.rotation != 0);
-  if (slot->etag[0] && (prefs.getString("jsonEtag", "") == slot->etag || prefs.putString("jsonEtag", slot->etag))) {
-    panelView = view;
-    panelWeek = cfgWeekOffset;
-  }
-  pendingPrefetch &= ~(1 << key);
-  refreshStatus = errorOverlayVisible ? lastFetchError.title : "Cached schedule shown.";
-  Serial.printf("[epd] drew cached view=%s\n", views[view]);
+static bool drawCachedView(bool partial = true) {
+  const time_t rawNow = time(nullptr);
+  if (rawNow < MinValidEpoch || !scheduleStore.hasData()) return false;
+  const bool showErr = cfgLoginFailed != 0 || lastFetchError.title[0] != '\0';
+  if (!drawCurrentView(partial, static_cast<int64_t>(rawNow), showErr)) return false;
+  if (!showErr) refreshStatus = "Cached schedule shown.";
   return true;
-}
-
-static void prefetchCachedView(uint8_t key) {
-  if (WiFi.status() != WL_CONNECTED) return;
-  const bool nextWeek = key == FrameCache::ViewCache::NextWeek;
-  const uint8_t view = nextWeek ? 1 : key;
-  if (cfgDeviceToken.length() && !hasVerifiedServerTls(cfgServerUrl)) return;
-  if (hasVerifiedServerTls(cfgServerUrl)) {
-    struct tm clockTime;
-    if (!getLocalTime(&clockTime, 0)) return;
-  }
-
-  ScopedButtonCapture capture;
-  HttpTransport transport;
-  if (!transport.begin(buildNativeScheduleUrl(view, nextWeek ? 1 : 0))) return;
-
-  const char* headerKeys[] = { "ETag", "X-Refresh-After", "X-Week-Rollover-After" };
-  transport.http.collectHeaders(headerKeys, 3);
-  transport.http.setTimeout(4000);
-  transport.http.useHTTP10(true);
-  transport.http.addHeader("Accept-Encoding", "identity");
-  if (cfgDeviceToken.length() > 0) transport.http.addHeader("X-Device-Token", cfgDeviceToken);
-  const auto* existing = viewCache.get(key);
-  if (existing && existing->etag[0]) transport.http.addHeader("If-None-Match", existing->etag);
-
-  const int code = transport.http.GET();
-  if (code == HTTP_CODE_OK || code == HTTP_CODE_NOT_MODIFIED) {
-    uint32_t nextSleepSec = DEFAULT_SLEEP_SEC;
-    const String refreshHdr = transport.http.header("X-Refresh-After");
-    if (refreshHdr.length() > 0) nextSleepSec = clampSleepSec(refreshHdr.toInt());
-    const uint32_t ttlSec = settings.intervalSec ? clampSleepSec(settings.intervalSec) : nextSleepSec;
-    const uint32_t validUntil = cacheDeadline(ttlSec, transport.http.header("X-Week-Rollover-After").toInt());
-
-    if (code == HTTP_CODE_OK) {
-      const int contentLen = transport.http.getSize();
-      const bool knownSize = contentLen > 0;
-      const bool validSize = contentLen < 0 || (knownSize && contentLen <= static_cast<int>(ScheduleView::MaxPayload));
-      WiFiClient* stream = transport.http.getStreamPtr();
-      if (validSize && stream != nullptr) {
-        const size_t payloadLen = knownSize
-          ? (readExactBytes(*stream, frameBuffer, static_cast<size_t>(contentLen), HTTP_TIMEOUT_MS) ? static_cast<size_t>(contentLen) : 0)
-          : readBoundedBytes(*stream, frameBuffer, ScheduleView::MaxPayload, HTTP_TIMEOUT_MS);
-        if (payloadLen > 0) {
-          frameBuffer[payloadLen] = '\0';
-          const char* json = reinterpret_cast<const char*>(frameBuffer);
-          if (ScheduleView::parsePayload(json, payloadLen, view == 1)) {
-            const String newEtag = transport.http.header("ETag");
-            viewCache.store(key, json, payloadLen, newEtag.c_str(), validUntil);
-            Serial.printf("[cache] prefetched view=%s\n", views[view]);
-          }
-        }
-      }
-    } else if (existing && existing->etag[0] && transport.http.header("ETag") == existing->etag) {
-      viewCache.touch(key, validUntil);
-      Serial.printf("[cache] revalidated view=%s\n", views[view]);
-    }
-  }
-  transport.end();
 }
 
 static uint32_t bootLowSince = 0;
@@ -873,14 +614,14 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   const bool themeOrRotChanged = (menuState.draft.invert != settings.invert) || (menuState.draft.rotation != settings.rotation);
   const uint32_t prevIntervalSec = settings.intervalSec;
   if (menuState.dirty) {
-    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken,
-                          menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat)) {
+    if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgTdtuUser, cfgTdtuPass,
+                          menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat,
+                          cfgIgnoreAbsent, cfgWeeksToCollect, cfgLoginFailed)) {
       const bool clockChanged = menuState.clockFormat != cfgClockFormat;
       settings = menuState.draft;
       cfgWeekOffset = menuState.weekOffset;
       cfgFullOnSwitch = menuState.fullOnSwitch;
       cfgClockFormat = menuState.clockFormat;
-      if (clockChanged) viewCache.clear();
       if (viewChanged || weekChanged || themeOrRotChanged || clockChanged) invalidatePanelSchedule();
       if (themeOrRotChanged) panelFrame.invalidate();
       Serial.println("[menu] settings saved");
@@ -893,15 +634,11 @@ static void closeSettingsMenu(bool runClean, bool forceRefresh = false) {
   menuState.active = false;
   panelFrame.invalidate();
   if (runClean) cleanScreen();
-  if (forceRefresh) viewCache.clear();
-  if (!runClean && !forceRefresh && !(intervalChanged && settings.intervalSec == 0) &&
-      drawCachedView(settings.view, false)) {
-    if (intervalChanged) nextRefreshAt = millis() + clampSleepSec(settings.intervalSec) * 1000;
+  if (!runClean && !forceRefresh && !intervalChanged && drawCachedView(false)) {
+    nextRefreshAt = millis() + computeWakeDelaySec(static_cast<int64_t>(time(nullptr))) * 1000;
     return;
   }
-  const uint32_t delaySec = ensureWifi()
-    ? refreshFrame(forceRefresh, false)
-    : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
+  const uint32_t delaySec = refreshFrame(forceRefresh, false);
   nextRefreshAt = millis() + delaySec * 1000;
 }
 
@@ -940,7 +677,9 @@ static void handleBootButton() {
     } else {
       DisplaySettings updated = settings;
       updated.view = settings.view == 0 ? 1 : 0;
-      if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken, updated, 0, cfgFullOnSwitch, cfgClockFormat)) {
+      if (saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgTdtuUser, cfgTdtuPass,
+                            updated, 0, cfgFullOnSwitch, cfgClockFormat,
+                            cfgIgnoreAbsent, cfgWeeksToCollect, cfgLoginFailed)) {
         settings = updated;
         cfgWeekOffset = 0;
         invalidatePanelSchedule();
@@ -950,10 +689,8 @@ static void handleBootButton() {
         return;
       }
       const bool partial = !cfgFullOnSwitch;
-      if (!drawCachedView(settings.view, partial)) {
-        const uint32_t delaySec = ensureWifi()
-          ? refreshFrame(false, partial)
-          : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
+      if (!drawCachedView(partial)) {
+        const uint32_t delaySec = refreshFrame(false, partial);
         nextRefreshAt = millis() + delaySec * 1000;
       }
     }
@@ -989,8 +726,9 @@ static void handleBootButton() {
       closeSettingsMenu(true);
       break;
     case SettingsMenu::Action::StartAp:
-      if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgServerUrl, cfgDeviceToken,
-                                              menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat)) {
+      if (menuState.dirty && saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgTdtuUser, cfgTdtuPass,
+                                               menuState.draft, menuState.weekOffset, menuState.fullOnSwitch, menuState.clockFormat,
+                                               cfgIgnoreAbsent, cfgWeeksToCollect, cfgLoginFailed)) {
         settings = menuState.draft;
         cfgWeekOffset = menuState.weekOffset;
         cfgFullOnSwitch = menuState.fullOnSwitch;
@@ -1010,11 +748,12 @@ static void handleBootButton() {
 void setup() {
   Serial.begin(115200);
   delay(80);
-  Serial.printf("\n[boot] tdtu-eink fw=%s\n", FW_VERSION);
+  Serial.printf("\n[boot] tdtu-eink fw=%s (direct Mobile API)\n", FW_VERSION);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BOOT_BUTTON_PIN), onBootButtonChange, CHANGE);
   setRgbLed(0, 0, 0);
-  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+  const bool timerWake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+  if (!timerWake) {
     invalidatePanelSchedule();
     lastErrorSig = 0;
   }
@@ -1023,18 +762,40 @@ void setup() {
   } else {
     panelFrame.savedFingerprint = prefs.getULong64(panelFrame.FingerprintKey, 0);
   }
+  littleFsReady = LittleFS.begin(true);
+  if (!littleFsReady) Serial.println("[fs] LittleFS mount failed; running RAM-only");
   loadRuntimeConfig();
+  if (cfgLoginFailed != 0) {
+    lastFetchError = makeError(ErrorInfo::Kind::AuthFailed, 401, "Auto-login paused. Update web UI.");
+  }
+  loadScheduleCache();
 
   if (cfgWifiSsid.length() == 0 || prefs.getBool("setupAp", false)) {
     startSetupPortal();
     return;
   }
 
+  const bool fwUpgraded = !cfgLoginFailed && prefs.getString("fwVer", "") != FW_VERSION;
+  if (fwUpgraded) {
+    forceNextRefresh = true;
+  }
+
+  // On timer wake with valid RTC time & fresh cache, skip Wi-Fi association completely.
+  const time_t rawNow = time(nullptr);
+  const bool cacheFresh = !fwUpgraded && timerWake && settings.deepSleep && rawNow >= MinValidEpoch && scheduleStore.hasData() &&
+                          (cfgLoginFailed || (static_cast<int64_t>(rawNow) - scheduleStore.lastSyncEpoch) <
+                                             static_cast<int64_t>(effectiveApiSyncIntervalSec()));
+  if (cacheFresh) {
+    nextRefreshAt = millis();
+    return;
+  }
+
   if (ensureWifi()) {
     nextRefreshAt = millis();
   } else {
-    if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) settingsUntil = millis() + 60000;
-    nextRefreshAt = millis() + failedFetch(makeError(ErrorInfo::Kind::WifiOffline)) * 1000;
+    if (!timerWake) settingsUntil = millis() + 60000;
+    const bool haveTime = rawNow >= MinValidEpoch;
+    nextRefreshAt = millis() + failedFetch(makeError(ErrorInfo::Kind::WifiOffline), haveTime, static_cast<int64_t>(rawNow)) * 1000;
   }
 }
 
@@ -1074,8 +835,10 @@ void loop() {
     forceNextRefresh = false;
     preferCachedView = false;
     uint32_t delaySec = 2;
-    if (!cached || forced || !drawCachedView(settings.view, !cfgFullOnSwitch)) {
-      delaySec = ensureWifi() ? refreshFrame(forced, true) : failedFetch(makeError(ErrorInfo::Kind::WifiOffline));
+    if (!cached || forced || !drawCachedView(!cfgFullOnSwitch)) {
+      delaySec = refreshFrame(forced, true);
+    } else {
+      delaySec = computeWakeDelaySec(static_cast<int64_t>(time(nullptr)));
     }
     nextRefreshAt = millis() + delaySec * 1000;
   }
@@ -1083,17 +846,6 @@ void loop() {
     const uint32_t phase = (millis() - fetchErrorBlinkAt) / 150;
     fetchErrorBlink = phase < 6;
     setRgbLed(fetchErrorBlink && phase % 2 == 0 ? 24 : 0, 0, 0);
-  }
-  if (bootLowSince != 0 && pendingPrefetch) {
-    prefetchDueAt = millis() + 2000;
-  }
-  if (pendingPrefetch && !menuState.active && !setupApMode && bootLowSince == 0 && menuPresses.empty() &&
-      !settings.deepSleep && WiFi.status() == WL_CONNECTED &&
-      static_cast<int32_t>(millis() - prefetchDueAt) >= 0) {
-    const uint8_t target = static_cast<uint8_t>(__builtin_ctz(pendingPrefetch));
-    pendingPrefetch &= ~(1 << target);
-    prefetchDueAt = millis() + 2000;
-    prefetchCachedView(target);
   }
   if (!menuState.active && settings.deepSleep && !fetchErrorBlink && bootLowSince == 0 &&
       menuPresses.empty() && static_cast<int32_t>(millis() - settingsUntil) >= 0) {

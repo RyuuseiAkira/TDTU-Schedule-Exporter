@@ -71,7 +71,7 @@ inline Action onHold(State& state, uint32_t nowMs) {
   state.lastActivityMs = nowMs;
   switch (static_cast<Item>(state.selected)) {
     case Item::View:
-      state.draft.view = (state.draft.view + 1) % 3;
+      state.draft.view = state.draft.view == 0 ? 1 : 0;
       if (state.draft.view != 1) state.weekOffset = 0;
       state.dirty = true;
       return Action::RedrawPartial;
@@ -81,7 +81,7 @@ inline Action onHold(State& state, uint32_t nowMs) {
       state.dirty = true;
       return Action::RedrawPartial;
     case Item::Refresh: {
-      static constexpr uint32_t presets[] = { 0, 900, 1800, 3600, 7200 };
+      static constexpr uint32_t presets[] = { 0, 1800, 3600, 7200, 14400 };
       uint32_t nextSec = 0;
       for (uint32_t preset : presets) {
         if (preset > state.draft.intervalSec) {

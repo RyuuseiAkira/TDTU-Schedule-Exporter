@@ -1,43 +1,43 @@
-// firmware/src/config.example.h — copy to firmware/src/config.h (gitignored) and fill your Wi-Fi, server, and SPI pins.
+// firmware/src/config.example.h — copy to firmware/src/config.h (gitignored) and fill your Wi-Fi, TDTU credentials, and SPI pins.
 #pragma once
 
-// Firmware version string matched against X-Firmware-Version header for pull OTA.
-#define FW_VERSION "1.0.0"
+// Firmware version string shown in serial logs
+#define FW_VERSION "2.1.0"
 
-// Wi-Fi credentials (used as initial defaults; editable anytime via the http://192.168.1.1 Setup AP)
+// Wi-Fi credentials (initial defaults; editable anytime via Setup AP http://192.168.1.1 or LAN web UI)
 #define WIFI_SSID "YOUR_WIFI_SSID"
 #define WIFI_PASS "YOUR_WIFI_PASSWORD"
 #define WIFI_TIMEOUT_MS 12000
 
-// Built-in Setup AP + Captive Portal (connect to this Wi-Fi and open http://192.168.1.1)
+// Built-in Setup AP + Captive Portal (join this Wi-Fi and open http://192.168.1.1)
 #define SETUP_AP_SSID "TDTU-EInk-Setup"
 #define SETUP_AP_TIMEOUT_MS 300000
 #define BOOT_BUTTON_PIN 0
 // Onboard WS2812 RGB LED: 48 on most ESP32-S3-N16R8, 38 on some v1.1 boards
 #define RGB_LED_PIN 48
 
-// Public HTTPS URL of the reverse proxy, without a trailing slash.
-#define SERVER_BASE_URL "https://eink.yourdomain.com"
+// Optional initial TDTU Student Portal credentials (leave as defaults and enter via the ESP32 web UI instead if preferred)
+#define TDTU_STUDENT_ID ""
+#define TDTU_PASSWORD ""
 
-// TLS settings (used automatically when SERVER_BASE_URL starts with "https://"):
-// Paste your PEM-encoded Root CA (e.g. ISRG Root X1 for Let's Encrypt / Caddy) using a raw string literal:
-//   #define SERVER_ROOT_CA R"EOF(
-//   -----BEGIN CERTIFICATE-----
-//   ...
-//   -----END CERTIFICATE-----
-//   )EOF"
-#define SERVER_ROOT_CA nullptr
+// Direct TDTU Student Mobile API settings (no Docker server required)
+#define TDTU_API_BASE_URL "https://mobile-api.tdtu.edu.vn/TDT/"
 
-// Explicit opt-in for self-signed HTTPS certificates without SERVER_ROOT_CA (1 = skip verification, 0 = require SERVER_ROOT_CA).
-// When SERVER_BASE_URL is "https://", connections are refused if SERVER_ROOT_CA is nullptr and SERVER_TLS_INSECURE is 0.
-// A device token and pull OTA require HTTPS with SERVER_ROOT_CA.
-#define SERVER_TLS_INSECURE 0
+// Optional PEM Root CA override (nullptr uses the ESP32 built-in CA bundle on Arduino Core >= 3.1,
+// or the embedded DigiCert Global Root G2 certificate on older cores such as PlatformIO espressif32 6.x).
+#define TDTU_API_ROOT_CA nullptr
 
-// Must match DEVICE_TOKEN in eink/.env.
-#define DEVICE_TOKEN ""
+// Explicit opt-in to disable TLS verification (0 = verify certificate, NEVER set 1 in normal use).
+#define API_TLS_INSECURE 0
 
-// HTTP timeouts & fallback deep-sleep bounds (seconds)
-#define HTTP_TIMEOUT_MS 10000
+// API sync cadence & schedule filters
+#define API_SYNC_INTERVAL_MIN 180   // Default Auto sync interval (minutes)
+#define API_WEEKS_TO_COLLECT 4      // Upcoming weeks fetched from TDTU API (1..12)
+#define API_TIMEOUT_MS 15000        // HTTPS request timeout (ms)
+#define IGNORE_ABSENT_DEFAULT 1     // 1 = hide classes marked GV bao vang
+#define HIDE_CODES_DEFAULT "000000" // Comma-separated course codes to hide
+
+// Display redraw / deep-sleep timing bounds (seconds)
 #define FAIL_SLEEP_SEC 300
 #define DEFAULT_SLEEP_SEC 1800
 #define MIN_SLEEP_SEC 60

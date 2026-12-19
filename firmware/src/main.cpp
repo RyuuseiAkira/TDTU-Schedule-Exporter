@@ -4,7 +4,7 @@
 #include <DNSServer.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <Update.h>
+#include <LittleFS.h>
 #include <Preferences.h>
 #include <SPI.h>
 #include <GxEPD2_BW.h>

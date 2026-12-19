@@ -4,8 +4,6 @@
 const { launchBrowser } = require('./helpers/browser-harness.cjs');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
-const os = require('node:os');
-const path = require('node:path');
 
 const general = process.argv[2]
   ? fs.readFileSync(process.argv[2], 'utf8')
@@ -260,8 +258,6 @@ const general = process.argv[2]
 
     const { collectWeeks } = await import('../lib/collector.mjs');
     const { offsetCalendarDate } = await import('../lib/dates.mjs');
-    const { runPortalSync } = await import('../eink/scraper.mjs');
-    const { sanitizeConfig } = await import('../eink/config.mjs');
     const url = 'https://lichhoc-lichthi.tdtu.edu.vn/tkb2.aspx';
     const rolloverDates = ['2026-12-14', '2026-12-21', '2026-12-28'];
     const dateLabel = iso => iso.split('-').reverse().join('/');
@@ -313,8 +309,6 @@ const general = process.argv[2]
           }]
         }
       };
-      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-rollover-'));
-      const RealDate = Date;
       try {
         await fixturePage.goto(url);
         const weeks = await collectWeeks({
@@ -322,26 +316,12 @@ const general = process.argv[2]
           onProgress() {}, onStatus() {}, showSurvey() {}
         });
         assert.equal(weeks[0].classes[0].code, '502044');
-        const shift = Date.parse('2026-12-14T10:00:00+07:00') - Date.now();
-        globalThis.Date = class extends RealDate {
-          constructor(...args) { super(...(args.length ? args : [RealDate.now() + shift])); }
-          static now() { return RealDate.now() + shift; }
-        };
-        const config = sanitizeConfig({ dataDir, scrape: { weeksToCollect: 2, collectExams: false, timeoutMs: 5000 } });
-        const result = await runPortalSync({
-          config, secrets: {}, openBrowser: (_options, run) => run({ newContext: async () => context })
-        });
-        assert.equal(result.ok, true, result.error);
-        assert.deepEqual(result.store.weeks.map(week => week.from), rolloverDates.slice(0, 2));
-        assert.equal(result.store.classes.find(cls => cls.exactDate === rolloverDates[1])?.code, '502044');
       } finally {
-        globalThis.Date = RealDate;
         delete globalThis.chrome;
         await context.close();
-        fs.rmSync(dataDir, { recursive: true, force: true });
       }
     }
-    console.log('PASS: shared delayed HK2 fixture in the extension and server');
+    console.log('PASS: shared delayed HK2 fixture in the extension');
   } finally {
     await browser.close();
   }

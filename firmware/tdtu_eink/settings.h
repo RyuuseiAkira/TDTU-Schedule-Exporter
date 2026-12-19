@@ -7,7 +7,7 @@ static String formToken;
 static uint32_t nextRefreshAt = 0;
 static bool forceNextRefresh = false;
 static uint32_t settingsUntil = 0;
-static const char* refreshStatus = "Waiting for a schedule frame";
+static const char* refreshStatus = "Waiting for schedule sync";
 
 static bool setupApMode = false;
 static uint32_t setupApDeadline = 0;
@@ -16,8 +16,10 @@ static bool webServerStarted = false;
 
 static String cfgWifiSsid;
 static String cfgWifiPass;
-static String cfgServerUrl;
-static String cfgDeviceToken;
+static String cfgTdtuUser;
+static String cfgTdtuPass;
+static String cfgApiToken;
+static String cfgDeviceId;
 
 #include "runtime_config.h"
 
@@ -25,28 +27,43 @@ static DisplaySettings settings;
 static uint8_t cfgWeekOffset = 0;
 static uint8_t cfgFullOnSwitch = 0;
 static uint8_t cfgClockFormat = 24;
-static constexpr const char* views[] = { "agenda", "weekly", "server" };
+static uint8_t cfgIgnoreAbsent = IGNORE_ABSENT_DEFAULT ? 1 : 0;
+static uint8_t cfgWeeksToCollect = API_WEEKS_TO_COLLECT;
+static uint8_t cfgLoginFailed = 0;
+static constexpr const char* views[] = { "agenda", "weekly" };
 
 static String randomToken();
+static void clearScheduleCache();
 
-static bool saveRuntimeConfig(const String& ssid, const String& wifiPass, const String& serverUrl,
-                              const String& deviceToken, const DisplaySettings& displaySettings,
-                              uint8_t weekOffset, uint8_t fullOnSwitch, uint8_t clockFormat) {
+static bool saveRuntimeConfig(const String& ssid, const String& wifiPass,
+                              const String& tdtuUser, const String& tdtuPass,
+                              const DisplaySettings& displaySettings,
+                              uint8_t weekOffset, uint8_t fullOnSwitch, uint8_t clockFormat,
+                              uint8_t ignoreAbsent, uint8_t weeksToCollect, uint8_t loginFailed) {
   StoredConfig config{};
-  memset(&config, 0, sizeof(config));
   config.display = displaySettings;
-  config.weekOffset = weekOffset;
+  config.display.view = displaySettings.view > 1 ? 0 : displaySettings.view;
+  config.weekOffset = (weekOffset > 2 || config.display.view != 1) ? 0 : weekOffset;
   config.fullOnSwitch = fullOnSwitch ? 1 : 0;
-  config.clockFormat = clockFormat;
+  config.clockFormat = clockFormat == 12 ? 12 : 24;
+  config.ignoreAbsent = ignoreAbsent ? 1 : 0;
+  config.weeksToCollect = (weeksToCollect < 1 || weeksToCollect > 12) ? 4 : weeksToCollect;
+  config.loginFailed = loginFailed ? 1 : 0;
   if (ssid.length() >= sizeof(config.ssid) || wifiPass.length() >= sizeof(config.wifiPass) ||
-      serverUrl.length() >= sizeof(config.serverUrl) || deviceToken.length() >= sizeof(config.deviceToken)) return false;
+      tdtuUser.length() >= sizeof(config.tdtuUser) || tdtuPass.length() >= sizeof(config.tdtuPass)) return false;
   ssid.toCharArray(config.ssid, sizeof(config.ssid));
   wifiPass.toCharArray(config.wifiPass, sizeof(config.wifiPass));
-  serverUrl.toCharArray(config.serverUrl, sizeof(config.serverUrl));
-  deviceToken.toCharArray(config.deviceToken, sizeof(config.deviceToken));
-  if (prefs.putBytes("runtime-v1", &config, sizeof(config)) != sizeof(config)) return false;
+  tdtuUser.toCharArray(config.tdtuUser, sizeof(config.tdtuUser));
+  tdtuPass.toCharArray(config.tdtuPass, sizeof(config.tdtuPass));
+  if (prefs.putBytes(RuntimeConfigKey, &config, sizeof(config)) != sizeof(config)) return false;
   formToken = randomToken();
   return true;
+}
+
+static bool saveCurrentRuntimeConfig() {
+  return saveRuntimeConfig(cfgWifiSsid, cfgWifiPass, cfgTdtuUser, cfgTdtuPass,
+                           settings, cfgWeekOffset, cfgFullOnSwitch, cfgClockFormat,
+                           cfgIgnoreAbsent, cfgWeeksToCollect, cfgLoginFailed);
 }
 
 static String randomToken() {
@@ -77,40 +94,45 @@ static void touchApDeadline() {
 }
 
 static void loadRuntimeConfig() {
+  cfgDeviceId = prefs.getString("deviceId", "");
+  if (cfgDeviceId.length() < 16) {
+    cfgDeviceId = TdtuApi::generateDeviceId();
+    prefs.putString("deviceId", cfgDeviceId);
+  }
+  cfgApiToken = prefs.getString("apiToken", "");
+
   StoredConfig config{};
   if (readRuntimeBlob(prefs, config)) {
     cfgWeekOffset = config.weekOffset;
     cfgFullOnSwitch = config.fullOnSwitch;
     cfgClockFormat = config.clockFormat;
+    cfgIgnoreAbsent = config.ignoreAbsent;
+    cfgWeeksToCollect = config.weeksToCollect;
+    cfgLoginFailed = config.loginFailed;
     cfgWifiSsid = config.ssid;
     cfgWifiPass = config.wifiPass;
-    cfgServerUrl = config.serverUrl;
-    cfgDeviceToken = config.deviceToken;
+    cfgTdtuUser = config.tdtuUser;
+    cfgTdtuPass = config.tdtuPass;
     settings = config.display;
     return;
   }
 
   cfgFullOnSwitch = 0;
   cfgClockFormat = 24;
+  cfgIgnoreAbsent = IGNORE_ABSENT_DEFAULT ? 1 : 0;
+  cfgWeeksToCollect = (API_WEEKS_TO_COLLECT >= 1 && API_WEEKS_TO_COLLECT <= 12) ? API_WEEKS_TO_COLLECT : 4;
+  cfgLoginFailed = 0;
 
   String defSsid(WIFI_SSID);
   if (defSsid == "YOUR_WIFI_SSID") defSsid = "";
   String defPass(WIFI_PASS);
   if (defPass == "YOUR_WIFI_PASSWORD") defPass = "";
 
-  cfgWifiSsid = prefs.getString("wifiSsid", defSsid);
-  cfgWifiPass = prefs.getString("wifiPass", defPass);
-  cfgServerUrl = prefs.getString("serverUrl", SERVER_BASE_URL);
-  cfgDeviceToken = prefs.getString("devToken", DEVICE_TOKEN);
-
-  if (prefs.getBytesLength("display") == sizeof(settings)) {
-    prefs.getBytes("display", &settings, sizeof(settings));
-    cfgWeekOffset = prefs.getUChar("weekOff", 0);
-    if (cfgWeekOffset > 2 || settings.view != 1) cfgWeekOffset = 0;
-    if (settings.view > 2) settings.view = 0;
-    if (settings.invert > 1) settings.invert = 0;
-    if (settings.rotation > 1) settings.rotation = 0;
-  }
+  cfgWifiSsid = defSsid;
+  cfgWifiPass = defPass;
+  cfgTdtuUser = String(TDTU_STUDENT_ID);
+  cfgTdtuPass = String(TDTU_PASSWORD);
+  settings = DisplaySettings{};
 }
 
 static void drawSetupPortalScreen() {
@@ -227,13 +249,13 @@ static void showSettings() {
   touchApDeadline();
   if (!setupApMode) settingsUntil = millis() + 60000;
   String page;
-  page.reserve(2400);
+  page.reserve(2800);
   page += F(R"HTML(<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TDTU E-Ink settings</title>
 <style>body{margin:24px auto;padding:0 16px;max-width:440px;font:15px/1.45 system-ui}
-label{display:block;margin:12px 0}input[type=text],input[type=password],input[type=url],input[type=number],select{width:100%;box-sizing:border-box;padding:7px 9px;margin-top:4px;font:inherit}
-button{padding:7px 12px;font:inherit;margin-right:6px}</style>
+label{display:block;margin:12px 0}input[type=text],input[type=password],input[type=number],select{width:100%;box-sizing:border-box;padding:7px 9px;margin-top:4px;font:inherit}
+button{padding:7px 12px;font:inherit;margin-right:6px}.warn{color:#9a3412}</style>
 <h1>TDTU E-Ink</h1><p><b>)HTML");
   if (setupApMode) {
     page += F("Setup AP (192.168.1.1)");
@@ -244,9 +266,31 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   page += F(R"HTML(</b></p><p role="status">)HTML");
   page += htmlEscape(String(refreshStatus));
   page += F("</p>");
-  if (serverSyncWarning[0]) {
-    page += F("<p role=\"status\">");
-    page += htmlEscape(String(serverSyncWarning));
+  if (cfgLoginFailed) {
+    page += F("<p class=\"warn\" role=\"status\">Auto sign-in is paused after a rejected login. Re-enter your TDTU password or click Refresh now.</p>");
+  } else if (!scheduleStore.mssv.empty()) {
+    page += F("<p><small>Account: ");
+    if (!scheduleStore.fullName.empty()) {
+      page += htmlEscape(String(scheduleStore.fullName.c_str()));
+      page += F(" (");
+      page += htmlEscape(String(scheduleStore.mssv.c_str()));
+      page += F(")");
+    } else {
+      page += htmlEscape(String(scheduleStore.mssv.c_str()));
+    }
+    if (!scheduleStore.lastSyncHm.empty()) {
+      page += F(" &middot; Last sync ");
+      page += htmlEscape(String(scheduleStore.lastSyncHm.c_str()));
+    }
+    page += F(" &middot; ");
+    page += static_cast<unsigned>(scheduleStore.classes.size());
+    page += F(" classes, ");
+    page += static_cast<unsigned>(scheduleStore.exams.size());
+    page += F(" exams</small></p>");
+  }
+  if (apiSyncWarning[0]) {
+    page += F("<p class=\"warn\" role=\"status\">");
+    page += htmlEscape(String(apiSyncWarning));
     page += F("</p>");
   }
   page += F(R"HTML(<form method="post" action="/settings">
@@ -258,25 +302,23 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
 <label>Wi-Fi Password <input name="wifiPass" type="password" maxlength="64" placeholder=")HTML");
   page += cfgWifiPass.length() > 0 ? F("Leave blank to keep saved") : F("Enter Wi-Fi password");
   page += F(R"HTML("></label>
-<label>Server Base URL <input name="serverUrl" type="url" maxlength="200" required placeholder="https://eink.example.com" value=")HTML");
-  page += htmlEscape(cfgServerUrl);
+<label>TDTU Student ID (MSSV) <input name="tdtuUser" type="text" maxlength="32" autocomplete="username" placeholder="e.g. 52100001" value=")HTML");
+  page += htmlEscape(cfgTdtuUser);
   page += F(R"HTML("></label>
-<label>Device Token <input name="deviceToken" type="password" maxlength="128" placeholder=")HTML");
-  page += cfgDeviceToken.length() > 0 ? F("Leave blank to keep saved") : F("Optional X-Device-Token");
+<label>TDTU Password <input name="tdtuPass" type="password" maxlength="96" autocomplete="current-password" placeholder=")HTML");
+  page += cfgTdtuPass.length() > 0 ? F("Leave blank to keep saved") : F("Enter TDTU password");
   page += F(R"HTML("></label>
-<label><input type="checkbox" name="clearToken" value="1"> Clear saved device token</label>
+<label><input type="checkbox" name="clearCreds" value="1"> Clear saved TDTU credentials &amp; cache</label>
 <label>Display view <select name="view"><option value="agenda")HTML");
   if (settings.view == 0) page += F(" selected");
   page += F(R"HTML(>Agenda</option><option value="weekly")HTML");
   if (settings.view == 1) page += F(" selected");
-  page += F(R"HTML(>Weekly calendar</option><option value="server")HTML");
-  if (settings.view == 2) page += F(" selected");
-  page += F(R"HTML(>Server default</option></select></label>
+  page += F(R"HTML(>Weekly calendar</option></select></label>
 <label>Calendar week <select name="week"><option value="0")HTML");
   if (cfgWeekOffset == 0) page += F(" selected");
   page += F(R"HTML(>This week</option><option value="1")HTML");
   if (cfgWeekOffset == 1) page += F(" selected");
-  page += F(R"HTML(>Next week</option><option value="2")HTML");
+  page += F(R"HTML(>+1 week</option><option value="2")HTML");
   if (cfgWeekOffset == 2) page += F(" selected");
   page += F(R"HTML(>+2 weeks</option></select></label>
 <label>Theme <select name="invert"><option value="0")HTML");
@@ -294,9 +336,14 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   page += F(R"HTML(>24h</option><option value="12")HTML");
   if (cfgClockFormat == 12) page += F(" selected");
   page += F(R"HTML(>12h</option></select></label>
-<label>Refresh interval in minutes <input name="minutes" type="number" min="0" max="480" required value=")HTML");
+<label>API sync interval (minutes) <input name="minutes" type="number" min="0" max="720" required value=")HTML");
   page += settings.intervalSec / 60;
-  page += F(R"HTML("><br><small>0 = follow server X-Refresh-After.</small></label>
+  page += F(R"HTML("><br><small>0 = Auto (every )HTML");
+  page += API_SYNC_INTERVAL_MIN;
+  page += F(R"HTML(m), or 15-720 minutes. Screen still updates on class transitions from cache.</small></label>
+<label><input type="checkbox" name="ignoreAbsent" value="1")HTML");
+  if (cfgIgnoreAbsent) page += F(" checked");
+  page += F(R"HTML(> Hide absent classes (GV bao vang)</label>
 <label><input type="checkbox" name="sleep" value="1")HTML");
   if (settings.deepSleep) page += F(" checked");
   page += F(R"HTML(> Deep sleep between refreshes</label>
@@ -304,6 +351,7 @@ button{padding:7px 12px;font:inherit;margin-right:6px}</style>
   if (cfgFullOnSwitch) page += F(" checked");
   page += F(R"HTML(> Full screen reset on view switch</label>
 <p><small>BOOT: tap to switch Agenda/Weekly, hold until blue (~1s) for Settings Menu, or keep holding until red (5s) for setup.</small></p>
+<p><small>Note: Credentials are stored in ESP32 NVS on this device. Keep this page on your trusted LAN.</small></p>
 <button name="action" value="save">)HTML");
   page += setupApMode ? F("Save &amp; Connect") : F("Save &amp; Refresh");
   page += F("</button>");
@@ -334,11 +382,11 @@ static void handleSettingsPost() {
   }
   const String action = settingsServer.arg("action");
   if (action == "refresh" && !setupApMode) {
-    viewCache.clear();
     forceNextRefresh = true;
+    preferCachedView = false;
     nextRefreshAt = millis() + 300;
     settingsUntil = millis() + 60000;
-    refreshStatus = "Refresh requested. Reload to check the result.";
+    refreshStatus = "API sync requested. Reload to check the result.";
     settingsServer.sendHeader("Location", "/");
     settingsServer.send(303, "text/plain", "");
     return;
@@ -350,26 +398,20 @@ static void handleSettingsPost() {
 
   String newSsid = settingsServer.arg("ssid");
   newSsid.trim();
-  const String newPass = settingsServer.arg("wifiPass");
-  String newUrl = settingsServer.arg("serverUrl");
-  newUrl.trim();
-  while (newUrl.endsWith("/")) newUrl.remove(newUrl.length() - 1);
-  const String newToken = settingsServer.arg("deviceToken");
-  const bool clearToken = settingsServer.hasArg("clearToken");
+  const String newWifiPass = settingsServer.arg("wifiPass");
+  String newUser = settingsServer.arg("tdtuUser");
+  newUser.trim();
+  const String newTdtuPass = settingsServer.arg("tdtuPass");
+  const bool clearCreds = settingsServer.hasArg("clearCreds");
   const String view = settingsServer.arg("view");
   const String minutes = settingsServer.arg("minutes");
 
-  if (newSsid.length() == 0 || newSsid.length() > 32 || newPass.length() > 64) {
+  if (newSsid.length() == 0 || newSsid.length() > 32 || newWifiPass.length() > 64) {
     settingsServer.send(400, "text/plain", "Enter Wi-Fi SSID (1-32 bytes) and password (<=64 bytes).");
     return;
   }
-  if (newUrl.length() == 0 || newUrl.length() > 200 ||
-      (!startsWithIgnoreCase(newUrl, "http://") && !startsWithIgnoreCase(newUrl, "https://"))) {
-    settingsServer.send(400, "text/plain", "Server URL must start with http:// or https:// (<=200 chars).");
-    return;
-  }
-  if (newToken.length() > 128) {
-    settingsServer.send(400, "text/plain", "Device token must be <=128 chars.");
+  if (newUser.length() > 32 || newTdtuPass.length() > 96) {
+    settingsServer.send(400, "text/plain", "Student ID must be <=32 chars and password <=96 chars.");
     return;
   }
 
@@ -377,21 +419,22 @@ static void handleSettingsPost() {
   for (unsigned int i = 0; i < minutes.length() && validMins; ++i) {
     validMins = minutes[i] >= '0' && minutes[i] <= '9';
   }
-  const long seconds = minutes.toInt() * 60;
-  if (!validMins || (seconds != 0 && clampSleepSec(seconds) != static_cast<uint32_t>(seconds)) ||
-      (view != views[0] && view != views[1] && view != views[2])) {
-    settingsServer.send(400, "text/plain", "Choose a display view and enter 0 to 480 minutes.");
+  const long rawMins = minutes.toInt();
+  if (!validMins || (rawMins != 0 && (rawMins < 15 || rawMins > 720)) ||
+      (view != views[0] && view != views[1])) {
+    settingsServer.send(400, "text/plain", "Choose Agenda or Weekly, and enter 0 (Auto) or 15 to 720 minutes.");
     return;
   }
 
-  const String wifiPass = newPass.length() || newSsid != cfgWifiSsid ? newPass : cfgWifiPass;
-  const String token = clearToken ? String() : (newToken.length() ? newToken : cfgDeviceToken);
-  if (token.length() && !hasVerifiedServerTls(newUrl)) {
-    settingsServer.send(400, "text/plain", "The device token requires an HTTPS URL and SERVER_ROOT_CA.");
-    return;
-  }
+  const String wifiPass = (newWifiPass.length() || newSsid != cfgWifiSsid) ? newWifiPass : cfgWifiPass;
+  const String finalUser = clearCreds ? String() : newUser;
+  const String finalTdtuPass = clearCreds
+    ? String()
+    : (newTdtuPass.length() ? newTdtuPass : (newUser == cfgTdtuUser ? cfgTdtuPass : String()));
+
   const bool wifiChanged = newSsid != cfgWifiSsid || wifiPass != cfgWifiPass;
-  const uint8_t rawView = view == views[0] ? 0 : view == views[1] ? 1 : 2;
+  const bool credsChanged = clearCreds || finalUser != cfgTdtuUser || finalTdtuPass != cfgTdtuPass;
+  const uint8_t rawView = view == views[0] ? 0 : 1;
   const String weekArg = settingsServer.arg("week");
   const String invertArg = settingsServer.arg("invert");
   const String rotArg = settingsServer.arg("rotation");
@@ -414,38 +457,51 @@ static void handleSettingsPost() {
   const uint8_t newInvert = invertArg == "1" ? 1 : 0;
   const uint8_t newRotation = rotArg == "1" ? 1 : 0;
   const uint8_t newFullOnSwitch = settingsServer.hasArg("fullSwitch") ? 1 : 0;
+  const uint8_t newIgnoreAbsent = settingsServer.hasArg("ignoreAbsent") ? 1 : 0;
+  const uint8_t newLoginFailed = credsChanged ? 0 : cfgLoginFailed;
   const bool viewOrWeekChanged = (newView != settings.view) || (newWeek != cfgWeekOffset);
   const bool themeOrRotChanged = (newInvert != settings.invert) || (newRotation != settings.rotation);
-  const bool invalidateEtag = (newUrl != cfgServerUrl) || viewOrWeekChanged || themeOrRotChanged || clockChanged;
+  const bool filterChanged = (newIgnoreAbsent != cfgIgnoreAbsent);
 
   DisplaySettings updated;
-  updated.intervalSec = static_cast<uint32_t>(seconds);
+  updated.intervalSec = static_cast<uint32_t>(rawMins * 60);
   updated.view = newView;
   updated.deepSleep = settingsServer.hasArg("sleep");
   updated.invert = newInvert;
   updated.rotation = newRotation;
-  if (!saveRuntimeConfig(newSsid, wifiPass, newUrl, token, updated, newWeek, newFullOnSwitch, newClockFormat)) {
+
+  if (!saveRuntimeConfig(newSsid, wifiPass, finalUser, finalTdtuPass, updated,
+                         newWeek, newFullOnSwitch, newClockFormat,
+                         newIgnoreAbsent, cfgWeeksToCollect, newLoginFailed)) {
     settingsServer.send(500, "text/plain", "Could not save settings. Existing settings were kept.");
     return;
   }
-  const bool serverChanged = newUrl != cfgServerUrl || token != cfgDeviceToken;
+
+  if (clearCreds && cfgApiToken.length() > 0 && WiFi.status() == WL_CONNECTED) {
+    TdtuApi::logout(cfgApiToken.c_str(), cfgDeviceId.c_str());
+  }
+
   cfgWifiSsid = newSsid;
   cfgWifiPass = wifiPass;
-  cfgServerUrl = newUrl;
-  cfgDeviceToken = token;
+  cfgTdtuUser = finalUser;
+  cfgTdtuPass = finalTdtuPass;
   settings = updated;
   cfgWeekOffset = newWeek;
   cfgFullOnSwitch = newFullOnSwitch;
   cfgClockFormat = newClockFormat;
-  if (serverChanged || clockChanged) {
-    viewCache.clear();
-    pendingPrefetch = 0;
-  }
-  if (serverChanged) {
-    serverSyncWarning[0] = '\0';
+  cfgIgnoreAbsent = newIgnoreAbsent;
+  cfgLoginFailed = newLoginFailed;
+
+  if (credsChanged) {
+    cfgApiToken = "";
+    prefs.remove("apiToken");
+    clearScheduleCache();
+    apiSyncWarning[0] = '\0';
     lastFetchError = {};
   }
-  if (invalidateEtag || serverChanged) invalidatePanelSchedule();
+  if (credsChanged || viewOrWeekChanged || themeOrRotChanged || clockChanged || filterChanged) {
+    invalidatePanelSchedule();
+  }
   if (themeOrRotChanged || (newFullOnSwitch && viewOrWeekChanged)) panelFrame.invalidate();
 
   if (setupApMode || wifiChanged) {
@@ -459,11 +515,11 @@ static void handleSettingsPost() {
     return;
   }
 
-  preferCachedView = viewOrWeekChanged && !serverChanged && !clockChanged;
-  forceNextRefresh = !preferCachedView;
+  preferCachedView = !credsChanged && scheduleStore.hasData();
+  forceNextRefresh = credsChanged;
   nextRefreshAt = millis() + 300;
   settingsUntil = millis() + 60000;
-  refreshStatus = "Settings saved. Refreshing schedule...";
+  refreshStatus = credsChanged ? "Credentials updated. Syncing schedule..." : "Settings saved. Updating display...";
   settingsServer.sendHeader("Location", "/");
   settingsServer.send(303, "text/plain", "");
 }
