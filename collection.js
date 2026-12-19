@@ -116,6 +116,8 @@ async function startWorkspace() {
   let isSavingSkip = false;
   let isAssigningColors = false;
   let signingOut = false;
+  let deferredSettingsReload = false;
+  let deferredSessionReset = null;
 
   const vaultDialog = createVaultUnlockDialog({
     dialog: els.vaultUnlockDialog,
@@ -280,7 +282,8 @@ async function startWorkspace() {
     setStatus,
     setPreviewDiffMap: nextMap => { previewDiffMap = nextMap; },
     refreshCurrentPreviews,
-    onRender: () => render()
+    onRender: () => render(),
+    onIdle: () => flushDeferredUpdates()
   });
 
   const scopeCtrl = createCollectionScopeController({
@@ -613,7 +616,47 @@ async function startWorkspace() {
   els.pngThemeLightBtn.addEventListener('click', () => setPngTheme('light'));
   els.viewAgendaBtn.addEventListener('click', () => setViewMode('agenda'));
   els.viewGridBtn.addEventListener('click', () => setViewMode('grid'));
-  function clearWorkspaceForSignOut({ statusMsg = tr('account.signedOut') } = {}) {
+  function reloadSettingsAndPreviews() {
+    const wasSynced = els.shell.dataset.phase === 'synced';
+    const prevDefaultView = SETTINGS.defaultViewMode;
+    const prevDefaultPng = SETTINGS.pngTheme;
+    const prevWeeksToCollect = SETTINGS.weeksToCollect;
+    previewDiffMap = Object.create(null);
+    loadSettings().then(() => {
+      settingsSaver.setSnapshot(SETTINGS);
+      if (SETTINGS.defaultViewMode !== prevDefaultView) {
+        viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
+      }
+      if (SETTINGS.pngTheme !== prevDefaultPng) setPngTheme(SETTINGS.pngTheme);
+      if (SETTINGS.weeksToCollect !== prevWeeksToCollect) scopeCtrl.syncWeeksFromSettings();
+      applyAppearancePrefs(SETTINGS);
+      applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
+      renderAccountPill(currentSession);
+      renderLastSynced();
+      if (!weeks.length && !examTabs.length) { render(); return; }
+      refreshCurrentPreviews(wasSynced);
+    }).catch(() => {
+      reportDiagnostic('settings.load-failed');
+      setStatus('error', tr('settings.loadFailed'));
+    });
+  }
+
+  function flushDeferredUpdates() {
+    if (syncCtrl.isBusy()) return;
+    if (deferredSessionReset) {
+      const pending = deferredSessionReset;
+      deferredSessionReset = null;
+      deferredSettingsReload = false;
+      clearWorkspaceForSignOut(pending);
+      return;
+    }
+    if (deferredSettingsReload) {
+      deferredSettingsReload = false;
+      reloadSettingsAndPreviews();
+    }
+  }
+
+  function clearWorkspaceForSignOut({ nextSession = null, statusMsg = tr('account.signedOut') } = {}) {
     closeFloatingPopovers();
     resetFilter();
     runner.markSignedOut();
@@ -638,7 +681,7 @@ async function startWorkspace() {
     });
     scopeCtrl.syncWeeksFromSettings();
     els.agendaEl.replaceChildren();
-    renderAccountPill(null);
+    renderAccountPill(nextSession);
     setStatus('idle', statusMsg);
     render();
   }
@@ -727,9 +770,26 @@ async function startWorkspace() {
       if (area === 'session') {
         if (ch[MOBILE_API_SESSION_KEY]) {
           const nextRaw = ch[MOBILE_API_SESSION_KEY].newValue;
-          const hadOld = Boolean(ch[MOBILE_API_SESSION_KEY].oldValue);
-          if (!nextRaw && hadOld && !signingOut && !syncCtrl.isBusy() && !runner.isCollecting()) {
-            clearWorkspaceForSignOut();
+          const prevRaw = ch[MOBILE_API_SESSION_KEY].oldValue;
+          const prevMssv = currentSession?.mssv || toPublicSession(prevRaw)?.mssv || '';
+          const nextPub = toPublicSession(nextRaw);
+          const nextMssv = nextPub?.mssv || '';
+          const switchedAccount = Boolean(nextMssv && prevMssv && nextMssv !== prevMssv);
+          if (switchedAccount && !signingOut) {
+            const statusMsg = tr('account.signedInAs', { name: formatAccountLabel(nextPub) });
+            if (syncCtrl.isBusy()) {
+              deferredSessionReset = { nextSession: nextRaw, statusMsg };
+              renderAccountPill(nextRaw);
+            } else {
+              clearWorkspaceForSignOut({ nextSession: nextRaw, statusMsg });
+            }
+          } else if (!nextRaw && (prevMssv || Boolean(prevRaw)) && !signingOut) {
+            if (syncCtrl.isBusy() || runner.isCollecting()) {
+              deferredSessionReset = { nextSession: null, statusMsg: tr('account.signedOut') };
+              renderAccountPill(null);
+            } else {
+              clearWorkspaceForSignOut();
+            }
           } else if (!signingOut) {
             renderAccountPill(nextRaw || null);
           }
@@ -753,34 +813,14 @@ async function startWorkspace() {
         if (incomingSnapshot === settingsSaver.getSnapshot()) return;
         settingsSaver.setSnapshot(incomingSnapshot);
         if (syncCtrl.isSyncing()) {
+          deferredSettingsReload = true;
           const nextAppearance = sanitizeSettings(ch.settings.newValue);
           SETTINGS.uiTheme = nextAppearance.uiTheme;
           SETTINGS.minimalMode = nextAppearance.minimalMode;
           applyAppearancePrefs(SETTINGS);
           return;
         }
-        const wasSynced = els.shell.dataset.phase === 'synced';
-        const prevDefaultView = SETTINGS.defaultViewMode;
-        const prevDefaultPng = SETTINGS.pngTheme;
-        const prevWeeksToCollect = SETTINGS.weeksToCollect;
-        previewDiffMap = Object.create(null);
-        loadSettings().then(() => {
-          settingsSaver.setSnapshot(SETTINGS);
-          if (SETTINGS.defaultViewMode !== prevDefaultView) {
-            viewMode = SETTINGS.defaultViewMode === 'grid' ? 'grid' : 'agenda';
-          }
-          if (SETTINGS.pngTheme !== prevDefaultPng) setPngTheme(SETTINGS.pngTheme);
-          if (SETTINGS.weeksToCollect !== prevWeeksToCollect) scopeCtrl.syncWeeksFromSettings();
-          applyAppearancePrefs(SETTINGS);
-          applyLanguage(SETTINGS.language, SETTINGS.animateMascot);
-          renderAccountPill(currentSession);
-          renderLastSynced();
-          if (!weeks.length && !examTabs.length) { render(); return; }
-          refreshCurrentPreviews(wasSynced);
-        }).catch(() => {
-          reportDiagnostic('settings.load-failed');
-          setStatus('error', tr('settings.loadFailed'));
-        });
+        reloadSettingsAndPreviews();
       }
     });
   }

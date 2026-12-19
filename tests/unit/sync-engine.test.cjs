@@ -2650,3 +2650,462 @@ test('tdtu:login clears popupTermState on fresh login after expiry and clears po
   }
 });
 
+test('getToken validates OAuth state before surfacing unverified error parameter', async () => {
+  const { googleAuth, shared } = await modPromise;
+  const prevLaunch = mockChrome.identity.launchWebAuthFlow;
+  const prevRedirect = mockChrome.identity.getRedirectURL;
+  const prevSession = mockChrome.storage.session;
+  mockChrome.storage.session = undefined;
+  shared.applyRawSettings({ clientId: '12345-test.apps.googleusercontent.com', language: 'en' });
+  mockChrome.identity.getRedirectURL = () => 'https://ext1.chromiumapp.org/';
+  mockChrome.identity.launchWebAuthFlow = async () =>
+    'https://ext1.chromiumapp.org/#error=spoofed_reason&state=wrong_state';
+  try {
+    await assert.rejects(
+      () => googleAuth.getToken(true),
+      err => /state/i.test(err.message) && !/spoofed_reason/i.test(err.message)
+    );
+  } finally {
+    mockChrome.identity.launchWebAuthFlow = prevLaunch;
+    mockChrome.identity.getRedirectURL = prevRedirect;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('planClassSync hashes long Vietnamese tdtuDescription as v2: SHA-256 and keeps legacy v1: edit compatibility', async () => {
+  const { sync } = await modPromise;
+  const longDesc = 'Ghi chú tiếng Việt dài '.repeat(35).slice(0, 800);
+  const longKey = '501042|' + 'ệ'.repeat(400);
+  assert(longKey.length <= 500, 'test key must stay within 500 UTF-16 chars');
+  assert(new TextEncoder().encode(longKey).byteLength > 900, 'test key must exceed 900 UTF-8 bytes');
+
+  const rawEvents = [{
+    key: longKey,
+    subjectKey: '501042|LTHDT|Nhóm 1',
+    body: {
+      summary: 'LTHDT',
+      location: 'F307',
+      description: longDesc,
+      colorId: '11',
+      start: { dateTime: '2026-11-09T06:50:00' },
+      end: { dateTime: '2026-11-09T09:20:00' }
+    }
+  }];
+  const plan = await sync.planClassSync({
+    rawEvents,
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    apiCall: async () => ({ items: [] })
+  });
+  const priv = plan.create[0].body.extendedProperties.private;
+  assert.match(priv.tdtuDescription, /^v2:[0-9a-f]{64}$/);
+  assert.equal(new TextEncoder().encode(priv.tdtuDescription).byteLength, 67);
+  assert.match(priv.tdtuKey, /^v2k:[0-9a-f]{64}$/);
+  assert.equal(new TextEncoder().encode(priv.tdtuKey).byteLength, 68);
+
+  // Matching existing v2 event is unchanged; manually edited v2 event preserves user description.
+  const existingEv = {
+    id: 'gcal_v2',
+    status: 'confirmed',
+    summary: 'LTHDT',
+    location: 'F307',
+    description: longDesc,
+    colorId: '11',
+    start: { dateTime: '2026-11-09T06:50:00+07:00' },
+    end: { dateTime: '2026-11-09T09:20:00+07:00' },
+    extendedProperties: { private: { ...priv } }
+  };
+  const samePlan = await sync.planClassSync({
+    rawEvents,
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    apiCall: async () => ({ items: [existingEv] })
+  });
+  assert.deepEqual(samePlan.counts, { created: 0, updated: 0, unchanged: 1, deleted: 0 });
+
+  const editedPlan = await sync.planClassSync({
+    rawEvents: [{ ...rawEvents[0], body: { ...rawEvents[0].body, location: 'F309', description: 'New note' } }],
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    apiCall: async () => ({ items: [{ ...existingEv, description: longDesc + '\nuser edit' }] })
+  });
+  assert.equal(editedPlan.patch[0].body.description, undefined);
+  assert.equal(editedPlan.breakdown.note, 0);
+  assert.equal(editedPlan.breakdown.room, 1);
+
+  // Legacy v1: marker remains compatible: matching description updates to v2: on change, user edit is preserved.
+  const legacyShort = 'Old short note';
+  const legacyKey = '501042|Short|G1|2026-11-09T06:50:00|2026-11-09T09:20:00';
+  const legacyEv = {
+    ...existingEv,
+    id: 'gcal_v1',
+    description: legacyShort,
+    extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class', tdtuKey: legacyKey, tdtuDescription: 'v1:' + legacyShort } }
+  };
+  const legacyEdited = await sync.planClassSync({
+    rawEvents: [{ key: legacyKey, body: { ...rawEvents[0].body, location: 'F309', description: 'Updated note' } }],
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    apiCall: async () => ({ items: [{ ...legacyEv, description: legacyShort + '\nuser edit' }] })
+  });
+  assert.equal(legacyEdited.patch[0].body.description, undefined);
+  assert.equal(legacyEdited.breakdown.note, 0);
+
+  const legacyUpdated = await sync.planClassSync({
+    rawEvents: [{ key: legacyKey, body: { ...rawEvents[0].body, description: 'Updated note' } }],
+    rawRange: { from: '2026-11-09', to: '2026-11-16' },
+    cutoff: '',
+    apiCall: async () => ({ items: [legacyEv] })
+  });
+  assert.equal(legacyUpdated.patch[0].body.description, 'Updated note');
+  assert.match(legacyUpdated.patch[0].body.extendedProperties.private.tdtuDescription, /^v2:[0-9a-f]{64}$/);
+});
+
+test('clearStaleRunningSyncJob does not overwrite a live job started while reading storage', async () => {
+  const { bg, config, shared } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const realFetch = globalThis.fetch;
+  const localData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', language: 'en' },
+    syncJob: { jobId: 'old-stale', kind: 'classes', state: 'running', leaseUntil: Date.now() - 1000 }
+  };
+  let releaseStaleRead;
+  let staleReadStarted = false;
+  mockChrome.storage.local = {
+    get: async keys => {
+      if (keys === 'syncJob' && !staleReadStarted) {
+        staleReadStarted = true;
+        await new Promise(r => { releaseStaleRead = r; });
+        return { syncJob: { jobId: 'old-stale', kind: 'classes', state: 'running' } };
+      }
+      if (typeof keys === 'string') return { [keys]: localData[keys] };
+      const list = Array.isArray(keys) ? keys : Object.keys(keys || localData);
+      return Object.fromEntries(list.map(k => [k, localData[k]]));
+    },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async () => ({ cachedAuth: { token: 'tok', clientId: '12345-test.apps.googleusercontent.com', expiresAt: Date.now() + 60000, scopes: [config.SCOPE] } }),
+    set: async () => {},
+    remove: async () => {}
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({ items: [] }), { status: 200 });
+  shared.applyRawSettings(localData.settings);
+
+  try {
+    getListeners().startupListener?.();
+    await new Promise(r => setTimeout(r, 10));
+    const started = await new Promise(resolve => {
+      getListeners().messageListener(
+        {
+          type: 'sync:start',
+          jobId: 'live-job',
+          kind: 'classWeek',
+          range: { from: '2026-11-09', to: '2026-11-16' },
+          events: []
+        },
+        { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+        resolve
+      );
+    });
+    assert.equal(started.started, true);
+    releaseStaleRead?.();
+    await new Promise(r => setTimeout(r, 25));
+    assert.notEqual(localData.syncJob?.error, 'Worker restarted');
+    assert.notEqual(localData.syncJob?.jobId, 'old-stale');
+    void bg;
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('tdtu:login aborts in-flight activeApiCollections when switching accounts', async () => {
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const realFetch = globalThis.fetch;
+  const localData = { tdtuDeviceId: 'dev-switch-abort' };
+  const sessionData = {
+    tdtuApiSession: { token: 'tok-a', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 }
+  };
+  mockChrome.storage.local = {
+    get: async keys => typeof keys === 'string' ? { [keys]: localData[keys] } : { ...localData },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async keys => typeof keys === 'string' ? { [keys]: sessionData[keys] } : { ...sessionData },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+
+  let aborted = false;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('login/checklogin')) {
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-b', username: '52200999' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response(JSON.stringify({ sinhVien: { MSSV: '52200999', HoTen: 'B', LopCN2: '' } }), { status: 200 });
+    }
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      }, { once: true });
+    });
+  };
+
+  try {
+    const collectPromise = new Promise(resolve => {
+      getListeners().messageListener(
+        { type: 'tdtu:collect-weeks', requestId: 'req-a', count: 1 },
+        { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+        resolve
+      );
+    });
+    await new Promise(r => setTimeout(r, 15));
+    const loginRes = await new Promise(resolve => {
+      getListeners().messageListener(
+        { type: 'tdtu:login', username: '52200999', password: 'pw2' },
+        { id: 'ext1', url: 'chrome-extension://ext1/popup.html' },
+        resolve
+      );
+    });
+    assert.equal(loginRes.ok, true);
+    const collectRes = await collectPromise;
+    assert.equal(aborted, true, 'account switch must abort in-flight collection');
+    assert.equal(collectRes.ok, false);
+    assert.equal(collectRes.code, 'ABORTED');
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('executePurgeSyncedEvents survives mid-purge 401 retry after an earlier DELETE returned 404', async () => {
+  const { bg, config, shared } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const realFetch = globalThis.fetch;
+  const localData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en', upcomingOnly: false }
+  };
+  const sessionData = {
+    cachedAuth: { token: 'tok-1', clientId: '12345-test.apps.googleusercontent.com', expiresAt: Date.now() + 60000, scopes: [config.SCOPE] }
+  };
+  mockChrome.storage.local = {
+    get: async keys => typeof keys === 'string' ? { [keys]: localData[keys] } : { ...localData },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async keys => typeof keys === 'string' ? { [keys]: sessionData[keys] } : { ...sessionData },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  shared.applyRawSettings(localData.settings);
+
+  const prevLaunch = mockChrome.identity.launchWebAuthFlow;
+  const prevRedirect = mockChrome.identity.getRedirectURL;
+  mockChrome.identity.getRedirectURL = () => 'https://ext1.chromiumapp.org/';
+  mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+    const state = new URL(url).searchParams.get('state');
+    return `https://ext1.chromiumapp.org/#access_token=tok-2&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+  };
+
+  let hit401 = false;
+  let goneEv1 = false;
+  const ev1 = { id: 'tdtu' + 'a'.repeat(40), status: 'confirmed', start: { dateTime: '2026-12-21T07:00:00+07:00' }, extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class' } } };
+  const ev2 = { id: 'tdtu' + 'b'.repeat(40), status: 'confirmed', start: { dateTime: '2026-12-22T07:00:00+07:00' }, extendedProperties: { private: { tdtuApp: 'schedule-exporter', tdtuKind: 'class' } } };
+  const remaining = new Map([[ev1.id, ev1], [ev2.id, ev2]]);
+
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'GET') {
+      return new Response(JSON.stringify({ items: [...remaining.values()] }), { status: 200 });
+    }
+    if (init?.method === 'DELETE') {
+      if (url.endsWith('/' + ev1.id) && !goneEv1) {
+        goneEv1 = true;
+        remaining.delete(ev1.id);
+        return new Response('', { status: 404 });
+      }
+      if (url.endsWith('/' + ev2.id) && !hit401) {
+        hit401 = true;
+        return new Response('', { status: 401 });
+      }
+      const id = url.split('/').pop();
+      remaining.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    return new Response('', { status: 404 });
+  };
+
+  try {
+    const res = await bg.executePurgeSyncedEvents({
+      scope: 'all',
+      kind: 'class',
+      perCalendar: [{ calendarId: 'primary', eventIds: [ev1.id, ev2.id] }]
+    });
+    assert.equal(res.deleted, 1);
+    assert.equal(remaining.size, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.identity.launchWebAuthFlow = prevLaunch;
+    mockChrome.identity.getRedirectURL = prevRedirect;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('runSyncJob preserves created count accurately across a mid-chunk 401 retry', async () => {
+  const { bg, config, shared } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const realFetch = globalThis.fetch;
+  const localData = {
+    settings: { clientId: '12345-test.apps.googleusercontent.com', calendarId: 'primary', language: 'en', upcomingOnly: false }
+  };
+  const sessionData = {
+    cachedAuth: { token: 'tok-1', clientId: '12345-test.apps.googleusercontent.com', expiresAt: Date.now() + 60000, scopes: [config.SCOPE] }
+  };
+  mockChrome.storage.local = {
+    get: async keys => typeof keys === 'string' ? { [keys]: localData[keys] } : { ...localData },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async keys => typeof keys === 'string' ? { [keys]: sessionData[keys] } : { ...sessionData },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  shared.applyRawSettings(localData.settings);
+
+  const prevLaunch = mockChrome.identity.launchWebAuthFlow;
+  const prevRedirect = mockChrome.identity.getRedirectURL;
+  mockChrome.identity.getRedirectURL = () => 'https://ext1.chromiumapp.org/';
+  mockChrome.identity.launchWebAuthFlow = async ({ url }) => {
+    const state = new URL(url).searchParams.get('state');
+    return `https://ext1.chromiumapp.org/#access_token=tok-2&token_type=Bearer&expires_in=3600&scope=${encodeURIComponent(config.SCOPE)}&state=${state}`;
+  };
+
+  const serverEvents = new Map();
+  let postAttempts = 0;
+  let triggered401 = false;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === 'GET') {
+      return new Response(JSON.stringify({ items: [...serverEvents.values()] }), { status: 200 });
+    }
+    if (init?.method === 'POST') {
+      postAttempts++;
+      const body = JSON.parse(init.body);
+      if (postAttempts === 2 && !triggered401) {
+        triggered401 = true;
+        return new Response('', { status: 401 });
+      }
+      serverEvents.set(body.id, { ...body, status: 'confirmed' });
+      return new Response(JSON.stringify({ ...body, status: 'confirmed' }), { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  };
+
+  try {
+    const events = [1, 2, 3].map(n => {
+      const s = String(6 + n).padStart(2, '0');
+      const e = String(7 + n).padStart(2, '0');
+      return {
+        key: `50104${n}|Mon ${n}|G1|2026-11-09T${s}:00:00|2026-11-09T${e}:00:00`,
+        body: {
+          summary: `Mon ${n}`,
+          colorId: '1',
+          start: { dateTime: `2026-11-09T${s}:00:00` },
+          end: { dateTime: `2026-11-09T${e}:00:00` }
+        }
+      };
+    });
+    const res = await bg.runSyncJob('job-midchunk-401', {
+      kind: 'classWeek',
+      range: { from: '2026-11-09', to: '2026-11-16' },
+      events
+    });
+    assert.equal(triggered401, true);
+    assert.equal(res.created, 3);
+    assert.equal(res.unchanged, 0);
+    assert.equal(serverEvents.size, 3);
+  } finally {
+    globalThis.fetch = realFetch;
+    mockChrome.identity.launchWebAuthFlow = prevLaunch;
+    mockChrome.identity.getRedirectURL = prevRedirect;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+  }
+});
+
+test('runCheckScheduleFreshness skips during active recheck and preserves changes alert', async () => {
+  const { bg, shared } = await modPromise;
+  const prevLocal = mockChrome.storage.local;
+  const prevSession = mockChrome.storage.session;
+  const prevBadge = mockChrome.action.setBadgeText;
+  const realFetch = globalThis.fetch;
+  let badge = '!';
+  const localData = {
+    tdtuDeviceId: 'dev-freshness-skip',
+    settings: {
+      clientId: '12345-test.apps.googleusercontent.com',
+      language: 'en',
+      freshnessDays: 7,
+      autoRecheckHours: 6
+    },
+    cachedSchedule: { updatedAt: Date.now(), classes: [], exams: [] },
+    scheduleAlert: { kind: 'changes', total: 2, summary: '2 changes', ts: Date.now() }
+  };
+  const sessionData = {
+    tdtuApiSession: { token: 'tok-recheck', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 }
+  };
+  mockChrome.storage.local = {
+    get: async keys => typeof keys === 'string' ? { [keys]: localData[keys] } : { ...localData },
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  mockChrome.storage.session = {
+    get: async keys => typeof keys === 'string' ? { [keys]: sessionData[keys] } : { ...sessionData },
+    set: async obj => Object.assign(sessionData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete sessionData[k]; }
+  };
+  mockChrome.action.setBadgeText = ({ text }) => { badge = text; };
+  shared.applyRawSettings(localData.settings);
+
+  let releaseRecheck;
+  const recheckGate = new Promise(r => { releaseRecheck = r; });
+  globalThis.fetch = async () => {
+    await recheckGate;
+    return new Response(JSON.stringify({ lstTerm: [], lstTuanHoc: [] }), { status: 200 });
+  };
+
+  try {
+    const res = await bg.checkScheduleFreshness(Date.now());
+    assert.equal(res.kind, 'changes');
+    assert.equal(localData.scheduleAlert?.kind, 'changes');
+    assert.equal(badge, '!');
+
+    const recheckPromise = bg.runSilentRecheck({ force: true });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(bg.isRecheckInFlight(), true);
+    const skippedRes = await bg.checkScheduleFreshness(Date.now());
+    assert.equal(skippedRes.skipped, 'recheck_in_flight');
+    releaseRecheck();
+    await recheckPromise;
+  } finally {
+    releaseRecheck?.();
+    globalThis.fetch = realFetch;
+    mockChrome.storage.local = prevLocal;
+    mockChrome.storage.session = prevSession;
+    mockChrome.action.setBadgeText = prevBadge;
+  }
+});
+

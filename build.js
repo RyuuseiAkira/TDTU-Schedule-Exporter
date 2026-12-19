@@ -154,12 +154,18 @@ function writeZipArchive(sourceDir, outZipPath) {
   fs.writeFileSync(outZipPath, Buffer.concat([...localParts, centralBuf, eocd]));
 }
 
+const EXTERNAL_REF_RE = /^(?:https?:)?\/\//i;
+
 function verify(out, manifest) {
   const errors = [];
   const manifestRefs = [];
   (manifest.background.scripts || []).forEach(s => manifestRefs.push(s));
   if (manifest.background.service_worker) manifestRefs.push(manifest.background.service_worker);
   if (manifest.action && manifest.action.default_popup) manifestRefs.push(manifest.action.default_popup);
+  if (manifest.action && manifest.action.default_icon) {
+    if (typeof manifest.action.default_icon === 'string') manifestRefs.push(manifest.action.default_icon);
+    else Object.values(manifest.action.default_icon).forEach(i => manifestRefs.push(i));
+  }
   if (manifest.options_ui && manifest.options_ui.page) manifestRefs.push(manifest.options_ui.page);
   Object.values(manifest.icons || {}).forEach(i => manifestRefs.push(i));
   for (const r of manifestRefs) {
@@ -173,14 +179,15 @@ function verify(out, manifest) {
 
     if (file.endsWith('.html')) {
       const html = fs.readFileSync(file, 'utf8');
-      if (/<script\b(?![^>]*\bsrc=)/i.test(html)) {
+      const strippedHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+      if (/<script\b(?![^>]*\bsrc\s*=)/i.test(strippedHtml)) {
         errors.push(`CSP violation in ${rel}: inline <script> block without src=`);
       }
-      if (/\son[a-z]+\s*=/i.test(html)) {
+      if (/<[a-z][^>]*\son[a-z]+\s*=/i.test(strippedHtml)) {
         errors.push(`CSP violation in ${rel}: inline event handler attribute`);
       }
       const expectedVersion = 'v' + manifest.version;
-      const versionMatches = [...html.matchAll(/<span\b[^>]*\bclass="[^"]*\bversion\b[^"]*"[^>]*>([^<]*)<\/span>/gi)];
+      const versionMatches = [...strippedHtml.matchAll(/<span\b[^>]*\bclass=(?:"[^"]*\bversion\b[^"]*"|'[^']*\bversion\b[^']*')[^>]*>([^<]*)<\/span>/gi)];
       if ((rel === 'popup.html' || rel === 'collection.html') && versionMatches.length === 0) {
         errors.push(`missing static <span class="version"> badge in ${rel}`);
       }
@@ -190,19 +197,27 @@ function verify(out, manifest) {
           errors.push(`version badge mismatch in ${rel}: found "${badge}", expected "${expectedVersion}"`);
         }
       }
-      for (const m of html.matchAll(/<(?:script|img)\b[^>]*\bsrc="([^"]+)"/gi)) {
-        const ref = m[1];
-        if (/^https?:\/\//i.test(ref)) {
+      for (const m of strippedHtml.matchAll(/<(?:script|img|iframe|source)\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+        const ref = (m[1] ?? m[2]).trim();
+        if (EXTERNAL_REF_RE.test(ref)) {
           errors.push(`CSP violation in ${rel}: external resource ${ref}`);
         } else if (!ref.startsWith('data:') && !fs.existsSync(path.resolve(dir, ref))) {
           errors.push(`broken HTML src in ${rel}: ${ref}`);
         }
       }
-      for (const m of html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/gi)) {
-        const ref = m[1];
-        if (/^https?:\/\//i.test(ref)) {
+      for (const m of strippedHtml.matchAll(/<object\b[^>]*\bdata\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+        const ref = (m[1] ?? m[2]).trim();
+        if (EXTERNAL_REF_RE.test(ref)) {
+          errors.push(`CSP violation in ${rel}: external object data ${ref}`);
+        } else if (!ref.startsWith('data:') && !fs.existsSync(path.resolve(dir, ref))) {
+          errors.push(`broken HTML object data in ${rel}: ${ref}`);
+        }
+      }
+      for (const m of strippedHtml.matchAll(/<link\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+        const ref = (m[1] ?? m[2]).trim();
+        if (EXTERNAL_REF_RE.test(ref)) {
           errors.push(`CSP violation in ${rel}: external stylesheet/link ${ref}`);
-        } else if (!fs.existsSync(path.resolve(dir, ref))) {
+        } else if (!ref.startsWith('data:') && !fs.existsSync(path.resolve(dir, ref))) {
           errors.push(`broken HTML link in ${rel}: ${ref}`);
         }
       }
@@ -210,10 +225,18 @@ function verify(out, manifest) {
       const css = fs.readFileSync(file, 'utf8');
       for (const m of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)) {
         const ref = m[1].trim();
-        if (/^https?:\/\//i.test(ref)) {
+        if (EXTERNAL_REF_RE.test(ref)) {
           errors.push(`CSP violation in ${rel}: external CSS url(${ref})`);
         } else if (!ref.startsWith('data:') && !ref.startsWith('#') && !fs.existsSync(path.resolve(dir, ref))) {
           errors.push(`broken CSS url in ${rel}: ${ref}`);
+        }
+      }
+      for (const m of css.matchAll(/@import\s+(?:['"]([^'"]+)['"])/gi)) {
+        const ref = m[1].trim();
+        if (EXTERNAL_REF_RE.test(ref)) {
+          errors.push(`CSP violation in ${rel}: external CSS @import ${ref}`);
+        } else if (!ref.startsWith('data:') && !fs.existsSync(path.resolve(dir, ref))) {
+          errors.push(`broken CSS @import in ${rel}: ${ref}`);
         }
       }
     } else if (file.endsWith('.js') || file.endsWith('.mjs')) {
@@ -235,6 +258,9 @@ function verify(out, manifest) {
 }
 
 function build(name, { emitZip = false } = {}) {
+  if (name === 'firefox' && !process.env.TDTU_GECKO_ID) {
+    console.warn(`Warning: TDTU_GECKO_ID is unset; using placeholder Gecko ID "${GECKO_ID}". Set TDTU_GECKO_ID for official releases.`);
+  }
   const out = path.join(DIST, name);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });

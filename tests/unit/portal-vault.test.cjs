@@ -587,3 +587,36 @@ test('v2.1.10 Task 1: defaultVaultStatus returns fresh unconfigured shape and wa
     });
   }
 });
+
+test('markPortalLoginFailed serializes concurrent true/false updates through writeVault', async () => {
+  const { vault } = await modPromise;
+  const localData = {};
+  const keyMap = new Map();
+  let setCalls = 0;
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => {
+      setCalls++;
+      await new Promise(r => setTimeout(r, setCalls === 2 ? 25 : 0));
+      Object.assign(localData, obj);
+    },
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  try {
+    await vault.savePortalCredentials({ studentId: '52200123', password: 'pw' });
+    const rev = localData[vault.VAULT_STORAGE_KEY].iv;
+    await Promise.all([
+      vault.markPortalLoginFailed(true, rev),
+      vault.markPortalLoginFailed(false, rev)
+    ]);
+    assert.equal((await vault.getPortalVaultStatus()).failed, false);
+    assert.equal(localData[vault.VAULT_FAILURE_PREFIX + rev], false);
+  } finally {
+    vault.setVaultKeyStoreForTests(null);
+  }
+});

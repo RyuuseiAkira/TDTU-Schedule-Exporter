@@ -495,9 +495,14 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.locator('#fetchBtn').click();
     await page.locator('#popupSignInPanel').waitFor({ state: 'visible' });
     assert.match(await page.locator('#statusText').innerText(), /Sign in with your TDTU account/);
-    await page.waitForFunction(async () => {
-      const res = await chrome.runtime.sendMessage({ type: 'diagnostics:read' });
-      return Array.isArray(res?.entries) && res.entries.some(e => e.event === 'auth.token-expired');
+    await page.waitForFunction(() => {
+      try {
+        const raw = localStorage.getItem('diagnosticLog');
+        const entries = raw ? JSON.parse(raw) : [];
+        return Array.isArray(entries) && entries.some(e => e.event === 'auth.token-expired');
+      } catch {
+        return false;
+      }
     });
 
     // (c) External tdtu:logout mid-fetch wipes stale schedule and shows signed-out status

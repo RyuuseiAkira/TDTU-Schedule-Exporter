@@ -734,3 +734,107 @@ test('v2.1.10 Task 1: cold-start immediate 401 no-retry, bare false validation, 
   globalThis.fetch = async () => new Response('"' + 'a'.repeat(5 * 1024 * 1024 + 10) + '"', { status: 200 });
   await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR');
 });
+
+test('apiPost aborts instead of silently re-logging in when apiLogout runs during in-flight 401', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const { sessionData } = installMemoryStorage({
+    tdtuDeviceId: 'dev-logout-race',
+    settings: { autoPortalLogin: true }
+  }, {});
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  sessionData.tdtuApiSession = { token: 'tok-old', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+
+  let loginCalls = 0;
+  let release401;
+  const first401 = new Promise(resolve => { release401 = resolve; });
+  globalThis.fetch = async url => {
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-new', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('Login/Logout')) {
+      return new Response('', { status: 200 });
+    }
+    await first401;
+    return new Response('', { status: 401 });
+  };
+
+  try {
+    const req = api.fetchExamTerms();
+    await new Promise(r => setTimeout(r, 15));
+    await api.apiLogout();
+    release401();
+    await assert.rejects(() => req, err => err.code === 'ABORTED');
+    assert.equal(loginCalls, 0, 'must not silently re-login after apiLogout');
+    assert.equal(sessionData.tdtuApiSession, undefined);
+  } finally {
+    vault.setVaultKeyStoreForTests(null);
+  }
+});
+
+test('recoverSession retries once when joined single-flight relogin resolves to the caller failedToken', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const vault = await import('../../lib/portal-vault.mjs');
+  const { sessionData } = installMemoryStorage({
+    tdtuDeviceId: 'dev-relogin-stale',
+    settings: { autoPortalLogin: true }
+  }, {});
+  const keyMap = new Map();
+  vault.setVaultKeyStoreForTests({
+    get: async id => keyMap.get(id) ?? null,
+    set: async (id, val) => { keyMap.set(id, val); },
+    del: async id => { keyMap.delete(id); }
+  });
+  await vault.savePortalCredentials({ studentId: '52200123', password: 'SecretPassword!9' });
+  sessionData.tdtuApiSession = { token: 'tok-a', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+
+  let loginCalls = 0;
+  let releaseFirstLogin;
+  const firstLoginGate = new Promise(r => { releaseFirstLogin = r; });
+  globalThis.fetch = async (url, init) => {
+    const auth = init?.headers?.Authorization || '';
+    if (url.endsWith('login/checklogin')) {
+      loginCalls++;
+      if (loginCalls === 1) {
+        await firstLoginGate;
+        return new Response(JSON.stringify({ login: true, id_token: 'tok-b', username: '52200123' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ login: true, id_token: 'tok-c', username: '52200123' }), { status: 200 });
+    }
+    if (url.endsWith('StudentInfo/GetInfo')) {
+      return new Response('', { status: 500 });
+    }
+    if (auth === 'Bearer tok-a') return new Response('', { status: 401 });
+    if (auth === 'Bearer tok-b') {
+      if (url.endsWith('LichThi/GetListTerm')) {
+        return new Response(JSON.stringify({ ok: 'from-a' }), { status: 200 });
+      }
+      return new Response('', { status: 401 });
+    }
+    if (auth === 'Bearer tok-c') return new Response(JSON.stringify({ ok: 'from-c' }), { status: 200 });
+    return new Response('', { status: 401 });
+  };
+
+  try {
+    const reqA = api.fetchExamTerms();
+    await new Promise(r => setTimeout(r, 15));
+    // Simulate token-b already written while reqA's recovery is finishing; reqB fails with tok-b and joins reqA's reloginPromise.
+    sessionData.tdtuApiSession = { token: 'tok-b', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 2 };
+    const reqB = api.fetchTimetableTerms();
+    await new Promise(r => setTimeout(r, 15));
+    releaseFirstLogin();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    assert.equal(loginCalls, 2, 'reqB must retry recovery once after joined recovery returned tok-b');
+    assert.deepEqual(resA, { ok: 'from-a' });
+    assert.deepEqual(resB, { ok: 'from-c' });
+  } finally {
+    vault.setVaultKeyStoreForTests(null);
+  }
+});

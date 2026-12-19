@@ -355,6 +355,7 @@ function installChromeExtensionMock() {
           return { saved: await recordDiagnostic(msg.event, msg.count) };
         }
         if (msg?.type === 'diagnostics:read') {
+          if (location.pathname !== '/options.html') return undefined;
           const { readDiagnostics } = await import('/lib/diagnostics.mjs');
           return { entries: await readDiagnostics() };
         }

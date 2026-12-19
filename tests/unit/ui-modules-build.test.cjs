@@ -2220,3 +2220,41 @@ test('Popup semester picker exports POPUP_TERM_STATE_KEY, wires #popupTermSelect
   assert.match(bgSource, /POPUP_TERM_STATE_KEY/);
   assert.match(bgSource, /remove\?\.\(\['lastCollection',\s*POPUP_TERM_STATE_KEY\]\)/);
 });
+
+test('documentation current-version references match manifest.json version', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = path.resolve(__dirname, '..', '..');
+  const { version } = require('../../manifest.json');
+  const expected = 'v' + version;
+  for (const doc of ['README.md', 'README.vn.md', 'PRODUCT.md', 'DESIGN.md', 'docs/ARCHITECTURE.md']) {
+    const text = fs.readFileSync(path.join(root, doc), 'utf8');
+    assert(text.includes(expected), `${doc} must reference ${expected}`);
+  }
+});
+
+test('build.js verifies default_icon, single-quoted/protocol-relative refs, HTML comments, CSS @import, and warns when TDTU_GECKO_ID is unset', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = path.resolve(__dirname, '..', '..');
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'tdtu-build-warn-'));
+  try {
+    const res = spawnSync(process.execPath, [path.join(root, 'build.js'), 'firefox'], {
+      cwd: root,
+      env: { ...process.env, TDTU_DIST_DIR: tmpDist, TDTU_GECKO_ID: '' },
+      encoding: 'utf8'
+    });
+    assert.equal(res.status, 0);
+    assert.match(res.stderr, /TDTU_GECKO_ID is unset/);
+
+    const buildSrc = fs.readFileSync(path.join(root, 'build.js'), 'utf8');
+    assert.match(buildSrc, /manifest\.action\.default_icon/);
+    assert.match(buildSrc, /replace\(\/<!--\[\\s\\S\]\*\?-->\/g,\s*''\)/);
+    assert.match(buildSrc, /@\s*import|@import/);
+    assert.match(buildSrc, /\(\?:https\?:\)\?\\\/\\\//);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
+});

@@ -46,10 +46,18 @@ function isSyncBusy() {
   return Boolean(activeJob || previewInFlight || isRecheckInFlight());
 }
 
+function abortActiveApiCollections() {
+  for (const controller of activeApiCollections.values()) {
+    controller.abort();
+  }
+  activeApiCollections.clear();
+}
+
 async function clearStaleRunningSyncJob() {
   if (activeJob) return;
   try {
     const stored = await ext.storage?.local?.get?.('syncJob');
+    if (activeJob) return;
     const job = stored?.syncJob;
     if (job?.state !== 'running') return;
     const msg = tr('common.errorPrefix', { msg: 'Worker restarted' });
@@ -106,6 +114,7 @@ export function checkScheduleFreshness(now = Date.now()) {
 }
 
 async function runCheckScheduleFreshness(now = Date.now()) {
+  if (isRecheckInFlight()) return { stale: false, skipped: 'recheck_in_flight' };
   await loadSettings();
   const days = Number(SETTINGS.freshnessDays) || 0;
   const cached = await loadCachedSchedule();
@@ -149,7 +158,7 @@ async function runCheckScheduleFreshness(now = Date.now()) {
     return { stale: true, ...alert };
   }
 
-  await clearScheduleAlert({ cached, now, isBusy: () => Boolean(activeJob) });
+  await clearScheduleAlert({ cached, now, allowedKinds: ['stale', 'exam-tomorrow'], isBusy: () => Boolean(activeJob) });
   return { stale: false };
 }
 
@@ -293,6 +302,9 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
         password: message.password
       });
       const switchedAccount = Boolean(prevSession?.mssv && session?.mssv && prevSession.mssv !== session.mssv);
+      if (switchedAccount) {
+        abortActiveApiCollections();
+      }
       if (!prevSession || switchedAccount) {
         const keysToRemove = switchedAccount ? ['lastCollection', POPUP_TERM_STATE_KEY] : [POPUP_TERM_STATE_KEY];
         await Promise.resolve(ext.storage?.session?.remove?.(keysToRemove)).catch(() => {});
@@ -329,10 +341,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'tdtu:logout') {
     if (!isAllowedSender(sender, ['popup.html', 'collection.html', 'options.html'])) return false;
-    for (const controller of activeApiCollections.values()) {
-      controller.abort();
-    }
-    activeApiCollections.clear();
+    abortActiveApiCollections();
     (async () => {
       await apiLogout().catch(() => {});
       await Promise.resolve(ext.storage?.session?.remove?.(['lastCollection', POPUP_TERM_STATE_KEY])).catch(() => {});
@@ -484,10 +493,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       controller.abort();
       sendResponse({ cancelled: true });
     } else if (!reqId && activeApiCollections.size > 0) {
-      for (const controller of activeApiCollections.values()) {
-        controller.abort();
-      }
-      activeApiCollections.clear();
+      abortActiveApiCollections();
       sendResponse({ cancelled: true });
     } else {
       sendResponse({ cancelled: false });

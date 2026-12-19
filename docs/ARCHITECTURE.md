@@ -1,6 +1,6 @@
-# TDTU Schedule Exporter — Architecture & Internals (v2.1.11 / Schema v6)
+# TDTU Schedule Exporter — Architecture & Internals (v2.1.12 / Schema v6)
 
-This document describes the internal architecture, module dependency layers, TDTU Student Mobile API HTTPS transport & JSON parser, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 credential vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.11`)**.
+This document describes the internal architecture, module dependency layers, TDTU Student Mobile API HTTPS transport & JSON parser, Schema v6 data model, custom template engine, silent background auto-recheck, analytics & `OffscreenCanvas` PNG rendering pipeline, two-phase sync engine, MV3 background protocol, AES-GCM-256 credential vault security design, modern CSS (`light-dark()`, `@layer`, `@container`, `content-visibility: auto`) & native Popover/Dialog/Progress UI primitives, and build/ZIP/test pipeline of **TDTU Schedule Exporter (`v2.1.12`)**.
 
 > **Design constraints:** Pure vanilla ES modules (`*.mjs` / `*.js`), zero bundler, zero runtime npm dependencies, strict MV3 Content Security Policy (`default-src 'none'; script-src 'self'; ... connect-src https://www.googleapis.com https://mobile-api.tdtu.edu.vn`), zero webpage DOM injection, cross-browser compatibility for Chrome/Edge 123+ (`manifest.json:minimum_chrome_version = "123"`) and Firefox 140+ (Firefox Android 142+).
 
@@ -10,7 +10,7 @@ This document describes the internal architecture, module dependency layers, TDT
 
 ```text
 TDTU-Schedule-Exporter/
-├── manifest.json                 # MV3 manifest v2.1.11 (Chrome 123+ base; transformed by build.js for Firefox 140+)
+├── manifest.json                 # MV3 manifest v2.1.12 (Chrome 123+ base; transformed by build.js for Firefox 140+)
 ├── package.json                  # Zero-dep npm scripts (build, build:zip, test, test:e2e, previews)
 ├── build.js                      # Zero-dep packager + HTML/CSS/ESM ref, CSP & version badge verifier
 ├── background.js                 # MV3 ES-module service worker / event page (tdtu:* API, Sync Jobs, Alarms, Commands)
@@ -199,7 +199,7 @@ All user preferences live under `chrome.storage.local.settings` using `SETTINGS_
 - Class dates are pure `'YYYY-MM-DD'` strings (`exactDate`); `normalizeExactDate()` in `lib/shared.mjs` also normalizes legacy millisecond timestamps in `Asia/Ho_Chi_Minh`.
 
 ### Serialized Schedule Cache (`lib/schedule-cache.mjs`)
-- Stores `{ updatedAt, classes, exams }` in `chrome.storage.local.cachedSchedule` (capped at `MAX_CACHED_ITEMS = 400` each, retaining dates from 7 days prior onward).
+- Stores `{ updatedAt, classesUpdatedAt, classRanges, classes, exams }` in `chrome.storage.local.cachedSchedule` (capped at `MAX_CACHED_ITEMS = 400` each, retaining dates from 7 days prior onward).
 - `saveCachedSchedule()` chains all reads/writes through a single `writeChain` promise queue so concurrent writers (e.g., popup load + collection workspace + silent recheck) never overwrite each other. `loadCachedSchedule()` awaits `writeChain` before reading.
 
 ### Pure Analytics (`lib/analytics.mjs`)
@@ -266,7 +266,7 @@ Input Payload
 | Message Type | Allowed Senders | Behavior |
 |---|---|---|
 | `tdtu:session` | `popup.html`, `collection.html`, `options.html` | Returns `{ authenticated, session, vault }` with public session summary only (never raw `id_token`). Optionally validates token via `Login/RefeshValidateToken` when `verify: true`. |
-| `tdtu:login` | `popup.html`, `collection.html`, `options.html` | Runs `apiLogin({ username, password })`, optionally saves encrypted credentials to `portalVault` (`saveToVault: true`, optional `pin`), and returns `{ ok, session, vault }` or `{ ok: false, code, error }`. |
+| `tdtu:login` | `popup.html`, `collection.html`, `options.html` | Runs `apiLogin({ username, password })`, aborts in-flight `activeApiCollections` and clears both `lastCollection` and `popupTermState` on `mssv` switch (clears `popupTermState` on fresh login), optionally saves encrypted credentials to `portalVault` (`saveToVault: true`, optional `pin`) — rolling back via `apiLogout()` if `savePortalCredentials`/`saveSettings` throws — and returns `{ ok, session, vault }` or `{ ok: false, code, error }`. |
 | `tdtu:logout` | `popup.html`, `collection.html`, `options.html` | Aborts all active `tdtu:*` collections, calls `apiLogout()`, and removes `tdtuApiSession`, `lastCollection`, and `popupTermState` from `storage.session`. |
 | `tdtu:collect-weeks` | `popup.html`, `collection.html` | Runs `collectWeeks({ count, startIso, termId, signal })` tracked in `activeApiCollections`, returning `{ ok: true, weeks, portalOptions, session }` or structured auth/API error codes (`AUTH_REQUIRED`, `VAULT_LOCKED`, `VAULT_FAILED`, `ABORTED`, `API_ERROR`). |
 | `tdtu:collect-exams` | `popup.html`, `collection.html` | Runs `collectAllExamTabs({ termId, preferredTerm, signal })` tracked in `activeApiCollections`, returning `{ ok: true, examTabs, portalOptions, session }`. |
@@ -304,10 +304,10 @@ Input Payload
 
 ## 7. AES-GCM-256 Credential Vault Security (`lib/portal-vault.mjs`)
 
-- **Zero plaintext on disk:** Credentials are encrypted with Web Crypto **AES-GCM-256** and a fresh 96-bit (12-byte) IV before saving to `chrome.storage.local.portalVault` (`{ v: 1, mode, iv, ct, studentIdMask, updatedAt, failed }`).
+- **Zero plaintext on disk:** Credentials are encrypted with Web Crypto **AES-GCM-256** and a fresh 96-bit (12-byte) IV before saving to `chrome.storage.local.portalVault` (`{ v: 1, mode, iv, ct, studentIdMask, updatedAt, failed, scopedSessionKey? / keyId? }`). Anti-lockout failure state is persisted per record under `chrome.storage.local['portalVaultFailed:<iv>']`.
 - **Two key modes:**
-  - **`pin` mode:** Derives a 256-bit AES-GCM key via **PBKDF2-SHA256** (`PBKDF2_ITERATIONS = 310000`, 16-byte random salt). The derived raw key bytes are serialized only into RAM (`chrome.storage.session.portalVaultSessionKey`), cleared on browser shutdown or `lockPortalVault()`. Zeroized `Uint8Array` buffers are cleared in `finally` blocks after crypto operations.
-  - **`device` mode (no PIN):** Generates a **non-extractable** (`extractable: false`) AES-GCM-256 `CryptoKey` stored in extension IndexedDB (`tdtu-portal-vault`, object store `keys`, key `device-aes-gcm`).
+  - **`pin` mode:** Derives a 256-bit AES-GCM key via **PBKDF2-SHA256** (`PBKDF2_ITERATIONS = 310000`, 16-byte random salt). The derived raw key bytes are serialized only into RAM (`chrome.storage.session['portalVaultSessionKey:<iv>']` when `scopedSessionKey: true`, falling back to legacy `portalVaultSessionKey`), cleared on browser shutdown or `lockPortalVault()`. Zeroized `Uint8Array` buffers are cleared in `finally` blocks after crypto operations.
+  - **`device` mode (no PIN):** Generates a **non-extractable** (`extractable: false`) AES-GCM-256 `CryptoKey` stored in extension IndexedDB (`tdtu-portal-vault`, object store `keys`, per-record key `device-aes-gcm:<iv>`, falling back to legacy `device-aes-gcm`).
 - **Backup isolation:** `settings.mjs` strips `clientId` and forces `autoPortalLogin = false` on export/import; `portalVault` lives outside `settings` and is wiped by **Restore defaults** (`clearPortalCredentials()`).
 - **Single-attempt anti-lockout fuse & Web Locks:** `reservePortalLogin()` acquires an exclusive `navigator.locks` lease (`tdtu-portal-login`) so concurrent API 401s or background rechecks never fire parallel login attempts. On rejected credentials, `markPortalLoginFailed(true, revision)` pauses auto re-sign-in until resumed in Settings or overwritten by a successful manual sign-in.
 - **Threat model boundary:** Protects stored credentials from casual disk/JSON inspection and (with PIN mode) from disk-only extraction while locked. Once unlocked (or in device auto-unlock mode), code with full access to the active OS user session or browser profile could access session RAM or browser context.

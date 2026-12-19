@@ -498,3 +498,31 @@ test('v7 Final Fix I3: renderTemplate collapses multi-separator empty wrappers a
   const oneEmptyRight = templates.buildTemplateVars({ name: 'Web Dev', code: '501042', room: 'F307', group: '' }, {});
   assert.equal(templates.renderTemplate('({room}, {group})', oneEmptyRight), '(F307)');
 });
+
+test('createSettingsStore.load awaits schema migration write before resolving', async () => {
+  const { settings, config } = await modPromise;
+  const writes = [];
+  let releaseMigrationWrite;
+  const storageArea = {
+    async get() {
+      return { settings: { schemaVersion: 4, language: 'vi', upcomingOnly: true } };
+    },
+    set(obj) {
+      writes.push(obj.settings.schemaVersion);
+      return new Promise(resolve => {
+        releaseMigrationWrite = () => resolve();
+      });
+    }
+  };
+  const store = settings.createSettingsStore(storageArea);
+  let loadResolved = false;
+  const loading = store.load().then(res => { loadResolved = true; return res; });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0], config.SETTINGS_SCHEMA_VERSION);
+  assert.equal(loadResolved, false, 'load() must await the schema migration set()');
+  releaseMigrationWrite();
+  const loaded = await loading;
+  assert.equal(loaded.schemaVersion, config.SETTINGS_SCHEMA_VERSION);
+  assert.equal(loaded.language, 'vi');
+});
