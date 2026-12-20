@@ -8,7 +8,7 @@
 
 Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.0**). Xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
 
-[Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
+[Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar) · [Màn hình E-Ink ESP32-S3](#màn-hình-e-ink-esp32-s3)
 
 Đây là dự án cá nhân, không liên kết với TDTU hoặc Google. Ban đầu lấy cảm hứng từ [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
@@ -269,6 +269,24 @@ Xem tài liệu kiến trúc kỹ thuật, Schema v5, cơ chế đồng bộ, th
 
 GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json` và các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.0.0`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 
+## Màn hình E-Ink ESP32-S3
+
+Firmware độc lập đi kèm (`v2.1.0`, trong thư mục [`firmware/`](firmware/)) giúp hiển thị lịch học và lịch thi TDTU trên màn hình giấy điện tử 4.2" đơn sắc. Thiết bị gọi trực tiếp `mobile-api.tdtu.edu.vn` qua HTTPS đã xác thực — không cần Docker hay máy chủ trung gian.
+
+<p align="center">
+  <img src="docs/agenda-preview.png" alt="Giao diện Agenda đơn sắc 400x300 trên màn hình E-Ink ESP32-S3 hiển thị lịch học và lịch thi TDTU" width="400">
+</p>
+
+- **Linh kiện:** Mạch ESP32-S3-N16R8 (`esp32-s3-devkitc-1`, flash 16 MB QIO / PSRAM 8 MB OPI), màn hình SPI E-Paper 4.2" 400×300 (mặc định `GDEY042T81` / SSD1683 với `GxEPD2_420_GDEY042T81`, hoặc Rev2.1 cũ với `GxEPD2_420`), 8 dây Dupont và cáp dữ liệu USB-C.
+- **Đấu nối SPI mặc định:** `SCK=12`, `MOSI=11`, `CS=10`, `DC=9`, `RST=8`, `BUSY=7`, `VCC=3.3V`, `GND=GND`. Dùng nút `BOOT` có sẵn (`GPIO 0`) và đèn LED RGB WS2812 (`GPIO 48`, hoặc `38` trên một số bản v1.1).
+- **Bắt đầu nhanh:**
+  1. Sao chép `firmware/src/config.example.h` thành `firmware/src/config.h` (nếu dùng Arduino IDE: `firmware/tdtu_eink/config.h`).
+  2. Nạp firmware bằng lệnh `pio run -d firmware -t upload`.
+  3. Kết nối Wi-Fi WPA2 `TDTU-EInk-Setup` (mật khẩu hiển thị trên màn hình), mở `http://192.168.1.1/`, đăng nhập với tên `admin` và cùng mật khẩu 8 ký tự đó.
+  4. Nhấn nhanh `BOOT` để chuyển đổi **Agenda** / **Weekly**, nhấn giữ `BOOT` (`>= 800 ms`, LED xanh dương) để mở Menu cài đặt 12 mục, hoặc giữ `>= 5 s` để mở lại Setup AP.
+
+Xem hướng dẫn chi tiết về đấu nối, cấu hình, giao diện Web, Menu cài đặt, kiểm thử native và Arduino IDE tại **[firmware/README.vn.md](firmware/README.vn.md)** (English: [firmware/README.md](firmware/README.md)).
+
 ## Giấy phép
 
-[MIT](LICENSE). Các phiên bản đầu tiên dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT).
+[MIT](LICENSE) cho extension và mã nguồn `firmware/` của dự án. Các phiên bản extension đầu tiên dựa trên [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT). Bản nhị phân firmware ESP32 đã biên dịch liên kết với `GxEPD2` (GPL-3.0); xem bảng giấy phép đầy đủ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-licensing).

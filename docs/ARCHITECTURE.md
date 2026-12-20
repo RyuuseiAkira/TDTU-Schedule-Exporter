@@ -325,3 +325,148 @@ npm run previews
 # 5. Impeccable static UI/a11y/antipattern detector
 impeccable detect --json popup.html collection.html options.html
 ```
+
+---
+
+## 9. Standalone ESP32-S3 E-Ink Firmware (`firmware/`, v2.1.0)
+
+The companion firmware under `firmware/` is a standalone ESP32-S3 Arduino/PlatformIO application (`v2.1.0`) that fetches classes and exams directly from `https://mobile-api.tdtu.edu.vn/TDT/` over verified HTTPS, caches schedules locally on LittleFS, and renders `400×300` 1-bit **Agenda** and **Weekly** views onto a 4.2" SPI E-Paper panel — no Docker or companion server is required.
+
+### 9.1 File Layout (`firmware/`)
+
+```text
+firmware/
+├── platformio.ini                # ESP32-S3 N16R8 build config (qio_opi, 16MB, lib_deps)
+├── README.md                     # English setup, wiring, Web UI & testing guide
+├── README.vn.md                  # Vietnamese setup, wiring, Web UI & testing guide
+├── src/
+│   ├── config.example.h          # Template configuration (32 #define macros; copy to config.h)
+│   └── main.cpp                  # PlatformIO entry point
+├── tdtu_eink/
+│   ├── tdtu_eink.ino             # Arduino IDE sketch (includes config.h & app.h)
+│   ├── app.h                     # Boot flow, Wi-Fi/NTP, SPI display loop, BOOT ISR, sleep
+│   ├── error_info.h              # Error kinds, overlay copy, retry delay mapping
+│   ├── frame_cache.h             # 1-bit framebuffer FNV-1a fingerprint & partial-streak tracking
+│   ├── menu_input.h              # BOOT gesture classifier & 12-item menu state machine
+│   ├── runtime_config.h          # NVS StoredConfig struct ("runtime-v2") & defaults
+│   ├── schedule_builder.h        # Week expansion, filtering, SleepConfig wakeup calculator
+│   ├── schedule_payload.h        # JSON payload validation & schema constants
+│   ├── schedule_store.h          # Atomic LittleFS /schedule.json v2 read/write & pruning
+│   ├── schedule_view.h           # 400x300 Agenda/Weekly renderer & centered error pill overlay
+│   ├── settings.h                # Setup SoftAP, captive portal, LAN Web UI, NVS persistence
+│   ├── settings_menu.h           # On-device 12-item Settings Menu screen renderer
+│   ├── tdtu_api_client.h         # HTTPS-only POST client, TLS/CA policy, 512 KB BoundedBuffer
+│   ├── tdtu_dates.h              # Pure ISO date & Asia/Ho_Chi_Minh helpers
+│   ├── tdtu_parser.h             # cJSON parsers for terms, timetable, exams, student info
+│   └── tdtu_sync.h               # Multi-step Mobile API sync, dual-major & anti-lockout fuse
+└── tests/
+    └── native.cpp                # 16 host-side C++17 unit tests (linked with -lcjson)
+```
+
+### 9.2 Build & Flash Configuration
+
+- **PlatformIO (`firmware/platformio.ini`):** `[env:esp32-s3]`, `platform = espressif32`, `board = esp32-s3-devkitc-1`, `framework = arduino`, `monitor_speed = 115200`, `board_upload.flash_size = 16MB`, `board_build.partitions = default_16MB.csv`, `board_build.arduino.memory_type = qio_opi`, `build_flags = -DBOARD_HAS_PSRAM -DCORE_DEBUG_LEVEL=1`.
+- **Libraries (`lib_deps`):** `zinggjm/GxEPD2@^1.6.2`, `adafruit/Adafruit GFX Library@^1.11.11`, `olikraus/U8g2_for_Adafruit_GFX@^1.8.0`.
+- **Config files:** Copy `firmware/src/config.example.h` to `firmware/src/config.h` for PlatformIO (`pio run -d firmware -t upload`), or `firmware/tdtu_eink/config.h` for Arduino IDE (QIO flash, 16 MB flash, OPI PSRAM, 16 MB partition scheme with SPIFFS/LittleFS). Note that macros without `#ifndef` guards (`FW_VERSION`, `WIFI_SSID`, `WIFI_PASS`, `WIFI_TIMEOUT_MS`, `FAIL_SLEEP_SEC`, `DEFAULT_SLEEP_SEC`, `MIN_SLEEP_SEC`, `MAX_SLEEP_SEC`, `EPD_WIDTH`, `EPD_HEIGHT`, `EPD_BUF_SIZE`, `EPD_PIN_*`, `EPD_DRIVER_CLASS`) must remain defined in `config.h`.
+
+### 9.3 Hardware & SPI Display Pipeline
+
+| Pin / Function | Macro | Default GPIO | Notes |
+| --- | --- | --- | --- |
+| `SCK` / `CLK` | `EPD_PIN_SCK` | `12` | Hardware SPI clock |
+| `MOSI` / `DIN` | `EPD_PIN_MOSI` | `11` | Hardware SPI MOSI (MISO unused, `-1`) |
+| `CS` | `EPD_PIN_CS` | `10` | SPI chip select |
+| `DC` | `EPD_PIN_DC` | `9` | Data / Command |
+| `RST` | `EPD_PIN_RST` | `8` | Panel reset |
+| `BUSY` | `EPD_PIN_BUSY` | `7` | Panel busy input |
+| `VCC` / `GND` | — | `3.3V` / `GND` | Standard E-Paper power |
+| Onboard `BOOT` | `BOOT_BUTTON_PIN` | `0` | `INPUT_PULLUP`, `CHANGE` ISR |
+| Onboard WS2812 RGB LED | `RGB_LED_PIN` | `48` | `38` on some ESP32-S3-DevKitC-1 v1.1 boards |
+
+- **Panel & framebuffer:** `GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT>` driving `400×300` monochrome (`EPD_BUF_SIZE = 15,000 B`). Default driver is `GxEPD2_420_GDEY042T81` (Waveshare 4.2" Rev2.2 / Good Display `GDEY042T81`, SSD1683); older Rev2.1 (UC8176 / IL0398) panels select `GxEPD2_420`.
+- **SPI lifecycle:** Every draw site calls `SPI.begin(EPD_PIN_SCK, -1, EPD_PIN_MOSI, EPD_PIN_CS);`, initializes with `display.init(115200, !usePartial, 2, false);` (or `true` for forced full draws/setup screen), and tears down with `display.hibernate(); SPI.end();`.
+- **Refresh strategy & power-cut safety:** Skips drawing completely when the rendered framebuffer matches RAM (`panelFrame.frame`) or NVS FNV-1a 64-bit fingerprint (`panel-frame-v1`). Allows up to `MaxPartialStreak = 8` consecutive partial refreshes before forcing a full refresh. Clears the NVS fingerprint before each panel write so a mid-refresh brownout triggers a clean redraw on next boot. After hibernate wake, writes the previous image to controller RAM `0x26` (`writeImageToPrevious`) before issuing partial updates.
+
+### 9.4 Direct TDTU Mobile API Client & TLS/CA Strategy
+
+- **Transport (`tdtu_api_client.h`):** HTTPS-only (`-100` if base URL is not `https://`), `POST`, `application/x-www-form-urlencoded`, `Accept: application/json`, `Accept-Encoding: identity`, `setReuse(false)`, redirects disabled, timeout `API_TIMEOUT_MS` (`15000 ms`, TLS handshake `+2 s`). Responses flow into a PSRAM-preferred `BoundedBuffer` capped at `MaxResponseBytes = 512 KB`.
+- **TLS / CA precedence:**
+  1. `TDTU_API_ROOT_CA` (if non-empty PEM) → `client.setCACert(customCa)`.
+  2. `API_TLS_INSECURE != 0` (explicit opt-in) → `client.setInsecure()` with serial warning.
+  3. Arduino-ESP32 Core `>= 3.1.0` → `client.useBuiltinCACertBundle()` (Mozilla CA bundle).
+  4. Earlier cores (e.g., PlatformIO `espressif32` 6.x) → embedded `kDigiCertGlobalRootG2` (valid until `2038-01-15`, SHA-1 `DF3C24F9BFD666761B268073FE06D1CC8D4F82A4`).
+- **Endpoints (`https://mobile-api.tdtu.edu.vn/TDT/`):**
+  1. `login/checklogin` — sends `username`, `password`, `deviceid`, `model=TDTU-EInk-ESP32`, `systemversion=14`, `devicetype=Android`, `deviceName=TDTU E-Ink ESP32-S3` (no Bearer; request body cleared via `wipeString()`).
+  2. `StudentInfo/GetInfo` — Bearer; best-effort profile & dual-major detection.
+  3. `ThoiKhoaBieu/GetListTerm` — Bearer; returns `terms` and `lstTuanHoc`.
+  4. `ThoiKhoaBieu/GetThoiKhoaBieuV2` — Bearer; `termID`, `year`, `cn` (`"1"` required, `"2"` tolerated on non-401 error). Merges color legend & override weeks, dedupes classes, promotes forward up to `3` regular terms if the active term has no class `>= todayMonday`, and continues forward to fill `weeksToCollect` (`1–12`).
+  5. `LichThi/GetListTerm` — Bearer; best-effort (retains cached exams and flags `partialWarning` on non-401 failure).
+  6. `LichThi/GetLichThi` — Bearer; scans up to `3` forward then `2` backward non-audit terms on fallback.
+  7. `Login/Logout` — Bearer; invoked on `clearCreds` save when Wi-Fi is connected.
+- **401 retry & anti-lockout fuse (`tdtu_sync.h`):** Performs a single re-login on HTTP `401`. Persists `cfgLoginFailed = 1` in NVS when `login/checklogin` returns HTTP `401`, `login: false`, or no `id_token` without `login: true`. If re-login returns a fresh token that still fails with `401` on retry, the firmware clears `apiToken` and returns `AuthFailed` **without** tripping `cfgLoginFailed`. The fuse clears when credentials change in the Web UI or when a forced refresh succeeds.
+
+### 9.5 Storage: NVS (`"eink"`) & LittleFS Cache
+
+**NVS namespace `"eink"`:**
+
+| Key | Type | Purpose |
+| --- | --- | --- |
+| `runtime-v2` | Blob (`StoredConfig`) | `DisplaySettings` (`intervalSec`, `view`, `deepSleep`, `invert`, `rotation`, 8 B), `ssid[33]`, `wifiPass[65]`, `tdtuUser[33]`, `tdtuPass[97]`, `weekOffset` (`0–2`), `fullOnSwitch` (`0–1`), `clockFormat` (`24`/`12`), `ignoreAbsent` (`0–1`), `weeksToCollect` (`1–12`), `loginFailed` (`0–1`), `reserved[2]` |
+| `panel-frame-v1` | `uint64_t` | FNV-1a 64-bit fingerprint of the last drawn panel frame |
+| `apiToken` | `String` | Cached Bearer token |
+| `deviceId` | `String` | RFC 4122 UUID v4 generated via `esp_random()` |
+| `webPassword` | `String` | 32-hex-char random LAN Digest Auth password |
+| `setupAp` | `bool` | Forces Setup AP on next boot when `true` |
+| `fwVer` | `String` | Last synced `FW_VERSION`; triggers a forced refresh on mismatch when `!cfgLoginFailed` |
+
+**LittleFS `/schedule.json` (schema `"v": 2`):**
+- Written atomically via `/schedule.tmp` → `rename`, capped at `256 KB` on read.
+- Prunes weeks, classes, and exams older than `mondayOfIso(now) - 7 days`.
+- Bounds: `MaxStoredClasses = 600`, `MaxExams = 150`, `MaxWeeksTable = 500`, `MaxExpandedClasses = 1500`, `MaxRawItems = 1000`, `MaxTerms = 200`, `MaxTuanLen = 120`, `MaxTokenLen = 8192`.
+
+### 9.6 Control Plane: `BOOT` Button, RGB LED, Menu & Web UI
+
+- **`BOOT` ISR queue (`menu_input.h`, `app.h`):** `25 ms` edge lockout, ignores pulses `< 20 ms`, ISR queue depth `20`.
+  - **Outside menu:** Tap (`20–799 ms`) toggles `Agenda` / `Weekly` and resets `weekOffset = 0` (`partial = !cfgFullOnSwitch`); hold `>= 800 ms` opens Settings Menu on release (LED blue); hold `>= 5000 ms` (`SetupMs`) immediately launches Setup AP.
+  - **Inside menu (`TimeoutMs = 30000 ms` inactivity):** Tap (`20–699 ms`) advances selection (green `35 ms` ack, debounced partial redraw after `180 ms`); hold `>= 700 ms` activates/cycles item; hold `>= 5000 ms` launches Setup AP.
+- **RGB LED (`setRgbLed`, `rgbLedWrite` on Core `>= 3.0.0` else `neopixelWrite`):**
+  - Off `(0,0,0)`: idle, boot, deep sleep, button release
+  - Amber `(24,16,0)`: E-Ink redraw (outside menu) and `Clean screen`
+  - Green `(0,24,0)`: forced API sync (`refreshFrame(true, ...)`)
+  - Blue `(0,0,20)`: `BOOT` held past `holdMs` (`800 ms` / `700 ms`)
+  - Green `(0,16,0)` `35 ms`: menu tap acknowledgement
+  - Red `(24,0,0)`: solid while Setup AP is active; 3 blinks (`150 ms` on / `150 ms` off) after fetch error
+- **12-item Settings Menu (`settings_menu.h`, `menu_input.h`):**
+  1. `Display view` (`Agenda` / `Weekly`) · 2. `Calendar week` (`This week` / `Next week` / `+2 weeks`) · 3. `Sync interval` (`Auto` / `30m` / `1h` / `2h` / `4h` — Web UI accepts `0` or `15–720` min) · 4. `Switch refresh` (`Partial` / `Full`) · 5. `Clock format` (`24h` / `12h`) · 6. `Theme` (`Light` / `Dark`) · 7. `Orientation` (`0 deg` / `180 deg`) · 8. `Deep sleep` (`Off` / `On`) · 9. `Refresh schedule` (`>`) · 10. `Clean screen` (`>`) · 11. `Setup Wi-Fi AP` (`>`) · 12. `Save & Exit` (`Save >` / `>`).
+- **Setup AP vs LAN Web UI (`settings.h`):**
+  - **Setup AP:** Triggered on empty SSID, NVS `setupAp`, `BOOT` hold `>= 5 s`, menu `Setup Wi-Fi AP`, or `POST /ap`. Runs `WIFI_AP` SSID `TDTU-EInk-Setup` with an 8-hex-char random WPA2 `setupPassword` shown on screen, IP/gateway `192.168.1.1/24`, UDP `53` wildcard DNS captive portal (`302 → http://192.168.1.1/`), `SETUP_AP_TIMEOUT_MS = 300000 ms`, and **`BASIC_AUTH`** (realm `"TDTU E-Ink Setup"`, user `admin` / same 8-char `setupPassword`).
+  - **LAN Web UI:** Started on port `80` after Wi-Fi connects; keeps device awake `60 s` on non-timer boot or request activity and prints `[web] http://<ip>/ login=admin password=<settingsPassword>` to Serial. Uses **`DIGEST_AUTH`** (realm `"TDTU E-Ink"`, user `admin` / 32-hex NVS `webPassword`), headers `Cache-Control: no-store` and `X-Frame-Options: DENY`, and 32-hex CSRF `token` validation. Routes: `GET /`, `POST /settings` (`save` / `refresh`), `POST /ap`, `GET /favicon.ico` (`204`).
+
+### 9.7 Smart Wakeups, NTP, Deep Sleep & Error Overlays
+
+- **NTP time (`app.h`):** `VietnamTzOffsetSec = 7 * 3600` (UTC+7, no DST), servers `time.nist.gov`, `pool.ntp.org`, `time.google.com`, `20 s` timeout, `MinValidEpoch = 1700000000`.
+- **Smart wakeup (`schedule_builder.h`):** `SleepConfig` defaults: `dayRefreshSec = 1800`, `examDayRefreshSec = 900`, `nightStartHour = 23`, `nightEndHour = 6`, `minSec = 60`, `maxSec = 28800`. Wakes at the earliest of: next class start/end, session boundary (`06:50, 09:30, 12:45, 15:25, 18:05`), exam start/end (interrupts night quiet window), midnight `+ 5 s`, or `lastSyncEpoch + effectiveApiSyncIntervalSec()`, clamped to `[MIN_SLEEP_SEC, MAX_SLEEP_SEC]` (`60..28800 s`).
+- **Deep sleep:** Disabled by default (`deepSleep = 0`). When enabled (`1`), enters `esp_deep_sleep_start()` after disconnecting Wi-Fi once `!menuState.active`, `!fetchErrorBlink`, `bootLowSince == 0`, `menuPresses.empty()`, and `millis() >= settingsUntil`. On timer wake with `deepSleep == 1`, valid RTC time, fresh cache, and `!fwUpgraded`, Wi-Fi is skipped entirely.
+- **Error overlay pills (`error_info.h`, `schedule_view.h`):** Renders a centered dark pill (`184–336 px` wide) over the cached schedule (or blank paper) and deduplicates redraws across timer wakes via `RTC_DATA_ATTR uint32_t lastErrorSig`. Default retry is `300 s` (`FAIL_SLEEP_SEC`, clamped `[15, 28800]`), except `AuthFailed` (`28800 s`). Covers `WifiOffline`, `NoCredentials`, `AuthFailed`, `TlsRequired`, `ClockSyncFailed`, `HttpTransport` (`-11`, `-1`, other), `HttpStatus` (`>= 500` vs 4xx), `ApiTooLarge`, `ApiError`, `InvalidSchedule`, and `DisplayStorage` (transport-internal codes: `-100` non-HTTPS, `-101` `http.begin` failed, `-102` OOM, `0` incomplete response).
+
+### 9.8 Native Host Tests & Third-Party Licensing
+
+Run the 16 host-side C++17 unit tests in `firmware/tests/native.cpp`:
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Ifirmware/tdtu_eink -I/usr/include/cjson firmware/tests/native.cpp -lcjson -o /tmp/native
+/tmp/native
+```
+
+#### Third-Party Licensing
+
+First-party source files under `firmware/` are licensed under **MIT** (`LICENSE`). Compiled ESP32 firmware binaries link `GxEPD2` (GNU GPL v3), so distributed binaries are subject to **GPL-3.0**.
+
+| Component | `platformio.ini` spec | Author / Source | License |
+| --- | --- | --- | --- |
+| `GxEPD2` | `zinggjm/GxEPD2@^1.6.2` | Jean-Marc Zingg | GNU GPL v3 |
+| `Adafruit GFX Library` | `adafruit/Adafruit GFX Library@^1.11.11` | Adafruit | BSD 3-Clause |
+| `Adafruit BusIO` | transitive via Adafruit GFX | Adafruit | MIT |
+| `U8g2_for_Adafruit_GFX` | `olikraus/U8g2_for_Adafruit_GFX@^1.8.0` | olikraus | BSD 2-Clause (+ U8g2 font notices) |
+| `cJSON` | ESP-IDF / host `-lcjson` | Dave Gamble | MIT |
+| `Arduino-ESP32` / `ESP-IDF` | `espressif32` / `framework = arduino` | Espressif Systems | LGPL-2.1 / Apache-2.0 |

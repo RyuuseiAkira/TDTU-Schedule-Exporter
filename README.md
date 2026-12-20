@@ -8,7 +8,7 @@
 
 A Chrome, Edge, and Firefox extension for TDTU schedules (**v2.1.0**). Export your timetable as a 2x HiDPI printable PNG, ICS calendar file, or CSV spreadsheet, or sync classes and exams to Google Calendar with subject colors, custom templates, smart reminders, silent change monitoring, and conflict detection.
 
-[Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar)
+[Install](#install) · [Get your schedule](#get-your-schedule) · [Sync exams](#sync-exams) · [Google Calendar setup](#connect-google-calendar) · [ESP32-S3 E-Ink Display](#esp32-s3-e-ink-display)
 
 This is a personal project, not affiliated with TDTU or Google. Originally inspired by [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions).
 
@@ -269,6 +269,24 @@ For internal architecture, Schema v5 storage, sync engine mechanics, vault secur
 
 GitHub Actions tests and builds both packages for pull requests and pushes to `main` or `dev`. To release, update the version in `manifest.json` and the HTML `.version` badges (`popup.html`, `collection.html` — verified by `build.js`), then push a matching annotated tag such as `v2.0.0` from `main`. The workflow uses the tag message as release notes and publishes both ZIPs and `SHA256SUMS.txt`.
 
+## ESP32-S3 E-Ink Display
+
+A standalone companion firmware (`v2.1.0`, under [`firmware/`](firmware/)) that displays your TDTU classes and exams on a 4.2" monochrome E-Paper screen. It pulls directly from `mobile-api.tdtu.edu.vn` over verified HTTPS — no Docker or companion server needed.
+
+<p align="center">
+  <img src="docs/agenda-preview.png" alt="400x300 monochrome ESP32-S3 E-Ink Agenda view showing today's TDTU classes and exam summary" width="400">
+</p>
+
+- **Parts:** ESP32-S3-N16R8 board (`esp32-s3-devkitc-1`, 16 MB QIO flash / 8 MB OPI PSRAM), 4.2" 400×300 SPI E-Paper module (`GDEY042T81` / SSD1683 default via `GxEPD2_420_GDEY042T81`, or older Rev2.1 via `GxEPD2_420`), 8 Dupont wires, and a USB-C data cable.
+- **Default SPI wiring:** `SCK=12`, `MOSI=11`, `CS=10`, `DC=9`, `RST=8`, `BUSY=7`, `VCC=3.3V`, `GND=GND`. Uses onboard `BOOT` (`GPIO 0`) and WS2812 RGB LED (`GPIO 48`, or `38` on some v1.1 boards).
+- **Quick start:**
+  1. Copy `firmware/src/config.example.h` to `firmware/src/config.h` (for Arduino IDE: `firmware/tdtu_eink/config.h`).
+  2. Flash with `pio run -d firmware -t upload`.
+  3. Join the WPA2 hotspot `TDTU-EInk-Setup` (password shown on screen), open `http://192.168.1.1/`, and sign in with `admin` and that same 8-character password.
+  4. Tap `BOOT` to switch between **Agenda** and **Weekly** views, hold `BOOT` (`>= 800 ms`, blue LED) for the 12-item Settings Menu, or hold `>= 5 s` to reopen Setup AP.
+
+Full wiring, configuration, Web UI, Settings Menu, native host tests, and Arduino IDE instructions live in **[firmware/README.md](firmware/README.md)**.
+
 ## License
 
-[MIT](LICENSE). Early versions were based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT).
+[MIT](LICENSE) for the extension and first-party `firmware/` source. Early extension versions were based on [MinhQuan06/TDTU-extensions](https://github.com/MinhQuan06/TDTU-extensions) (MIT). Compiled ESP32 firmware binaries link `GxEPD2` (GPL-3.0); see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#third-party-licensing) for the full dependency license table.

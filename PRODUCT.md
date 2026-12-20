@@ -45,7 +45,8 @@ A zero-server, strictly local MV3 extension (`v2.1.0`, Schema v6) built specific
 - Extension source: `manifest.json`, `build.js`, `background.js`, `popup.html`/`.js`, `collection.html`/`.js`, `options.html`/`.js`, `lib/*.mjs`, `lib/locales/*.mjs`, `styles/*.css`.
 - Technical architecture reference: `docs/ARCHITECTURE.md`.
 - Packaged assets: `assets/miku-avatar.svg`, `icons/icon16.png`, `icons/icon48.png`, `icons/icon128.png`.
-- Documentation previews: `docs/images/{popup,collection,settings,calendar-setup}-{en,vi}.png`.
+- Documentation previews: `docs/images/{popup,collection,settings,calendar-setup}-{en,vi}.png`, `docs/agenda-preview.png` (standalone ESP32-S3 E-Ink companion).
+- Companion hardware firmware: standalone ESP32-S3 E-Ink Display (`v2.1.0`, `firmware/`, see [firmware/README.md](firmware/README.md)) pulling classes and exams directly from `mobile-api.tdtu.edu.vn` over verified HTTPS — `400×300` monochrome Agenda and Weekly views controlled via the onboard `BOOT` button and RGB LED indicators (no Docker server required).
 - No commercial claims, user counts, or testimonials exist; none may be fabricated.
 
 ## Product Principles

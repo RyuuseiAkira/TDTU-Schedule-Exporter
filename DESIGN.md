@@ -34,6 +34,10 @@ A single continuous dark teal/aqua working surface across all three extension su
 - **Filters:** cancelled-class (`GV báo vắng`) switch, automatic collection toggle, aligned dark-teal **Weeks to collect** stepper (`1–8`), **Only include today and later** switch, and typed code/keyword hide rules.
 - **Google Calendar & Backup:** masked OAuth Client ID with visibility toggle, Calendar ID with opt-in **Browse calendars** picker, Redirect URI copy row, collapsible one-time setup guide, and `.json` Export/Import (excluding `clientId` on export).
 
+### 4. Companion ESP32-S3 E-Ink Display (`firmware/`, v2.1.0)
+- Standalone `400×300` 1-bit monochrome E-Paper companion (`15,000 B` framebuffer; preview in [docs/agenda-preview.png](docs/agenda-preview.png), guide in [firmware/README.md](firmware/README.md)) with **Agenda** and **Weekly** views, optional Light/Dark theme inversion, and `0°`/`180°` orientation.
+- Controlled with a single onboard `BOOT` button (`GPIO 0`: tap switches view, hold `>= 800 ms` opens the 12-item on-device Settings Menu, hold `>= 700 ms` inside menu selects, hold `>= 5 s` opens Setup AP) plus WS2812 RGB LED status indicators (`GPIO 48`, or `38` on some v1.1 boards).
+
 ## Interaction Feedback & Motion
 
 - Secondary buttons depress on press; dialogs and status/notice updates replay subtle 150–200ms transitions (`data-feedback`).
