@@ -582,3 +582,37 @@ test('Task 3: foldDiacritics, {shift} template token, language-independent Googl
   assert.equal(scheduleUi.formatShiftBadge({ periodStart: 1, periodEnd: 6 }, 'vi'), 'Ca 1–2');
   assert.equal(scheduleUi.formatShiftBadge({ periodStart: 0, periodEnd: 2 }, 'en'), '');
 });
+
+test('Task 4: academic year/part rollover helpers and defaultSemester settings sanitization/round-trip', async () => {
+  const dates = await import('../../lib/dates.mjs');
+  const { config, settings } = await modPromise;
+
+  assert.equal(dates.inferAcademicStartYear('2026-12-20'), 2026);
+  assert.equal(dates.inferExpectedAcademicPart('2026-12-20'), 1);
+  assert.equal(dates.inferAcademicStartYear('2026-03-15'), 2025);
+  assert.equal(dates.inferExpectedAcademicPart('2026-03-15'), 2);
+  assert.equal(dates.inferAcademicStartYear('2026-07-10'), 2025);
+  assert.equal(dates.inferExpectedAcademicPart('2026-07-10'), 3);
+  assert.equal(dates.inferAcademicStartYear('2026-08-01'), 2026);
+  assert.equal(dates.inferExpectedAcademicPart('2026-08-01'), 1);
+  assert.equal(dates.inferAcademicStartYear('2026-05-31'), 2025);
+  assert.equal(dates.inferExpectedAcademicPart('2026-05-31'), 2);
+  assert.equal(dates.inferAcademicStartYear('2026-06-01'), 2025);
+  assert.equal(dates.inferExpectedAcademicPart('2026-06-01'), 3);
+  assert.equal(dates.inferAcademicStartYear('not-a-date'), null);
+  assert.equal(dates.inferExpectedAcademicPart('2026-02-29'), 0);
+
+  assert.deepEqual(config.DEFAULT_SEMESTER_OPTIONS, ['auto', 'hk1', 'hk2', 'hk3']);
+  assert.equal(config.DEFAULTS.defaultSemester, 'auto');
+
+  for (const valid of ['auto', 'hk1', 'hk2', 'hk3']) {
+    assert.equal(settings.sanitizeSettings({ defaultSemester: valid }).defaultSemester, valid);
+    const exported = settings.buildExportableSettings({ defaultSemester: valid });
+    assert.equal(exported.settings.defaultSemester, valid);
+    const imported = settings.parseImportedSettings(JSON.stringify(exported));
+    assert.equal(imported.defaultSemester, valid);
+  }
+  assert.equal(settings.sanitizeSettings({ defaultSemester: 'hk9' }).defaultSemester, 'auto');
+  assert.equal(settings.sanitizeSettings({ defaultSemester: 123 }).defaultSemester, 'auto');
+  assert.equal(settings.sanitizeSettings({}).defaultSemester, 'auto');
+});

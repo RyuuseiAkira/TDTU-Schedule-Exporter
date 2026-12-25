@@ -65,13 +65,15 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.locator('#weeksToCollect').isDisabled(), false);
     assert.equal(await page.locator('#showPastSemesters').isChecked(), false);
     await page.locator('#showPastSemesters').check();
+    assert.equal(await page.locator('#defaultSemester').inputValue(), 'auto');
+    await page.locator('#defaultSemester').selectOption('hk2');
     await page.locator('#weeksToCollect').fill('16');
     await page.locator('#weeksToCollect').dispatchEvent('input');
     await page.locator('#showRoomHelper').uncheck();
     await page.locator('#freshnessDays').selectOption('3');
     await page.waitForFunction(() => {
       const s = JSON.parse(localStorage.getItem('settings') || '{}');
-      return s.freshnessDays === 3 && s.weeksToCollect === 16 && s.showPastSemesters === true && s.showRoomHelper === false;
+      return s.freshnessDays === 3 && s.weeksToCollect === 16 && s.showPastSemesters === true && s.defaultSemester === 'hk2' && s.showRoomHelper === false;
     });
     const savedV5 = await page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
     assert.equal(savedV5.schemaVersion, 6);
@@ -82,6 +84,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(savedV5.pngTheme, 'light');
     assert.equal(savedV5.weeksToCollect, 16);
     assert.equal(savedV5.showPastSemesters, true);
+    assert.equal(savedV5.defaultSemester, 'hk2');
     assert.equal(savedV5.showRoomHelper, false);
     assert.equal(savedV5.freshnessDays, 3);
     const firstCodeKey = Object.keys(savedV5.subjects)[0];
@@ -254,6 +257,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     const exportedJson = JSON.parse(fs.readFileSync(await exportDl.path(), 'utf8'));
     assert.equal(exportedJson.version, 6);
     assert.equal('clientId' in exportedJson.settings, false);
+    assert.equal(exportedJson.settings.defaultSemester, 'hk2');
     exportedJson.settings.weeksToCollect = 12;
     const importPath = path.join(outDir, 'test-import-v5.json');
     fs.writeFileSync(importPath, JSON.stringify(exportedJson));
@@ -457,6 +461,7 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     await page.waitForFunction(() => /Not configured/.test(document.querySelector('#portalVaultStatus')?.textContent || ''));
     assert.equal(await page.evaluate(() => localStorage.getItem('portalVault')), null);
     assert.equal(await page.locator('#autoPortalLogin').isChecked(), false);
+    assert.equal(await page.locator('#defaultSemester').inputValue(), 'auto');
     assert.equal(await page.locator('#clientId').getAttribute('type'), 'password');
     assert.equal(await page.locator('#toggleClientId').getAttribute('aria-pressed'), 'false');
     assert.equal(await page.locator('#portalPassword').getAttribute('type'), 'password');

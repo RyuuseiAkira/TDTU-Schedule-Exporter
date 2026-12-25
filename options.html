@@ -161,6 +161,18 @@
       </div>
     </div>
     <label class="filter-toggle" for="showPastSemesters"><span><strong data-i18n="settings.showPastSemesters">Show past semesters</strong><small data-i18n="settings.showPastSemestersHint">Include past semesters in the Classes and Exams pickers.</small></span><input type="checkbox" id="showPastSemesters" role="switch"></label>
+    <div class="filter-setting" id="defaultSemesterSetting">
+      <div class="filter-setting-copy">
+        <label for="defaultSemester" data-i18n="settings.defaultSemesterLabel">Default semester</label>
+        <small id="defaultSemesterHint" data-i18n="settings.defaultSemesterHint">Used when Semester is set to Auto; the academic year is detected automatically.</small>
+      </div>
+      <select id="defaultSemester" class="freshness-select" aria-describedby="defaultSemesterHint">
+        <option value="auto" data-i18n="settings.defaultSemesterAuto">Auto (current)</option>
+        <option value="hk1" data-i18n="settings.defaultSemesterHk1">Semester 1 (HK1)</option>
+        <option value="hk2" data-i18n="settings.defaultSemesterHk2">Semester 2 (HK2)</option>
+        <option value="hk3" data-i18n="settings.defaultSemesterHk3">Summer semester (HK Hè)</option>
+      </select>
+    </div>
     <div class="filter-setting" id="weeksSetting">
       <div class="filter-setting-copy">
         <label for="weeksToCollect" data-i18n="settings.weeksLabel">Weeks to collect</label>

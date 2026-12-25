@@ -452,16 +452,20 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     const reqId = String(message.requestId || nextId('collect'));
     runTrackedApiCollection(
       reqId,
-      async ({ signal, onPortalOptions }) => ({
-        weeks: await collectWeeks({
-          count: message.count,
-          startIso: message.startIso ?? null,
-          termId: message.termId ?? null,
-          onPortalOptions,
-          signal,
-          silent: false
-        })
-      }),
+      async ({ signal, onPortalOptions }) => {
+        await loadSettings();
+        return {
+          weeks: await collectWeeks({
+            count: message.count,
+            startIso: message.startIso ?? null,
+            termId: message.termId ?? null,
+            defaultSemester: SETTINGS.defaultSemester || 'auto',
+            onPortalOptions,
+            signal,
+            silent: false
+          })
+        };
+      },
       tr('collection.readFailed'),
       sendResponse
     );
@@ -472,15 +476,19 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     const reqId = String(message.requestId || nextId('exams'));
     runTrackedApiCollection(
       reqId,
-      async ({ signal, onPortalOptions }) => ({
-        examTabs: await collectAllExamTabs({
-          termId: message.termId ?? null,
-          preferredTerm: message.preferredTerm ?? null,
-          onPortalOptions,
-          signal,
-          silent: false
-        })
-      }),
+      async ({ signal, onPortalOptions }) => {
+        await loadSettings();
+        return {
+          examTabs: await collectAllExamTabs({
+            termId: message.termId ?? null,
+            preferredTerm: message.preferredTerm ?? null,
+            defaultSemester: SETTINGS.defaultSemester || 'auto',
+            onPortalOptions,
+            signal,
+            silent: false
+          })
+        };
+      },
       tr('collection.examReadFailed'),
       sendResponse
     );
