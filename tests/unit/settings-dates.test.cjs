@@ -203,6 +203,8 @@ test('typed filters distinguish exact codes from name keywords and preserve lega
   assert.equal(shared.matchesFilter(cls, { type: 'name', match: 'NHÓM 5' }), true);
   assert.equal(shared.matchesFilter(cls, { match: 'sinh hoạt' }), true);
   assert.equal(shared.matchesFilter(cls, { match: '01' }), false);
+  assert.equal(shared.matchesFilter({ name: 'Phương pháp lập trình' }, { match: 'lap trinh', type: 'name' }), true);
+  assert.equal(shared.matchesFilter({ name: 'Đồ họa máy tính' }, { match: 'do hoa', type: 'name' }), true);
 });
 
 test('v5: Schema sanitizes subject notes, skippedSessions (+30d auto-prune & cap), freshnessDays, showRoomHelper', async () => {
@@ -525,4 +527,58 @@ test('createSettingsStore.load awaits schema migration write before resolving', 
   const loaded = await loading;
   assert.equal(loaded.schemaVersion, config.SETTINGS_SCHEMA_VERSION);
   assert.equal(loaded.language, 'vi');
+});
+
+test('Task 3: foldDiacritics, {shift} template token, language-independent Google events, and bilingual UI room/shift helpers', async () => {
+  const dates = await import('../../lib/dates.mjs');
+  const templates = await import('../../lib/templates.mjs');
+  const { shared, exp, scheduleUi, settings } = await modPromise;
+
+  assert.equal(dates.foldDiacritics('Đồ họa máy tính'), 'Do hoa may tinh');
+  assert.equal(dates.foldDiacritics('đường dẫn'), 'duong dan');
+  assert(templates.TITLE_TOKENS.includes('{shift}'));
+  assert(templates.DESCRIPTION_TOKENS.includes('{shift}'));
+
+  const singleShiftCls = {
+    code: '501042', name: 'Phương pháp lập trình', engName: 'Programming Methodology',
+    group: 'Nhóm 5', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09'
+  };
+  const multiShiftCls = { ...singleShiftCls, periodStart: 1, periodEnd: 6 };
+  const examItem = { code: '501042', name: 'Thi PPLT', room: 'A001', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00' };
+
+  const singleVars = templates.buildTemplateVars(singleShiftCls, { showRoomHelper: true });
+  const multiVars = templates.buildTemplateVars(multiShiftCls, { showRoomHelper: true });
+  const examVars = templates.buildTemplateVars(examItem, { showRoomHelper: true });
+
+  assert.equal(templates.renderTemplate('{shift} · {name}', singleVars), 'Ca 1 · Phương pháp lập trình');
+  assert.equal(templates.renderTemplate('{shift} | {roomHelper}', multiVars), 'Ca 1–2 | Bldg F · Fl 3');
+  assert.equal(templates.renderTemplate('{shift} · {name}', examVars), 'Thi PPLT');
+
+  // Review Focus #2: changing UI language must keep buildGoogleEvents byte-identical even with {shift} + {roomHelper}
+  const tplBase = {
+    titleFormat: 'custom',
+    titleTemplate: '{shift} · {name}',
+    descriptionTemplate: '{shift} | {roomHelper} | {periods}',
+    showRoomHelper: true
+  };
+  const enSettings = settings.sanitizeSettings({ ...tplBase, language: 'en' });
+  const viSettings = settings.sanitizeSettings({ ...tplBase, language: 'vi' });
+  assert.equal(
+    JSON.stringify(exp.buildGoogleEvents([singleShiftCls], viSettings)),
+    JSON.stringify(exp.buildGoogleEvents([singleShiftCls], enSettings))
+  );
+  assert.equal(shared.buildDescription(singleShiftCls, viSettings), 'Ca 1 | Bldg F · Fl 3 | P1–P3');
+
+  // Bilingual UI room hints and shift badges
+  assert.deepEqual(scheduleUi.formatRoomText('F307', true, 'en'), { text: 'F307', hint: 'Bldg F · Fl 3' });
+  assert.deepEqual(scheduleUi.formatRoomText('F307', true, 'vi'), { text: 'F307', hint: 'Tòa F · Tầng 3' });
+  assert.deepEqual(scheduleUi.formatRoomText('A001', true, 'en'), { text: 'A001', hint: 'Bldg A · Fl G' });
+  assert.deepEqual(scheduleUi.formatRoomText('A001', true, 'vi'), { text: 'A001', hint: 'Tòa A · Trệt' });
+  assert.deepEqual(scheduleUi.formatRoomText('Zoom Online', true, 'vi'), { text: 'Zoom Online', hint: '' });
+
+  assert.equal(scheduleUi.formatShiftBadge({ periodStart: 1, periodEnd: 3 }, 'en'), 'Shift 1');
+  assert.equal(scheduleUi.formatShiftBadge({ periodStart: 1, periodEnd: 3 }, 'vi'), 'Ca 1');
+  assert.equal(scheduleUi.formatShiftBadge({ periodStart: 1, periodEnd: 6 }, 'en'), 'Shift 1–2');
+  assert.equal(scheduleUi.formatShiftBadge({ periodStart: 1, periodEnd: 6 }, 'vi'), 'Ca 1–2');
+  assert.equal(scheduleUi.formatShiftBadge({ periodStart: 0, periodEnd: 2 }, 'en'), '');
 });

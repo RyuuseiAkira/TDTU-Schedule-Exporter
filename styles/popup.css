@@ -249,6 +249,21 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .up-next-meta .badge.shift {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: var(--accent-soft-bg);
+    border: 1px solid var(--border-strong);
+    color: var(--accent-soft-ink);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
   .up-next-room {
     padding: 1px 7px;
     border-radius: 6px;
@@ -1236,6 +1251,21 @@
         align-items: center;
         gap: 4px;
         color: var(--warn-ink);
+      }
+
+      &.shift {
+        display: inline-flex;
+        align-items: center;
+        color: var(--accent-soft-ink);
+        background: var(--accent-soft-bg);
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
       }
 
       &.subject-note {

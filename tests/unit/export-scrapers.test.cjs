@@ -135,10 +135,26 @@ test('v4: per-subject reminder overrides global class/exam reminders and preserv
 
 test('v5: parseRoomInfo + buildDescription append personal subject note and room helper', async () => {
   const { analytics, shared, settings, exp } = await modPromise;
-  assert.deepEqual(analytics.parseRoomInfo('F307'), { building: 'F', floor: '3', online: false, label: 'Bldg F · Fl 3' });
-  assert.deepEqual(analytics.parseRoomInfo('A0702'), { building: 'A', floor: '7', online: false, label: 'Bldg A · Fl 7' });
-  assert.deepEqual(analytics.parseRoomInfo('E0201'), { building: 'E', floor: '2', online: false, label: 'Bldg E · Fl 2' });
-  assert.deepEqual(analytics.parseRoomInfo('Zoom Online'), { building: '', floor: '', online: true, label: 'Online' });
+  assert.deepEqual(analytics.parseRoomInfo('F307'), {
+    building: 'F', floor: '3', online: false,
+    label: 'Bldg F · Fl 3', labelEn: 'Bldg F · Fl 3', labelVi: 'Tòa F · Tầng 3'
+  });
+  assert.deepEqual(analytics.parseRoomInfo('A001'), {
+    building: 'A', floor: 'G', online: false,
+    label: 'Bldg A · Fl G', labelEn: 'Bldg A · Fl G', labelVi: 'Tòa A · Trệt'
+  });
+  assert.deepEqual(analytics.parseRoomInfo('A0702'), {
+    building: 'A', floor: '7', online: false,
+    label: 'Bldg A · Fl 7', labelEn: 'Bldg A · Fl 7', labelVi: 'Tòa A · Tầng 7'
+  });
+  assert.deepEqual(analytics.parseRoomInfo('E0201'), {
+    building: 'E', floor: '2', online: false,
+    label: 'Bldg E · Fl 2', labelEn: 'Bldg E · Fl 2', labelVi: 'Tòa E · Tầng 2'
+  });
+  assert.deepEqual(analytics.parseRoomInfo('Zoom Online'), {
+    building: '', floor: '', online: true,
+    label: 'Online', labelEn: 'Online', labelVi: 'Online'
+  });
   assert.equal(analytics.parseRoomInfo('Stadium Field'), null);
   assert.equal(analytics.parseRoomInfo(''), null);
 

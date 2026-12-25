@@ -637,3 +637,49 @@ test('Task 2: findExamOverlaps detects overlapping exams, ignores adjacent/black
   assert.equal(cached.exams[0].seat.length, 24);
   assert.ok(cached.exams[0].seat.startsWith('14-'));
 });
+
+test('Task 3: shiftForPeriod, shiftRangeForClass, and formatShiftCanonical follow TDTU 5-shift model and re-export from analytics.mjs', async () => {
+  const { analytics } = await modPromise;
+  const dates = await import('../../lib/dates.mjs');
+
+  assert.equal(analytics.shiftForPeriod, dates.shiftForPeriod);
+  assert.equal(analytics.shiftRangeForClass, dates.shiftRangeForClass);
+  assert.equal(analytics.formatShiftCanonical, dates.formatShiftCanonical);
+
+  const expected = {
+    1: 1, 2: 1, 3: 1,
+    4: 2, 5: 2, 6: 2,
+    7: 3, 8: 3, 9: 3,
+    10: 4, 11: 4, 12: 4,
+    13: 5, 14: 5, 15: 5, 16: 5
+  };
+  for (let p = 1; p <= 16; p++) {
+    assert.equal(dates.shiftForPeriod(p), expected[p], `period ${p}`);
+  }
+  assert.equal(dates.shiftForPeriod(0), -1);
+  assert.equal(dates.shiftForPeriod(17), -1);
+  assert.equal(dates.shiftForPeriod(1.5), -1);
+  assert.equal(dates.shiftForPeriod(NaN), -1);
+  assert.equal(dates.shiftForPeriod(null), -1);
+
+  assert.deepEqual(dates.shiftRangeForClass({ periodStart: 1, periodEnd: 3 }), { startShift: 1, endShift: 1 });
+  assert.deepEqual(dates.shiftRangeForClass({ periodStart: 1, periodEnd: 6 }), { startShift: 1, endShift: 2 });
+  assert.deepEqual(dates.shiftRangeForClass({ periodStart: 3, periodEnd: 4 }), { startShift: 1, endShift: 2 });
+  assert.deepEqual(dates.shiftRangeForClass({ periodStart: 13, periodEnd: 16 }), { startShift: 5, endShift: 5 });
+  assert.equal(dates.shiftRangeForClass({ periodStart: 0, periodEnd: 2 }), null);
+  assert.equal(dates.shiftRangeForClass({ periodStart: 1, periodEnd: 17 }), null);
+  assert.equal(dates.shiftRangeForClass({ periodStart: 4, periodEnd: 2 }), null);
+  assert.equal(dates.shiftRangeForClass(null), null);
+
+  assert.equal(dates.formatShiftCanonical(1, 1), 'Ca 1');
+  assert.equal(dates.formatShiftCanonical(1, 2), 'Ca 1–2');
+  assert.equal(dates.formatShiftCanonical(5, 5), 'Ca 5');
+  assert.equal(dates.formatShiftCanonical(0, 1), '');
+
+  const next = analytics.findNextUpcomingSession({
+    classes: [{ name: 'Morning', code: '501042', room: 'F307', dayOfWeek: 1, periodStart: 1, periodEnd: 3, exactDate: '2026-11-09' }],
+    exams: []
+  }, {}, new Date('2026-11-09T06:20:00+07:00'));
+  assert.equal(next.periodStart, 1);
+  assert.equal(next.periodEnd, 3);
+});
