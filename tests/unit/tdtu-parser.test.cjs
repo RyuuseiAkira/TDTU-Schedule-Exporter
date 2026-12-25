@@ -764,3 +764,83 @@ test('v2.1.10 Task 1: Sunday BeginDate, ISO TZ offsets, C# 0 IDs, parser bounds/
   assert.equal(sessionMod.formatAccountLabel({ fullName: '', mssv: '52200123' }), '52200123');
   assert.equal(sessionMod.formatAccountLabel(null), '');
 });
+
+test('Task 2: hardened classifyScheduleEntry (BaoVang string flags + status/note fields) and normalizeExams fallbacks + seat preservation', async () => {
+  const parser = await import('../../lib/tdtu-parser.mjs');
+
+  // BaoVang truthy strings
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: '1' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'co' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'Có' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'yes' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+
+  // BaoVang falsy strings
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: '0' }), { absent: false, makeup: false, note: '' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'false' }), { absent: false, makeup: false, note: '' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'no' }), { absent: false, makeup: false, note: '' });
+  assert.deepEqual(parser.classifyScheduleEntry({ BaoVang: 'khong' }), { absent: false, makeup: false, note: '' });
+
+  // TrangThai, GhiChu, GhiChuMon checked against word-bounded absent/makeup regexes
+  assert.deepEqual(parser.classifyScheduleEntry({ TrangThai: 'GV báo vắng' }), { absent: true, makeup: false, note: 'GV báo vắng' });
+  assert.deepEqual(parser.classifyScheduleEntry({ GhiChu: 'GV dạy bù' }), { absent: false, makeup: true, note: 'GV dạy bù' });
+  assert.deepEqual(parser.classifyScheduleEntry({ GhiChuMon: 'học bù tuần 10' }), { absent: false, makeup: true, note: 'GV dạy bù' });
+
+  // normalizeExams fallbacks + seat continuity + byte-identical exam.key
+  const tabs = parser.normalizeExams({
+    termId: '20261',
+    termName: 'HK1/2026-2027',
+    items: [
+      {
+        MaMH: '502045',
+        TenMon: 'Software Engineering',
+        NhomThi: '02',
+        PhongThi: 'B204',
+        NgayThi: '2026-12-20T00:00:00',
+        GioBatDau: '07:30',
+        Duration: '90 phút',
+        STT: '14',
+        GhiChu: 'Open book',
+        LoaiKyThi: 'CK'
+      },
+      {
+        MaMH: '502046',
+        TenMon: 'Databases',
+        NhomThi: '01',
+        Room: 'C305',
+        NgayThi: '2026-12-21T00:00:00',
+        GioBatDau: '09:00',
+        Duration: '60',
+        Stt: 7,
+        LoaiKyThi: 'CK'
+      },
+      {
+        MaMH: '502047',
+        TenMon: 'Networks',
+        NhomThi: '01',
+        PhongThi: 'A401',
+        NgayThi: '2026-12-22T00:00:00',
+        GioBatDau: '13:30',
+        Duration: '60',
+        SoBaoDanh: 'SBD-' + '9'.repeat(30),
+        LoaiKyThi: 'CK'
+      }
+    ]
+  });
+
+  assert.equal(tabs.length, 1);
+  const [ex1, ex2, ex3] = tabs[0].exams;
+  assert.equal(ex1.key, '20261|final|502045|Nhóm 2|1');
+  assert.equal(ex1.name, 'Software Engineering');
+  assert.equal(ex1.room, 'B204');
+  assert.equal(ex1.start, '2026-12-20T07:30:00');
+  assert.equal(ex1.end, '2026-12-20T09:00:00');
+  assert.equal(ex1.seat, '14');
+  assert.equal(ex1.note, 'Open book');
+
+  assert.equal(ex2.room, 'C305');
+  assert.equal(ex2.seat, '7');
+  assert.equal(ex2.key, '20261|final|502046|Nhóm 1|1');
+
+  assert.equal(ex3.seat.length, 24);
+  assert.equal(ex3.key, '20261|final|502047|Nhóm 1|1');
+});

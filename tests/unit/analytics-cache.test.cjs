@@ -555,3 +555,85 @@ test('Round 2 #72-4 & #71-3: summarizeCollectedWeeksDiff and collection-runner s
   await runner.switchMode('exams');
   assert.deepEqual(statuses.at(-1), { type: 'success', msg: i18n.tr('exam.statusReady') });
 });
+
+test('Task 2: findExamOverlaps detects overlapping exams, ignores adjacent/blacklisted/past-cutoff, and cache round-trips exam note/seat', async () => {
+  const { analytics } = await modPromise;
+
+  assert.equal(typeof analytics.findExamOverlaps, 'function');
+  assert.equal(typeof analytics.indexExamOverlaps, 'function');
+
+  const exMorning = { key: 't|final|A||1', name: 'Exam A', code: 'A', start: '2026-12-20T07:30:00', end: '2026-12-20T09:00:00' };
+  const exOverlap = { key: 't|final|B||1', name: 'Exam B', code: 'B', start: '2026-12-20T08:30:00', end: '2026-12-20T10:00:00' };
+  const exAdjacent = { key: 't|final|C||1', name: 'Exam C', code: 'C', start: '2026-12-20T09:00:00', end: '2026-12-20T10:30:00' };
+  const exEarlierDay = { key: 't|final|D||1', name: 'Exam D', code: 'D', start: '2026-12-19T13:30:00', end: '2026-12-19T15:00:00' };
+  const exEarlierDayOv = { key: 't|final|E||1', name: 'Exam E', code: 'E', start: '2026-12-19T14:00:00', end: '2026-12-19T15:30:00' };
+
+  // Strict adjacent check: 07:30-09:00 vs 09:00-10:30 must NOT overlap
+  assert.deepEqual(analytics.findExamOverlaps([exMorning, exAdjacent]), []);
+
+  // Detects overlaps and sorts by dateIso, fromHM, toHM
+  // Note: exOverlap (08:30-10:00) overlaps both exMorning (08:30-09:00) and exAdjacent (09:00-10:00),
+  // while exMorning (07:30-09:00) and exAdjacent (09:00-10:30) do NOT overlap each other.
+  const overlaps = analytics.findExamOverlaps([exMorning, exOverlap, exAdjacent, exEarlierDay, exEarlierDayOv]);
+  assert.equal(overlaps.length, 3);
+  assert.equal(overlaps[0].dateIso, '2026-12-19');
+  assert.equal(overlaps[0].fromHM, '14:00');
+  assert.equal(overlaps[0].toHM, '15:00');
+  assert.equal(overlaps[1].dateIso, '2026-12-20');
+  assert.equal(overlaps[1].fromHM, '08:30');
+  assert.equal(overlaps[1].toHM, '09:00');
+  assert.equal(overlaps[1].a, exMorning);
+  assert.equal(overlaps[1].b, exOverlap);
+  assert.equal(overlaps[2].dateIso, '2026-12-20');
+  assert.equal(overlaps[2].fromHM, '09:00');
+  assert.equal(overlaps[2].toHM, '10:00');
+  assert.equal(overlaps[2].a, exOverlap);
+  assert.equal(overlaps[2].b, exAdjacent);
+
+  const overlapSet = analytics.indexExamOverlaps(overlaps);
+  assert.equal(overlapSet.has(exMorning), true);
+  assert.equal(overlapSet.has(exOverlap), true);
+  assert.equal(overlapSet.has(exAdjacent), true);
+  const isolatedSet = analytics.indexExamOverlaps(analytics.findExamOverlaps([exMorning, exAdjacent]));
+  assert.equal(isolatedSet.size, 0);
+
+  // Respects blacklist and cutoff when settings provided
+  const filteredBySettings = analytics.findExamOverlaps(
+    [exMorning, exOverlap, exEarlierDay, exEarlierDayOv],
+    { blacklist: [{ type: 'code', match: 'B' }] },
+    '2026-12-20'
+  );
+  assert.deepEqual(filteredBySettings, []);
+
+  // saveCachedSchedule + loadCachedSchedule round-trip exam.note and exam.seat with length limits
+  const localData = {};
+  mockChrome.storage.local = {
+    get: async key => ({ [key]: localData[key] }),
+    set: async obj => Object.assign(localData, obj),
+    remove: async keys => { for (const k of [keys].flat()) delete localData[k]; }
+  };
+  const now = new Date('2026-12-18T07:00:00+07:00');
+  await analytics.saveCachedSchedule({
+    exams: [{
+      key: '20261|final|502045|Nhóm 2|1',
+      termId: '20261',
+      name: 'Software Engineering',
+      code: '502045',
+      group: 'Nhóm 2',
+      room: 'B204',
+      note: 'Open book ' + 'x'.repeat(250),
+      seat: '14-' + '9'.repeat(30),
+      start: '2026-12-20T07:30:00',
+      end: '2026-12-20T09:00:00',
+      examKind: 'final'
+    }],
+    now
+  });
+  const cached = await analytics.loadCachedSchedule();
+  assert.equal(cached.exams.length, 1);
+  assert.equal(cached.exams[0].key, '20261|final|502045|Nhóm 2|1');
+  assert.equal(cached.exams[0].note.length, 200);
+  assert.ok(cached.exams[0].note.startsWith('Open book '));
+  assert.equal(cached.exams[0].seat.length, 24);
+  assert.ok(cached.exams[0].seat.startsWith('14-'));
+});
