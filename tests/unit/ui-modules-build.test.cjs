@@ -2260,13 +2260,15 @@ test('build.js verifies default_icon, single-quoted/protocol-relative refs, HTML
 });
 
 test('Task 5: collection-grid createGridInspectPopover omits shift/period rows and hides skipBtn for exams', async () => {
-  const { createGridInspectPopover } = await import('../../lib/collection-grid.mjs');
+  const { createGridInspectPopover, renderExamTimeGrid } = await import('../../lib/collection-grid.mjs');
   const prevDoc = globalThis.document;
   const makeNode = tag => {
     const node = {
       tagName: tag,
       attrs: Object.create(null),
+      dataset: {},
       children: [],
+      get childNodes() { return this.children; },
       style: { setProperty(k, v) { this[k] = String(v); } },
       hidden: false,
       disabled: false,
@@ -2294,6 +2296,12 @@ test('Task 5: collection-grid createGridInspectPopover omits shift/period rows a
     if (!node || typeof node !== 'object') return [];
     const cls = String(node.attrs?.class || '').split(/\s+/).filter(Boolean);
     return [...cls, ...(node.children || []).flatMap(collectClasses)];
+  };
+  const findByClass = (node, cls) => {
+    if (!node || typeof node !== 'object') return [];
+    const tokens = String(node.className || node.attrs?.class || '').split(/\s+/);
+    const hits = tokens.includes(cls) ? [node] : [];
+    return [...hits, ...(node.children || []).flatMap(c => findByClass(c, cls))];
   };
   globalThis.document = {
     createElement: makeNode,
@@ -2331,6 +2339,19 @@ test('Task 5: collection-grid createGridInspectPopover omits shift/period rows a
     assert.match(allText, /Open book/);
     assert.match(allText, /D-2/);
     inspector.destroy();
+
+    // Late exam starting after 22:00 cap (22:15–23:30) must clamp cleanly with positive height inside 0..100%
+    const lateGrid = renderExamTimeGrid(
+      [{ key: 'late', name: 'Late Exam', code: '502044', room: 'A707', start: '2026-12-20T22:15:00', end: '2026-12-20T23:30:00' }],
+      { getSettings: () => ({ showRoomHelper: true, subjects: {} }) }
+    );
+    const lateBlocks = findByClass(lateGrid, 'exam-time-block');
+    assert.equal(lateBlocks.length, 1);
+    const topPct = Number.parseFloat(lateBlocks[0].style.top);
+    const heightPct = Number.parseFloat(lateBlocks[0].style.height);
+    assert(Number.isFinite(topPct) && topPct >= 0 && topPct < 100, `Expected 0 <= top < 100, got ${lateBlocks[0].style.top}`);
+    assert(Number.isFinite(heightPct) && heightPct > 0, `Expected height > 0, got ${lateBlocks[0].style.height}`);
+    assert(topPct + heightPct <= 100.001, `Expected top + height <= 100%, got ${topPct + heightPct}%`);
   } finally {
     globalThis.document = prevDoc;
   }

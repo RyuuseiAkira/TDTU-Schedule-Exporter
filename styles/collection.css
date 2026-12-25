@@ -1972,7 +1972,7 @@
   }
 
   .exam-time-grid {
-    --exam-hour-height: 76px;
+    --exam-hour-height: 88px;
     display: grid;
     grid-template-columns: 58px repeat(7, minmax(136px, 1fr));
     grid-template-rows: 46px calc(var(--exam-hours, 11) * var(--exam-hour-height));
@@ -2090,6 +2090,7 @@
     position: absolute;
     z-index: 2;
     min-width: 0;
+    min-height: 64px;
     box-sizing: border-box;
     overflow: clip;
     display: flex;
@@ -2105,8 +2106,10 @@
     cursor: pointer;
     transition: border-color var(--fast), background var(--fast);
 
-    &:hover {
+    &:hover,
+    &:focus-within {
       border-color: var(--accent);
+      z-index: 5;
     }
 
     &.is-conflict {
