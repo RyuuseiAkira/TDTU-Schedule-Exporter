@@ -7,7 +7,7 @@ const { launchBrowser, createExtensionPage } = require('../helpers/browser-harne
 async function run({ browser: sharedBrowser, artifactDir } = {}) {
   const ownBrowser = !sharedBrowser;
   const browser = sharedBrowser || await launchBrowser();
-  const { context, page, errors, noOverflow, artifactDir: outDir } = await createExtensionPage(browser, {
+  const { context, page, errors, noOverflow, assertContrast, assertLightSurface, artifactDir: outDir } = await createExtensionPage(browser, {
     viewport: { width: 1100, height: 820 },
     artifactDir
   });
@@ -325,6 +325,48 @@ async function run({ browser: sharedBrowser, artifactDir } = {}) {
     assert.equal(await page.evaluate(() => window.batch.kind), 'exams');
     assert.equal(await page.evaluate(() => window.batch.tabs.length), 2);
     await page.screenshot({ path: path.join(outDir, 'collection-exams-1100.png'), fullPage: true });
+    // 11b. Exam Clock-Time Grid view: zero Period/Shift rows, inspect popover purity, zero overflow & Dark/Light WCAG AA contrast
+    assert.equal(await page.locator('#viewSwitch').isVisible(), true);
+    await page.setViewportSize({ width: 1100, height: 820 });
+    await page.keyboard.press('g');
+    assert.equal(await page.locator('#viewGridBtn').getAttribute('aria-pressed'), 'true');
+    const examGrid = page.locator('.exam-time-grid:visible').first();
+    await examGrid.waitFor({ state: 'visible' });
+    const examGridText = await examGrid.innerText();
+    assert.doesNotMatch(examGridText, /\bP([1-9]|1[0-6])\b/, 'Exam clock-time grid must never render P1-P16 labels');
+    assert.doesNotMatch(examGridText, /\b(Ca|Shift)\s*[1-5]\b/i, 'Exam clock-time grid must never render Shift/Ca 1-5 labels');
+    assert.match(examGridText, /\b07:00\b|\b08:00\b/, 'Exam clock-time grid must render hourly clock axis');
+    assert.equal(await page.locator('.exam-time-block:visible').count(), 1);
+    await assertContrast('.exam-time-hour-label', 'rgb(22, 57, 65)');
+    await assertContrast('.exam-time-block-title', 'rgb(16, 43, 50)');
+    await page.locator('.exam-time-block:visible').first().click();
+    await page.locator('#gridInspectPopover').waitFor({ state: 'visible' });
+    const examInspectText = await page.locator('#gridInspectPopover').innerText();
+    assert.match(examInspectText, /Algorithms/);
+    assert.match(examInspectText, /08:00–09:00/);
+    assert.match(examInspectText, /Bldg A · Fl 7/);
+    assert.doesNotMatch(examInspectText, /Periods|\bTiết\b/i, 'Exam inspect popover must omit period rows');
+    assert.equal(await page.locator('#gridInspectPopover .badge.shift').count(), 0, 'Exam inspect popover must omit .badge.shift');
+    assert.equal(await page.locator('#gridInspectSkipBtn').isVisible(), false, 'Exam inspect popover must hide Skip button');
+    assert.equal(await page.locator('#gridInspectColorBtn').isVisible(), true);
+    await noOverflow();
+    await page.screenshot({ path: path.join(outDir, 'collection-exam-grid-1100.png'), fullPage: true });
+    await page.keyboard.press('Escape');
+    await page.locator('#gridInspectPopover').waitFor({ state: 'hidden' });
+    // Verify Light theme contrast + 320px zero overflow on exam clock-time grid
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, uiTheme: 'light' }));
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await assertLightSurface('.exam-time-hour-label', 'rgb(231, 244, 243)');
+    await assertLightSurface('.exam-time-block', 'rgb(255, 255, 255)');
+    await assertContrast('.exam-time-block-title', 'rgb(255, 255, 255)');
+    for (const width of [1100, 320]) {
+      await page.setViewportSize({ width, height: 820 });
+      await noOverflow();
+    }
+    await page.evaluate(() => window.triggerSettingsUpdate({ ...window.collectionSettings, uiTheme: 'dark' }));
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.keyboard.press('g');
+    assert.equal(await page.locator('#viewAgendaBtn').getAttribute('aria-pressed'), 'true');
     checks++;
 
     // 12. #signOutBtn clears account pill, session snapshot, and collected agenda cleanly

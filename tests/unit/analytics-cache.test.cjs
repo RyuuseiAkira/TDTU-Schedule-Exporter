@@ -683,3 +683,86 @@ test('Task 3: shiftForPeriod, shiftRangeForClass, and formatShiftCanonical follo
   assert.equal(next.periodStart, 1);
   assert.equal(next.periodEnd, 3);
 });
+
+test('Task 5: computeExamGridLayout solves minute-accurate lanes, adjacent exams, dynamic hour clamps, and groupExamsByWeek sorts chronologically', async () => {
+  const { analytics } = await modPromise;
+  assert.equal(typeof analytics.computeExamGridLayout, 'function');
+  assert.equal(typeof analytics.groupExamsByWeek, 'function');
+
+  // Empty week defaults to 07..18 with 7 Mon-Sun days
+  const empty = analytics.computeExamGridLayout([], '2026-12-14');
+  assert.equal(empty.days.length, 7);
+  assert.equal(empty.days[0], '2026-12-14');
+  assert.equal(empty.days[6], '2026-12-20');
+  assert.equal(empty.startHour, 7);
+  assert.equal(empty.endHour, 18);
+  assert.deepEqual(empty.blocks, []);
+
+  // Adjacent exams (07:30-09:00 and 09:00-10:30) MUST stay subCols === 1
+  const adjA = { key: 'a', name: 'Adj A', code: 'A', start: '2026-12-15T07:30:00', end: '2026-12-15T09:00:00' };
+  const adjB = { key: 'b', name: 'Adj B', code: 'B', start: '2026-12-15T09:00:00', end: '2026-12-15T10:30:00' };
+  const adjLayout = analytics.computeExamGridLayout([adjB, adjA], '2026-12-14');
+  assert.equal(adjLayout.blocks.length, 2);
+  assert.equal(adjLayout.startHour, 7);
+  assert.equal(adjLayout.endHour, 11); // minimum 4-hour span
+  assert.equal(adjLayout.blocks[0].dayIndex, 1);
+  assert.equal(adjLayout.blocks[0].subCols, 1);
+  assert.equal(adjLayout.blocks[0].subCol, 0);
+  assert.equal(adjLayout.blocks[1].subCols, 1);
+  assert.equal(adjLayout.blocks[1].subCol, 0);
+
+  // Clamp bounds to [6, 22] with >= 4-hour span
+  const early = analytics.computeExamGridLayout(
+    [{ key: 'e', name: 'Early', start: '2026-12-14T05:30:00', end: '2026-12-14T06:30:00' }],
+    '2026-12-14'
+  );
+  assert.equal(early.startHour, 6);
+  assert.equal(early.endHour, 10);
+
+  const late = analytics.computeExamGridLayout(
+    [{ key: 'l', name: 'Late', start: '2026-12-14T20:30:00', end: '2026-12-14T22:45:00' }],
+    '2026-12-14'
+  );
+  assert.equal(late.startHour, 18);
+  assert.equal(late.endHour, 22);
+
+  // 2-way overlap gets distinct subCol in 0..1 with subCols === 2
+  const o2a = { key: 'o2a', name: 'O2A', start: '2026-12-16T07:30:00', end: '2026-12-16T09:00:00' };
+  const o2b = { key: 'o2b', name: 'O2B', start: '2026-12-16T08:30:00', end: '2026-12-16T10:00:00' };
+  const layout2 = analytics.computeExamGridLayout([o2a, o2b], '2026-12-14');
+  assert.equal(layout2.blocks.length, 2);
+  assert.equal(layout2.blocks[0].subCols, 2);
+  assert.equal(layout2.blocks[1].subCols, 2);
+  assert.notEqual(layout2.blocks[0].subCol, layout2.blocks[1].subCol);
+
+  // 3-way overlap gets distinct subCol in 0..2 with subCols === 3
+  const o3a = { key: 'o3a', name: 'O3A', start: '2026-12-17T07:30:00', end: '2026-12-17T09:30:00' };
+  const o3b = { key: 'o3b', name: 'O3B', start: '2026-12-17T08:00:00', end: '2026-12-17T10:00:00' };
+  const o3c = { key: 'o3c', name: 'O3C', start: '2026-12-17T08:30:00', end: '2026-12-17T10:30:00' };
+  const layout3 = analytics.computeExamGridLayout([o3c, o3a, o3b], '2026-12-14');
+  assert.equal(layout3.blocks.length, 3);
+  assert.ok(layout3.blocks.every(b => b.subCols === 3));
+  assert.deepEqual(layout3.blocks.map(b => b.subCol).sort((a, b) => a - b), [0, 1, 2]);
+
+  // Lane reuse inside overlapping cluster: o3a (07:30-09:00), o3b (08:00-10:00), o3c (09:00-10:30) -> subCols === 2
+  const rA = { key: 'rA', name: 'rA', start: '2026-12-18T07:30:00', end: '2026-12-18T09:00:00' };
+  const rB = { key: 'rB', name: 'rB', start: '2026-12-18T08:00:00', end: '2026-12-18T10:00:00' };
+  const rC = { key: 'rC', name: 'rC', start: '2026-12-18T09:00:00', end: '2026-12-18T10:30:00' };
+  const layoutReuse = analytics.computeExamGridLayout([rA, rB, rC], '2026-12-14');
+  assert.ok(layoutReuse.blocks.every(b => b.subCols === 2));
+  assert.equal(layoutReuse.blocks[0].subCol, layoutReuse.blocks[2].subCol);
+  assert.notEqual(layoutReuse.blocks[0].subCol, layoutReuse.blocks[1].subCol);
+
+  // Out-of-week exams excluded; groupExamsByWeek groups across multiple weeks chronologically
+  const w1a = { key: 'w1a', name: 'W1A', start: '2026-12-15T08:00:00', end: '2026-12-15T09:30:00' };
+  const w1b = { key: 'w1b', name: 'W1B', start: '2026-12-20T13:30:00', end: '2026-12-20T15:00:00' }; // Sunday belongs to Mon 2026-12-14
+  const w2 = { key: 'w2', name: 'W2', start: '2026-12-22T08:00:00', end: '2026-12-22T09:30:00' };
+  const bad = { key: 'bad', name: 'Bad', start: '', end: '' };
+  assert.equal(analytics.computeExamGridLayout([w1a, w1b, w2], '2026-12-14').blocks.length, 2);
+  const grouped = analytics.groupExamsByWeek([w2, w1b, bad, w1a]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].mondayIso, '2026-12-14');
+  assert.deepEqual(grouped[0].exams.map(e => e.key), ['w1a', 'w1b']);
+  assert.equal(grouped[1].mondayIso, '2026-12-21');
+  assert.deepEqual(grouped[1].exams.map(e => e.key), ['w2']);
+});

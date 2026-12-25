@@ -391,6 +391,10 @@ async function startWorkspace() {
       if (mode === 'classes' && idx === activeIndex) p.renderView();
       else p.markDirty();
     });
+    examPreviews.forEach((p, idx) => {
+      if (mode === 'exams' && idx === activeIndex) p.renderView();
+      else p.markDirty();
+    });
     render();
   }
 
@@ -424,7 +428,7 @@ async function startWorkspace() {
     els.skeletonList.hidden = !collecting || hasCollectError;
     if (!collecting || hasCollectError) els.collectProgressWrap.hidden = true;
     els.agendaEl.hidden = activeList.length === 0;
-    els.viewSwitch.hidden = mode !== 'classes' || collecting || previews.length === 0;
+    els.viewSwitch.hidden = collecting || activeList.length === 0;
     els.viewAgendaBtn.setAttribute('aria-pressed', String(viewMode === 'agenda'));
     els.viewGridBtn.setAttribute('aria-pressed', String(viewMode === 'grid'));
 
@@ -759,7 +763,7 @@ async function startWorkspace() {
     } else if (event.key === ']') {
       event.preventDefault();
       changeIndex(1);
-    } else if ((event.key === 'g' || event.key === 'G') && mode === 'classes' && previews.length > 0) {
+    } else if ((event.key === 'g' || event.key === 'G') && (mode === 'classes' ? previews.length > 0 : examPreviews.length > 0)) {
       event.preventDefault();
       setViewMode(viewMode === 'grid' ? 'agenda' : 'grid');
     }

@@ -2258,3 +2258,80 @@ test('build.js verifies default_icon, single-quoted/protocol-relative refs, HTML
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });
+
+test('Task 5: collection-grid createGridInspectPopover omits shift/period rows and hides skipBtn for exams', async () => {
+  const { createGridInspectPopover } = await import('../../lib/collection-grid.mjs');
+  const prevDoc = globalThis.document;
+  const makeNode = tag => {
+    const node = {
+      tagName: tag,
+      attrs: Object.create(null),
+      children: [],
+      style: { setProperty(k, v) { this[k] = String(v); } },
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      isConnected: true,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k]; },
+      appendChild(c) { this.children.push(c); return c; },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = [...items]; },
+      addEventListener() {},
+      removeEventListener() {},
+      focus() {},
+      contains: () => false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 120, bottom: 80 })
+    };
+    return node;
+  };
+  const collectText = node => {
+    if (!node) return '';
+    if (typeof node === 'string') return node;
+    return [node.textContent || '', ...(node.children || []).map(collectText)].join(' ');
+  };
+  const collectClasses = node => {
+    if (!node || typeof node !== 'object') return [];
+    const cls = String(node.attrs?.class || '').split(/\s+/).filter(Boolean);
+    return [...cls, ...(node.children || []).flatMap(collectClasses)];
+  };
+  globalThis.document = {
+    createElement: makeNode,
+    createElementNS: (_ns, tag) => makeNode(tag),
+    createTextNode: text => ({ textContent: String(text), children: [] }),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  try {
+    const popover = makeNode('dialog');
+    const dotEl = makeNode('span');
+    const titleEl = makeNode('strong');
+    const codeEl = makeNode('span');
+    const detailsEl = makeNode('div');
+    const colorBtn = makeNode('button');
+    const skipBtn = makeNode('button');
+    const closeBtn = makeNode('button');
+    const inspector = createGridInspectPopover(
+      { popover, dotEl, titleEl, codeEl, detailsEl, colorBtn, skipBtn, closeBtn },
+      { getSettings: () => ({ showRoomHelper: true, subjects: {} }), onSkipSession: () => {} }
+    );
+    inspector.open(
+      { key: 't|final|502044||1', name: 'Algorithms', code: '502044', room: 'A707', seat: '12', note: 'Open book', start: '2026-12-20T08:00:00', end: '2026-12-20T09:30:00' },
+      makeNode('article'),
+      { kind: 'exam', examOverlap: true, daysUntil: 2 }
+    );
+    const allClasses = collectClasses(detailsEl);
+    const allText = collectText(detailsEl);
+    assert.equal(skipBtn.hidden, true, 'Skip button must be hidden for exams');
+    assert.equal(colorBtn.disabled, false, 'Color button must stay enabled when exam has code');
+    assert.equal(allClasses.includes('shift'), false, 'Exam inspect popover must omit .badge.shift');
+    assert.doesNotMatch(allText, /Periods|\bTiết\b/i, 'Exam inspect popover must omit period rows');
+    assert.match(allText, /08:00–09:30/);
+    assert.match(allText, /Seat 12/);
+    assert.match(allText, /Open book/);
+    assert.match(allText, /D-2/);
+    inspector.destroy();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

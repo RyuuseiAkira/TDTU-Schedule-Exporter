@@ -6,7 +6,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.12**). Đăng nhập trực tiếp bằng MSSV qua TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—không cần mở tab nền hay cào HTML—rồi xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học (hỗ trợ cả sinh viên song ngành) và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
+Tiện ích cho Chrome, Edge và Firefox hỗ trợ lịch học và lịch thi TDTU (**v2.1.13**). Đăng nhập trực tiếp bằng MSSV qua TDTU Student Mobile API (`mobile-api.tdtu.edu.vn`)—không cần mở tab nền hay cào HTML—rồi xuất thời khoá biểu thành ảnh PNG in ấn 2x HiDPI, file lịch ICS hoặc bảng tính CSV, hay đồng bộ lịch học (hỗ trợ cả sinh viên song ngành) và lịch thi lên Google Calendar với màu riêng theo môn, mẫu tiêu đề tuỳ chỉnh, theo dõi thay đổi nền, nhắc nhở thông minh và cảnh báo trùng lịch.
 
 [Cài đặt](#cài-đặt) · [Lấy lịch học](#lấy-lịch-học) · [Đồng bộ lịch thi](#đồng-bộ-lịch-thi) · [Kết nối Google Calendar](#kết-nối-google-calendar)
 
@@ -70,9 +70,9 @@ Bấm **Mở không gian đầy đủ →** trên popup (hoặc nhấn `Alt+Shif
 - Bật tuỳ chọn **Tự động kiểm tra lịch ngầm** (mỗi 6 / 12 / 24 giờ) trong **Cài đặt → Thu thập & Tài khoản TDTU** để gọi ngầm Mobile API đọc tối đa 4 tuần sắp tới và báo đổi phòng, GV báo vắng hoặc dạy bù mà không mở tab nào.
 - Tuỳ chỉnh giao diện **Tối / Sáng / Theo hệ thống**, **Chế độ tối giản** (ẩn linh vật và hiệu ứng nền), cùng **Mẫu tiêu đề & mô tả sự kiện tuỳ chỉnh** có xem trước trực tiếp trong **Cài đặt → Giao diện**.
 - Dùng trình hướng dẫn 4 bước **Kết nối Google Calendar** kèm nút **Kiểm tra kết nối** để xác minh quyền ghi trước khi đồng bộ lần đầu.
-- Chuyển đổi giữa chế độ xem **Danh sách** và **Lưới tuần** (phím tắt `G`, hoặc `[` / `]` để chuyển giữa các tuần).
-- **Bấm vào bất kỳ ô lớp nào trong chế độ Lưới tuần** để mở **hộp chi tiết** xem giờ học, tiết, phòng và gợi ý toà nhà/tầng TDTU, nhóm, ghi chú cá nhân, nhãn trùng lịch/chênh lệch, cùng nút **Đổi màu** và **Bỏ qua buổi này** tại chỗ.
-- Tìm nhanh bằng thanh **Lọc theo môn, mã môn hoặc phòng…**, lọc **Chỉ xem trùng lịch**, hoặc nhảy thẳng về tuần hiện tại bằng nút **Hôm nay**.
+- Chuyển đổi giữa chế độ xem **Danh sách** và **Lưới tuần** (phím tắt `G`, hoặc `[` / `]` để chuyển giữa các tuần/đợt thi)—bao gồm **Lưới lịch thi theo giờ** (trục giờ chính xác theo phút, không hiển thị hàng Tiết/Ca) trong chế độ Lịch thi.
+- **Bấm vào bất kỳ ô lớp/ca thi nào trong chế độ Lưới** để mở **hộp chi tiết** xem giờ học/tiết/ca (hoặc ngày/giờ thi, STT, ghi chú và đếm ngược cho lịch thi), phòng và gợi ý toà nhà/tầng TDTU song ngữ, nhóm, ghi chú cá nhân, nhãn trùng lịch/chênh lệch, cùng nút **Đổi màu** và **Bỏ qua buổi này** (lịch học) tại chỗ.
+- Tìm nhanh không phân biệt dấu tiếng Việt bằng thanh **Lọc theo môn, mã môn hoặc phòng…**, lọc **Chỉ xem trùng lịch**, hoặc nhảy thẳng về tuần hiện tại bằng nút **Hôm nay**.
 - Xem **Thống kê tải học trong tuần** (tổng giờ, số tiết, số ngày học, ngày đông nhất, khoảng trống dài), **Tìm khung giờ trống** (ngày trống và khung giờ trống ban ngày >= 90 phút từ Thứ 2–Thứ 7), và cảnh báo tự động khi **ca thi trùng giờ với lịch học**.
 - Bấm trực tiếp vào chấm màu của bất kỳ môn nào để đổi màu ngay tại chỗ (giao diện cập nhật tức thì và chỉ đánh dấu các tuần bị ảnh hưởng để đồng bộ lại) hoặc bấm **Tự động gán màu** cho các môn chưa có màu.
 - Bỏ qua từng buổi học riêng lẻ (**Bỏ qua buổi này**) và khôi phục lại bất cứ lúc nào từ thanh thông báo tuần hoặc trong Cài đặt.
@@ -105,7 +105,7 @@ Giao diện mặc định là tiếng Anh. Đổi sang tiếng Việt tại **Se
 Chuyển sang mục **Lịch thi** trên popup hoặc trong Không gian đầy đủ để tải trọn bộ tất cả đợt thi (**Giữa kỳ**, **Cuối kỳ**, **Cuối kỳ lần 2**) chỉ trong một lần gọi API:
 
 1. Chọn học kỳ trên popup hoặc thanh công cụ bên trái của Không gian đầy đủ (mặc định chế độ **Tự động** quét trước các học kỳ sắp tới theo trình tự `HK1 → HK2 → HK hè → HK1 năm kế tiếp`, rồi dự phòng về học kỳ gần nhất đang có lịch thi).
-2. Kiểm tra danh sách ca thi kèm đếm ngược `D-N` và cảnh báo tự động nếu trùng giờ với lịch học đã lưu.
+2. Kiểm tra danh sách ca thi kèm đếm ngược `D-N`, nhãn STT/ghi chú và cảnh báo tự động khi **trùng giờ thi** hoặc **trùng giờ với lịch học** trên cả chế độ **Danh sách** lẫn **Lưới lịch thi theo giờ**.
 3. Bấm **Đồng bộ lịch thi** (hoặc **Đồng bộ với Google Calendar** trên popup), hay bấm **Tải lịch thi…** để xuất file `.ics` hoặc `.csv`.
 
 Sự kiện dùng ngày thi, giờ bắt đầu, thời lượng và phòng thi từ API. Màu môn học, định dạng tiêu đề, nhắc nhở riêng theo môn hoặc mặc định ca thi, ghi chú cá nhân, gợi ý phòng thi và bộ lọc ẩn môn đều áp dụng cho lịch thi. Bạn cũng có thể tách riêng ca thi sang một **Calendar ID cho lịch thi** riêng biệt trong Cài đặt.
@@ -209,7 +209,7 @@ Bấm bánh răng trong popup hoặc trang Lấy lịch để mở Cài đặt (
 
 - **Giao diện:** Chọn English/Tiếng Việt, **Giao diện Tối / Sáng / Theo hệ thống**, **định dạng tiêu đề sự kiện** (Tên tiếng Việt, Tên tiếng Anh khi có, `Mã môn · Tên tiếng Việt`, hoặc mẫu tuỳ chỉnh có xem trước trực tiếp), **nhắc trước ca học & ca thi** (mặc định lịch, không nhắc, hoặc trước 10/15/30/60 phút), **chế độ xem mặc định** (`Danh sách` hoặc `Lưới tuần`), **giao diện xuất ảnh PNG** (`Tối` hoặc `Sáng`), **gợi ý toà nhà & tầng (TDTU)** (`Bldg F · Fl 3`, `Online`), **Chế độ tối giản**, và hiệu ứng chuyển động (tôn trọng thiết lập giảm chuyển động của hệ thống).
 - **Màu theo môn học:** Gán 11 màu Google Calendar theo mã môn (không phân biệt hoa/thường), thêm **ghi chú cá nhân** (tối đa 160 ký tự, đồng bộ vào mô tả sự kiện) và **nhắc nhở riêng cho từng môn**, lọc tìm nhanh môn học (khi > 4 môn), **Nhập từ lịch đã lưu** để kéo toàn bộ môn từ lịch tạm vào bảng màu, và tô màu nhanh bằng **Tự động gán màu** cùng các **Bộ bảng màu** (`Tương phản`, `Rực rỡ`, `Dịu mắt`).
-- **Thu thập & Tài khoản TDTU:** Xem trạng thái phiên đăng nhập TDTU (kèm nút **Đăng nhập** / **Đăng xuất** và nhãn Song ngành), bật/tắt **Hiển thị các học kỳ trước** trong bộ chọn học kỳ, chọn **Số tuần cần lấy** (`1–20` tuần), cấu hình **Khoá tự động đăng nhập lại TDTU** có mã hoá (mặc định tắt — xem phần bảo mật bên dưới), chọn ngưỡng **Cảnh báo lịch cũ** (`Tắt`, `Sau 3 ngày`, `Sau 7 ngày`), và cấu hình **Tự động kiểm tra lịch ngầm** (`Tắt` / `6` / `12` / `24` giờ, tuỳ chọn thông báo desktop, nút **Kiểm tra ngay**).
+- **Thu thập & Tài khoản TDTU:** Xem trạng thái phiên đăng nhập TDTU (kèm nút **Đăng nhập** / **Đăng xuất** và nhãn Song ngành), chọn **Học kỳ mặc định** (`Tự động`, `HK1`, `HK2`, `HK Hè` — tự động nhận diện năm học), bật/tắt **Hiển thị các học kỳ trước** trong bộ chọn học kỳ, chọn **Số tuần cần lấy** (`1–20` tuần), cấu hình **Khoá tự động đăng nhập lại TDTU** có mã hoá (mặc định tắt — xem phần bảo mật bên dưới), chọn ngưỡng **Cảnh báo lịch cũ** (`Tắt`, `Sau 3 ngày`, `Sau 7 ngày`), và cấu hình **Tự động kiểm tra lịch ngầm** (`Tắt` / `6` / `12` / `24` giờ, tuỳ chọn thông báo desktop, nút **Kiểm tra ngay**).
 - **Bộ lọc:** Ẩn lớp `GV báo vắng` (bật mặc định), bật/tắt **Chỉ lấy từ hôm nay** theo ngày Việt Nam, xem hoặc khôi phục từng buổi trong **Các buổi học đã bỏ qua**, và quản lý quy tắc **Môn muốn ẩn** (`000000` được ẩn mặc định).
 - **Lịch Google:** OAuth Client ID, **Calendar ID** chính (**Chọn lịch Google** & **Tạo lịch TDTU riêng**), tuỳ chọn **Calendar ID cho lịch thi**, Redirect URI, trình hướng dẫn 4 bước kèm **Kiểm tra kết nối**, **Quản lý sự kiện đã đồng bộ** (quét và xoá an toàn chỉ các sự kiện do extension tạo mà không đụng tới sự kiện cá nhân hay file ICS), và **Lịch sử đồng bộ** (lưu 10 lần đồng bộ/dọn lịch gần nhất).
 - **Sao lưu & đặt lại:** Xuất hoặc nhập cài đặt ra file `.json` (tự động loại bỏ `clientId` và tắt `autoPortalLogin` khi xuất lẫn nhập), **Tải nhật ký chẩn đoán** (chỉ lưu mã sự kiện/số đếm ẩn danh cục bộ, không chứa URL hay mật khẩu), hoặc **Khôi phục mặc định** (xoá sạch cả thông tin đăng nhập đã lưu trong khoá).
@@ -262,7 +262,7 @@ Chạy `node build.js` trong thư mục mã nguồn để build và tự động
 
 Xem tài liệu kiến trúc kỹ thuật, giao thức Mobile API, Schema v6, cơ chế đồng bộ, thiết kế bảo mật khoá đăng nhập và lệnh chạy test cục bộ tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json`, `package.json`, các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động) và phiên bản hiện tại trong `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` (được kiểm tra bởi `npm test`), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.1.12`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
+GitHub Actions chạy kiểm thử và build cả hai gói khi có pull request hoặc thay đổi được đẩy lên `main` hay `dev`. Để phát hành, cập nhật phiên bản trong `manifest.json`, `package.json`, các nhãn `.version` (`popup.html`, `collection.html` — được `build.js` kiểm tra tự động) và phiên bản hiện tại trong `README.md`, `README.vn.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` (được kiểm tra bởi `npm test`), rồi đẩy tag có chú thích tương ứng, ví dụ `v2.1.13`, từ nhánh `main`. Nội dung chú thích trở thành ghi chú phát hành. Workflow đăng hai gói ZIP và file `SHA256SUMS.txt`.
 
 ## Giấy phép
 

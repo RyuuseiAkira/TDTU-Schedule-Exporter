@@ -1931,6 +1931,292 @@
     }
   }
 
+  .exam-time-grids {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+  }
+
+  .exam-time-grid-week {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .exam-time-grid-week-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .exam-time-grid-week-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .exam-time-grid-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    background: var(--bg-surface);
+    scrollbar-width: thin;
+  }
+
+  .exam-time-grid {
+    --exam-hour-height: 76px;
+    display: grid;
+    grid-template-columns: 58px repeat(7, minmax(136px, 1fr));
+    grid-template-rows: 46px calc(var(--exam-hours, 11) * var(--exam-hour-height));
+    min-width: 1010px;
+    position: relative;
+  }
+
+  .exam-time-corner {
+    grid-column: 1;
+    grid-row: 1;
+    position: sticky;
+    left: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    background: var(--bg-elevated);
+    color: var(--ink-muted);
+    font-size: 11px;
+    font-weight: 650;
+    border-bottom: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  .exam-time-day-head {
+    grid-column: var(--col);
+    grid-row: 1;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    padding: 4px 6px;
+
+    &:last-of-type {
+      border-right: 0;
+    }
+
+    &.is-today {
+      background: var(--accent-soft-bg);
+
+      & .grid-day-date {
+        color: var(--accent-soft-ink);
+      }
+    }
+  }
+
+  .exam-time-axis {
+    grid-column: 1;
+    grid-row: 2;
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .exam-time-hour-label {
+    height: var(--exam-hour-height);
+    box-sizing: border-box;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+    padding: 5px 8px 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    border-right: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+
+    &:last-child {
+      border-bottom: 0;
+    }
+  }
+
+  .exam-time-day-lane {
+    grid-column: var(--col);
+    grid-row: 2;
+    position: relative;
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+
+    &:last-child {
+      border-right: 0;
+    }
+
+    &.is-today {
+      background: color-mix(in oklab, var(--accent-soft-bg) 35%, transparent);
+    }
+  }
+
+  .exam-time-hour-slot {
+    height: var(--exam-hour-height);
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--border-subtle);
+    pointer-events: none;
+
+    &.is-alt {
+      background: color-mix(in oklab, var(--bg-subtle) 55%, transparent);
+    }
+
+    &:last-child {
+      border-bottom: 0;
+    }
+  }
+
+  .exam-time-block {
+    position: absolute;
+    z-index: 2;
+    min-width: 0;
+    box-sizing: border-box;
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    border-color: color-mix(in oklab, var(--subject-color, var(--accent)) 55%, var(--border-strong));
+    background: var(--bg-elevated);
+    background: color-mix(in oklab, var(--subject-color, var(--accent)) 18%, var(--bg-surface));
+    color: var(--ink);
+    cursor: pointer;
+    transition: border-color var(--fast), background var(--fast);
+
+    &:hover {
+      border-color: var(--accent);
+    }
+
+    &.is-conflict {
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+    }
+
+    &.is-split {
+      padding: 4px 5px;
+
+      & .exam-time-block-head {
+        flex-wrap: wrap;
+        row-gap: 2px;
+      }
+
+      & .exam-time-block-time {
+        flex: 1 0 100%;
+        order: 3;
+      }
+
+      & .exam-time-block-title {
+        font-size: 11px;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+      }
+    }
+  }
+
+  .exam-time-block-head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+
+    & .agenda-color-btn {
+      margin-top: 0;
+      min-width: 24px;
+      min-height: 24px;
+      width: 24px;
+      height: 24px;
+    }
+  }
+
+  .exam-time-block-time {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .exam-time-block-trigger {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+
+    &:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+  }
+
+  .exam-time-block-title {
+    font-size: 12px;
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--ink);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: break-word;
+  }
+
+  .exam-time-block-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+    margin-top: auto;
+    min-width: 0;
+
+    & .badge {
+      font-size: 11px;
+      padding: 2px 5px;
+      border-radius: 5px;
+      max-width: 100%;
+      white-space: normal;
+      line-height: 1.25;
+
+      &.room {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        color: var(--ink);
+        font-weight: 600;
+      }
+    }
+  }
+
   /* Floating Grid Block Inspector Popover */
   .grid-inspect-popover {
     position: fixed;
