@@ -2341,17 +2341,23 @@ test('Task 5: collection-grid createGridInspectPopover omits shift/period rows a
     inspector.destroy();
 
     // Late exam starting after 22:00 cap (22:15–23:30) must clamp cleanly with positive height inside 0..100%
+    // and CSS caps rendered top to calc(100% - var(--exam-block-min-height)) inside an isolated day lane
+    const fs = require('node:fs');
+    const path = require('node:path');
     const lateGrid = renderExamTimeGrid(
       [{ key: 'late', name: 'Late Exam', code: '502044', room: 'A707', start: '2026-12-20T22:15:00', end: '2026-12-20T23:30:00' }],
       { getSettings: () => ({ showRoomHelper: true, subjects: {} }) }
     );
     const lateBlocks = findByClass(lateGrid, 'exam-time-block');
     assert.equal(lateBlocks.length, 1);
-    const topPct = Number.parseFloat(lateBlocks[0].style.top);
+    const topPct = Number.parseFloat(lateBlocks[0].style['--exam-block-top']);
     const heightPct = Number.parseFloat(lateBlocks[0].style.height);
-    assert(Number.isFinite(topPct) && topPct >= 0 && topPct < 100, `Expected 0 <= top < 100, got ${lateBlocks[0].style.top}`);
+    assert(Number.isFinite(topPct) && topPct >= 0 && topPct < 100, `Expected 0 <= --exam-block-top < 100, got ${lateBlocks[0].style['--exam-block-top']}`);
     assert(Number.isFinite(heightPct) && heightPct > 0, `Expected height > 0, got ${lateBlocks[0].style.height}`);
     assert(topPct + heightPct <= 100.001, `Expected top + height <= 100%, got ${topPct + heightPct}%`);
+    const collectionCss = fs.readFileSync(path.join(__dirname, '../../styles/collection.css'), 'utf8');
+    assert.match(collectionCss, /\.exam-time-day-lane\s*\{[^}]*isolation:\s*isolate;/);
+    assert.match(collectionCss, /\.exam-time-block\s*\{[^}]*top:\s*max\(0px,\s*min\(var\(--exam-block-top,\s*0%\),\s*calc\(100%\s*-\s*var\(--exam-block-min-height\)\)\)\);/);
   } finally {
     globalThis.document = prevDoc;
   }

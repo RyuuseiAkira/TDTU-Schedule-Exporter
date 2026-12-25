@@ -2058,6 +2058,8 @@
     grid-column: var(--col);
     grid-row: 2;
     position: relative;
+    z-index: 1;
+    isolation: isolate;
     border-right: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
@@ -2087,10 +2089,12 @@
   }
 
   .exam-time-block {
+    --exam-block-min-height: 64px;
     position: absolute;
+    top: max(0px, min(var(--exam-block-top, 0%), calc(100% - var(--exam-block-min-height))));
     z-index: 2;
     min-width: 0;
-    min-height: 64px;
+    min-height: var(--exam-block-min-height);
     box-sizing: border-box;
     overflow: clip;
     display: flex;

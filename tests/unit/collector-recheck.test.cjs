@@ -1736,3 +1736,53 @@ test('Task 4: unsorted LichThi/GetListTerm resolution, audit exclusion, cross-en
   assert.equal(ttCalls[0], '182');
   assert.equal(optsTie.currentTermId, '602');
 });
+
+test('defaultSemester falls back to Auto among regular terms instead of selecting an audit term', async t => {
+  const { collector } = await modPromise;
+  t.mock.method(Date, 'now', () => Date.parse('2026-03-15T09:00:00+07:00'));
+
+  installMemoryStorage(
+    { tdtuDeviceId: 'dev-audit-fallback-1' },
+    { tdtuApiSession: makeSession() }
+  );
+
+  const ttCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = Object.fromEntries(new URLSearchParams(init.body).entries());
+    if (url.endsWith('ThoiKhoaBieu/GetListTerm')) {
+      return jsonResponse({
+        terms: [
+          { ID: 501, Semester: 1, Year: 2025, DisplayName: 'HK1/2025-2026', strYear: '2025', TermID: 20251, intTermID: 171 },
+          { ID: 502, Semester: 2, Year: 2025, DisplayName: 'HK2/2025-2026', strYear: '2025', TermID: 20252, intTermID: 172 },
+          { ID: 509, Semester: 3, Year: 2025, DisplayName: 'HK dự thính 3/2025-2026', strYear: '2025', TermID: 20259, intTermID: 179 }
+        ],
+        lstTuanHoc: []
+      });
+    }
+    if (url.endsWith('ThoiKhoaBieu/GetThoiKhoaBieuV2')) {
+      if (body.cn === '2') return jsonResponse({ lstThoiKhoaBieu: [] });
+      ttCalls.push(body.termID);
+      if (body.termID === '172') {
+        return jsonResponse({
+          lstThoiKhoaBieu: [
+            { MaMH: '502044', TenMonHoc: 'Regular HK2 Class', Nhom: '01', TietBatDau: 1, SoTiet: 3, Thu: 2, Tuan: '1', Phong: 'F307', ScheduldeType: 'Regular', BeginDate: '2026-03-16T00:00:00' }
+          ]
+        });
+      }
+      return jsonResponse({ lstThoiKhoaBieu: [] });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  let opts = null;
+  const weeks = await collector.collectWeeks({
+    count: 1,
+    defaultSemester: 'hk3',
+    onPortalOptions: o => { opts = o; }
+  });
+
+  assert.equal(ttCalls.includes('179'), false, 'Audit term must not be selected when regular terms exist');
+  assert.equal(ttCalls[0], '172');
+  assert.equal(opts.currentTermId, '502');
+  assert.equal(weeks[0].classes[0].name, 'Regular HK2 Class');
+});
