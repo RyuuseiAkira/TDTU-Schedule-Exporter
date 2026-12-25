@@ -247,6 +247,7 @@ function runTrackedApiCollection(reqId, runnerFn, fallbackMsg, sendResponse) {
       error => sendResponse({
         ok: false,
         code: error?.code || (error?.name === 'AbortError' ? 'ABORTED' : 'API_ERROR'),
+        ...(typeof error?.status === 'number' ? { status: error.status } : {}),
         error: error?.message || fallbackMsg
       })
     );
@@ -333,6 +334,7 @@ ext.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
       error => sendResponse({
         ok: false,
         code: error?.code || 'API_ERROR',
+        ...(typeof error?.status === 'number' ? { status: error.status } : {}),
         error: error?.message || 'Sign-in failed'
       })
     );

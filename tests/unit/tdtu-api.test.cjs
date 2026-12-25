@@ -33,6 +33,8 @@ function installMemoryStorage(localData = {}, sessionData = {}) {
 afterEach(async () => {
   globalThis.fetch = realFetch;
   reset();
+  const api = await import('../../lib/tdtu-api.mjs');
+  api.resetHostCircuitForTests();
   const vault = await import('../../lib/portal-vault.mjs');
   const settings = await import('../../lib/settings.mjs');
   vault.setVaultKeyStoreForTests(null);
@@ -363,21 +365,24 @@ test('endpoint wrappers, deviceid persistence, toPublicSession sanitization, Abo
   ac.abort();
   await assert.rejects(() => api.fetchExamTerms({ signal: ac.signal }), err => err.code === 'ABORTED');
 
-  // HTTP 500 -> API_ERROR with status
+  // HTTP 500 -> SERVER_DOWN with status
   globalThis.fetch = async () => new Response('Server error', { status: 500 });
-  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR' && err.status === 500);
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'SERVER_DOWN' && err.status === 500);
 
-  // Malformed JSON -> API_ERROR
+  // Captive portal HTML on 200 -> CAPTIVE_PORTAL
+  api.resetHostCircuitForTests();
   globalThis.fetch = async () => new Response('<html>oops</html>', { status: 200 });
-  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'API_ERROR');
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'CAPTIVE_PORTAL');
 
   // Network failure -> NETWORK_ERROR
+  api.resetHostCircuitForTests();
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
   await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'NETWORK_ERROR');
 
-  // TimeoutError -> NETWORK_ERROR
+  // TimeoutError -> TIMEOUT
+  api.resetHostCircuitForTests();
   globalThis.fetch = async () => { throw new DOMException('The operation timed out.', 'TimeoutError'); };
-  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'NETWORK_ERROR');
+  await assert.rejects(() => api.fetchExamTerms(), err => err.code === 'TIMEOUT');
 });
 
 test('single-flight recovery reuses already-rotated token, isolates per-caller abort, and apiValidateToken handles empty/false bodies', async () => {
@@ -837,4 +842,256 @@ test('recoverSession retries once when joined single-flight relogin resolves to 
   } finally {
     vault.setVaultKeyStoreForTests(null);
   }
+});
+
+test('Task 1: looksLikeCaptivePortalHtml and isOutageFailure classify accurately', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+
+  assert.equal(api.looksLikeCaptivePortalHtml('<!DOCTYPE html><html></html>'), true);
+  assert.equal(api.looksLikeCaptivePortalHtml('  \n <!doctype html>'), true);
+  assert.equal(api.looksLikeCaptivePortalHtml('<HTML><body/></html>'), true);
+  assert.equal(api.looksLikeCaptivePortalHtml(' <head><title>Login</title></head>'), true);
+  assert.equal(api.looksLikeCaptivePortalHtml('<body>Wi-Fi portal</body>'), true);
+  assert.equal(api.looksLikeCaptivePortalHtml('{}'), false);
+  assert.equal(api.looksLikeCaptivePortalHtml('[]'), false);
+  assert.equal(api.looksLikeCaptivePortalHtml('plain text'), false);
+  assert.equal(api.looksLikeCaptivePortalHtml(''), false);
+  assert.equal(api.looksLikeCaptivePortalHtml(null), false);
+
+  for (const code of ['TIMEOUT', 'NETWORK_ERROR', 'CAPTIVE_PORTAL', 'RATE_LIMITED', 'SERVER_DOWN']) {
+    assert.equal(api.isOutageFailure(code, 0), true, `expected ${code} to be outage`);
+  }
+  for (const status of [408, 429, 500, 502, 503, 504, 599]) {
+    assert.equal(api.isOutageFailure('API_ERROR', status), true, `expected HTTP ${status} to be outage`);
+  }
+  for (const status of [400, 401, 404]) {
+    assert.equal(api.isOutageFailure('API_ERROR', status), false, `expected HTTP ${status} not to be outage`);
+    assert.equal(api.isOutageFailure('SERVER_DOWN', status), false, `expected HTTP ${status} status to override`);
+  }
+  for (const code of ['ABORTED', 'INVALID_CREDENTIALS', 'RESPONSE_TOO_LARGE', 'API_ERROR']) {
+    assert.equal(api.isOutageFailure(code, 0), false, `expected ${code} not to be outage`);
+  }
+});
+
+test('Task 1: rawPost via fetchTimetableTerms classifies TimeoutError, 503, 504, 408, 429, and captive portal HTML', async () => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  installMemoryStorage(
+    { tdtuDeviceId: 'dev-outage-1' },
+    { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+
+  const cases = [
+    {
+      name: 'TimeoutError',
+      fn: async () => { throw new DOMException('timed out', 'TimeoutError'); },
+      expectedCode: 'TIMEOUT'
+    },
+    {
+      name: 'HTTP 503',
+      fn: async () => new Response('Unavailable', { status: 503 }),
+      expectedCode: 'SERVER_DOWN',
+      expectedStatus: 503
+    },
+    {
+      name: 'HTTP 504',
+      fn: async () => new Response('Gateway timeout', { status: 504 }),
+      expectedCode: 'TIMEOUT',
+      expectedStatus: 504
+    },
+    {
+      name: 'HTTP 408',
+      fn: async () => new Response('Request timeout', { status: 408 }),
+      expectedCode: 'TIMEOUT',
+      expectedStatus: 408
+    },
+    {
+      name: 'HTTP 429',
+      fn: async () => new Response('Too many requests', { status: 429 }),
+      expectedCode: 'RATE_LIMITED',
+      expectedStatus: 429
+    },
+    {
+      name: 'Captive portal 200 HTML',
+      fn: async () => new Response('<!DOCTYPE html><html><body>Sign in</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      expectedCode: 'CAPTIVE_PORTAL',
+      expectedStatus: 200
+    }
+  ];
+
+  for (const tc of cases) {
+    api.resetHostCircuitForTests();
+    globalThis.fetch = tc.fn;
+    await assert.rejects(
+      () => api.fetchTimetableTerms(),
+      err => {
+        if (err.code !== tc.expectedCode) return false;
+        if (tc.expectedStatus !== undefined && err.status !== tc.expectedStatus) return false;
+        return true;
+      },
+      `case ${tc.name} failed`
+    );
+  }
+});
+
+test('Task 1: host circuit breaker threshold, 30s silent cooldown, 5s force dedup, non-outage immunity, reset on 200, and apiLogout bypass', async t => {
+  const api = await import('../../lib/tdtu-api.mjs');
+  const { sessionData } = installMemoryStorage(
+    { tdtuDeviceId: 'dev-cb-1' },
+    { tdtuApiSession: { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 } }
+  );
+
+  let nowMs = 1_000_000;
+  t.mock.method(Date, 'now', () => nowMs);
+
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response('down', { status: 503 });
+  };
+
+  // 1st outage failure does NOT open circuit
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'SERVER_DOWN' && err.status === 503);
+  assert.equal(fetchCalls, 1);
+  assert.equal(api.checkHostOutage(nowMs), null);
+
+  // 2nd outage failure opens circuit
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'SERVER_DOWN' && err.status === 503);
+  assert.equal(fetchCalls, 2);
+  assert.deepEqual(api.checkHostOutage(nowMs), { code: 'SERVER_DOWN', status: 503 });
+
+  // Silent call within 30s fails fast with zero fetch calls
+  nowMs += 29_999;
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: true }), err => err.code === 'SERVER_DOWN' && err.status === 503);
+  assert.equal(fetchCalls, 2);
+
+  // Forced interactive call within 5s burst window deduplicates with zero fetch calls
+  nowMs = 1_000_000 + 4_999;
+  await assert.rejects(() => api.fetchTimetableTerms({ silent: false }), err => err.code === 'SERVER_DOWN' && err.status === 503);
+  assert.equal(fetchCalls, 2);
+
+  // Forced interactive call after 5s probes live and resets on 200 OK JSON
+  nowMs = 1_000_000 + 5_000;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  assert.deepEqual(await api.fetchTimetableTerms({ silent: false }), { ok: true });
+  assert.equal(fetchCalls, 3);
+  assert.equal(api.checkHostOutage(nowMs), null);
+
+  // Re-open circuit and verify silent call probes live at >= 30s
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response('down', { status: 502 });
+  };
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'SERVER_DOWN');
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'SERVER_DOWN');
+  assert.equal(fetchCalls, 5);
+  nowMs += 30_000;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response(JSON.stringify({ recovered: true }), { status: 200 });
+  };
+  assert.deepEqual(await api.fetchTimetableTerms({ silent: true }), { recovered: true });
+  assert.equal(fetchCalls, 6);
+
+  // 401, 400, 404, and AbortError NEVER increment outage counter or open circuit
+  for (const status of [400, 404, 400, 404]) {
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return new Response('client error', { status });
+    };
+    await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'API_ERROR' && err.status === status);
+  }
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  };
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'ABORTED');
+  await assert.rejects(() => api.fetchTimetableTerms(), err => err.code === 'ABORTED');
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    return new Response('', { status: 401 });
+  };
+  await assert.rejects(() => api.fetchTimetableTerms({ allowVaultRelogin: false }), err => err.code === 'AUTH_REQUIRED');
+  sessionData.tdtuApiSession = { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+  await assert.rejects(() => api.fetchTimetableTerms({ allowVaultRelogin: false }), err => err.code === 'AUTH_REQUIRED');
+  assert.equal(api.checkHostOutage(nowMs), null);
+
+  // apiLogout bypasses open circuit and never trips circuit
+  sessionData.tdtuApiSession = { token: 'tok-live', mssv: '52200123', fullName: 'A', email: '', hasSecondMajor: false, authenticatedAt: 1 };
+  api.recordHostOutage('SERVER_DOWN', 503, nowMs);
+  api.recordHostOutage('SERVER_DOWN', 503, nowMs);
+  assert.deepEqual(api.checkHostOutage(nowMs), { code: 'SERVER_DOWN', status: 503 });
+  const beforeLogoutCalls = fetchCalls;
+  let logoutHitNetwork = false;
+  globalThis.fetch = async url => {
+    fetchCalls++;
+    if (url.endsWith('Login/Logout')) logoutHitNetwork = true;
+    return new Response('down', { status: 503 });
+  };
+  assert.deepEqual(await api.apiLogout(), { ok: true });
+  assert.equal(logoutHitNetwork, true);
+  assert.equal(fetchCalls, beforeLogoutCalls + 1);
+  assert.deepEqual(api.checkHostOutage(nowMs), { code: 'SERVER_DOWN', status: 503 });
+});
+
+test('Task 1: localizeApiError maps all 5 outage codes in EN and VI with status interpolation and fallback', async () => {
+  const { localizeApiError } = await import('../../lib/tdtu-session.mjs');
+  const enMod = await import('../../lib/locales/en.mjs');
+  const viMod = await import('../../lib/locales/vi.mjs');
+
+  const makeTr = dict => (key, vars = {}) => {
+    const raw = dict[key];
+    if (typeof raw !== 'string') return key;
+    return raw.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? String(vars[k]) : `{${k}}`));
+  };
+
+  const enTr = makeTr(enMod.default);
+  const viTr = makeTr(viMod.default);
+
+  assert.equal(
+    localizeApiError({ code: 'TIMEOUT' }, enTr),
+    'TDTU server took too long to respond. Please try again shortly.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'SERVER_DOWN', status: 503 }, enTr),
+    'TDTU server is unavailable or under maintenance (HTTP 503). Please try again later.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'RATE_LIMITED' }, enTr),
+    'Too many requests to TDTU server. Please wait a moment and try again.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'CAPTIVE_PORTAL' }, enTr),
+    'Wi-Fi sign-in required or the server returned an error page instead of schedule data.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'NETWORK_ERROR' }, enTr),
+    'Could not reach TDTU server. Check your internet connection and try again.'
+  );
+
+  assert.equal(
+    localizeApiError({ code: 'TIMEOUT' }, viTr),
+    'Máy chủ TDTU phản hồi quá chậm. Vui lòng thử lại sau.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'SERVER_DOWN', status: 502 }, viTr),
+    'Máy chủ TDTU đang bảo trì hoặc quá tải (HTTP 502). Vui lòng thử lại sau.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'RATE_LIMITED' }, viTr),
+    'Quá nhiều yêu cầu tới máy chủ TDTU. Vui lòng đợi một lát rồi thử lại.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'CAPTIVE_PORTAL' }, viTr),
+    'Mạng Wi-Fi yêu cầu đăng nhập hoặc máy chủ trả về trang lỗi thay vì dữ liệu lịch.'
+  );
+  assert.equal(
+    localizeApiError({ code: 'NETWORK_ERROR' }, viTr),
+    'Không thể kết nối máy chủ TDTU. Hãy kiểm tra mạng rồi thử lại.'
+  );
+
+  assert.equal(localizeApiError({ code: 'API_ERROR', message: 'Custom server err', fallback: 'Fallback' }, enTr), 'Custom server err');
+  assert.equal(localizeApiError({ code: 'API_ERROR', message: '', fallback: 'Fallback' }, enTr), 'Fallback');
 });

@@ -23,7 +23,7 @@ import {
 import { createPopupSyncController } from './lib/popup-sync.mjs';
 import { createVaultUnlockDialog } from './lib/vault-unlock-dialog.mjs';
 import { submitTdtuLogin } from './lib/tdtu-auth-dialog.mjs';
-import { formatAccountLabel, isAuthFailureCode, toPublicSession } from './lib/tdtu-session.mjs';
+import { formatAccountLabel, isAuthFailureCode, localizeApiError, toPublicSession } from './lib/tdtu-session.mjs';
 import {
   defaultVaultStatus, getPortalVaultStatus, VAULT_FAILURE_PREFIX, VAULT_STORAGE_KEY
 } from './lib/portal-vault.mjs';
@@ -776,7 +776,8 @@ async function handleFetchClick() {
       }
 
       reportDiagnostic('collection.api-error');
-      throw new Error(res.error || tr(readingExams ? 'collection.examReadFailed' : 'collection.readFailed'));
+      const fallback = tr(readingExams ? 'collection.examReadFailed' : 'collection.readFailed');
+      throw new Error(localizeApiError({ code, status: res.status, message: res.error, fallback }, tr));
     }
 
     if (res.session) {

@@ -8,11 +8,12 @@ const realFetch = globalThis.fetch;
 
 const modPromise = (async () => {
   const collector = await import('../../lib/collector.mjs');
+  const api = await import('../../lib/tdtu-api.mjs');
   const bgRecheck = await import('../../lib/bg-recheck.mjs');
   const vault = await import('../../lib/portal-vault.mjs');
   const shared = await import('../../lib/shared.mjs');
   const dates = await import('../../lib/dates.mjs');
-  return { collector, bgRecheck, vault, shared, dates };
+  return { collector, api, bgRecheck, vault, shared, dates };
 })();
 
 function installMemoryStorage(localData = {}, sessionData = {}) {
@@ -61,7 +62,8 @@ function jsonResponse(payload, status = 200) {
 beforeEach(async () => {
   globalThis.fetch = realFetch;
   reset();
-  const { vault, shared } = await modPromise;
+  const { api, vault, shared } = await modPromise;
+  api.resetHostCircuitForTests();
   shared.applyRawSettings(null);
   vault.setVaultKeyStoreForTests(null);
 });
@@ -69,7 +71,8 @@ beforeEach(async () => {
 afterEach(async () => {
   globalThis.fetch = realFetch;
   reset();
-  const { vault, shared } = await modPromise;
+  const { api, vault, shared } = await modPromise;
+  api.resetHostCircuitForTests();
   shared.applyRawSettings(null);
   vault.setVaultKeyStoreForTests(null);
 });
@@ -709,6 +712,8 @@ test('auxiliary-term HTTP 500 errors preserve primary-term data in collectWeeks 
   assert.equal(weeks[0].classes[0].name, 'Primary Class');
 
   // 2) collectWeeks: 401/AUTH_REQUIRED on future term is NOT swallowed
+  // Reset host cooldown opened by the two consecutive HTTP 500s in sub-case 1 at frozen Date.now().
+  (await modPromise).api.resetHostCircuitForTests();
   nextTermStatus = 401;
   await assert.rejects(
     () => collector.collectWeeks({ count: 2, termId: '20261', startIso: '2026-11-16' }),
