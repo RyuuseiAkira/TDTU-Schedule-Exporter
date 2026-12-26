@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: ['firmware/**', '.github/workflows/firmware.yml']
   push:
-    branches: [esp-firmware]
+    branches: [esp32_api_integration]
     paths: ['firmware/**', '.github/workflows/firmware.yml']
 
 permissions:

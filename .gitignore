@@ -1,13 +1,5 @@
-*.ics
-*.csv
-*.xlsx
-Thời_khóa_biểu*.html
-*.zip
-dist/
-
 .DS_Store
 Thumbs.db
-node_modules/
 .vscode/
 .idea/
 
