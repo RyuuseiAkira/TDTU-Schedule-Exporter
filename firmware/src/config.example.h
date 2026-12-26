@@ -12,9 +12,12 @@
 // Built-in Setup AP + Captive Portal (join this Wi-Fi and open http://192.168.1.1)
 #define SETUP_AP_SSID "TDTU-EInk-Setup"
 #define SETUP_AP_TIMEOUT_MS 300000
-#define BOOT_BUTTON_PIN 0
-// Onboard WS2812 RGB LED: 48 on most ESP32-S3-N16R8, 38 on some v1.1 boards
-#define RGB_LED_PIN 48
+#define BOOT_BUTTON_PIN 9
+// Onboard active-low blue status LED on ESP32-C3 SuperMini (GPIO8 is a strapping pin)
+#define STATUS_LED_PIN 8
+#define STATUS_LED_ACTIVE_LOW 1
+// Wi-Fi TX power cap in dBm (8 = WIFI_POWER_8_5dBm for C3 SuperMini antenna clones; 0 = default max)
+#define WIFI_TX_POWER_DBM 8
 
 // Optional initial TDTU Student Portal credentials (leave as defaults and enter via the ESP32 web UI instead if preferred)
 #define TDTU_STUDENT_ID ""
@@ -34,6 +37,8 @@
 #define API_SYNC_INTERVAL_MIN 180   // Default Auto sync interval (minutes)
 #define API_WEEKS_TO_COLLECT 4      // Upcoming weeks fetched from TDTU API (1..12)
 #define API_TIMEOUT_MS 15000        // HTTPS request timeout (ms)
+#define API_MAX_RESPONSE_BYTES (128 * 1024) // Bounded response buffer for 400 KB SRAM (no PSRAM)
+#define TDTU_CLIENT_DEVICE_NAME "TDTU E-Ink ESP32-C3"
 #define IGNORE_ABSENT_DEFAULT 1     // 1 = hide classes marked GV bao vang
 #define HIDE_CODES_DEFAULT "000000" // Comma-separated course codes to hide
 
@@ -48,14 +53,14 @@
 #define EPD_HEIGHT 300
 #define EPD_BUF_SIZE ((EPD_WIDTH * EPD_HEIGHT) / 8)
 
-// SPI pins for ESP32-S3 -> Waveshare / Good Display 4.2" E-Paper module (adjust to match your wiring)
-// FILL: verify against your ESP32-S3 board pinout before flashing
-#define EPD_PIN_SCK  12
-#define EPD_PIN_MOSI 11
-#define EPD_PIN_CS   10
-#define EPD_PIN_DC   9
-#define EPD_PIN_RST  8
-#define EPD_PIN_BUSY 7
+// SPI pins for ESP32-C3 SuperMini -> Waveshare / Good Display 4.2" E-Paper module (non-strapping pins)
+// Avoid strapping pins GPIO2, GPIO8 (onboard LED), and GPIO9 (BOOT button) for display wiring.
+#define EPD_PIN_SCK  4
+#define EPD_PIN_MOSI 6
+#define EPD_PIN_CS   7
+#define EPD_PIN_DC   5
+#define EPD_PIN_RST  10
+#define EPD_PIN_BUSY 3
 
 // Panel driver class:
 // - Waveshare 4.2" Rev2.2 / Good Display GDEY042T81 (SSD1683): GxEPD2_420_GDEY042T81

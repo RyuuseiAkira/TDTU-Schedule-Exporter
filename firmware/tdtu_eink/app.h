@@ -1,4 +1,4 @@
-// firmware/tdtu_eink/app.h — Standalone ESP32-S3 / GxEPD2 4.2" 400x300 client pulling directly from TDTU Student Mobile API.
+// firmware/tdtu_eink/app.h — Standalone ESP32 / GxEPD2 4.2" 400x300 client pulling directly from TDTU Student Mobile API.
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
@@ -27,8 +27,16 @@
 #ifndef BOOT_BUTTON_PIN
 #define BOOT_BUTTON_PIN 0
 #endif
+#ifndef STATUS_LED_ACTIVE_LOW
+#define STATUS_LED_ACTIVE_LOW 0
+#endif
+#ifndef STATUS_LED_PIN
 #ifndef RGB_LED_PIN
 #define RGB_LED_PIN 48
+#endif
+#endif
+#ifndef WIFI_TX_POWER_DBM
+#define WIFI_TX_POWER_DBM 0
 #endif
 #ifndef API_SYNC_INTERVAL_MIN
 #define API_SYNC_INTERVAL_MIN 180
@@ -53,13 +61,10 @@ static constexpr const char* ScheduleCachePath = "/schedule.json";
 static constexpr const char* ScheduleCacheTmpPath = "/schedule.tmp";
 static constexpr time_t MinValidEpoch = 1700000000; // Nov 2023
 
-static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT> display(
+static GxEPD2_BW<EPD_DRIVER_CLASS, EPD_DRIVER_CLASS::HEIGHT / 4> display(
   EPD_DRIVER_CLASS(EPD_PIN_CS, EPD_PIN_DC, EPD_PIN_RST, EPD_PIN_BUSY)
 );
 
-static uint8_t preparedFrame[EPD_BUF_SIZE];
-static uint8_t baseScheduleFrame[EPD_BUF_SIZE];
-static bool hasBaseSchedule = false;
 static bool errorOverlayVisible = false;
 static bool littleFsReady = false;
 static TdtuParser::ScheduleStore scheduleStore;
@@ -92,7 +97,6 @@ static void clearPanelFingerprint() {
 }
 
 static void clearBaseSchedule() {
-  hasBaseSchedule = false;
   errorOverlayVisible = false;
 }
 
@@ -102,11 +106,30 @@ static void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
   ledR = r;
   ledG = g;
   ledB = b;
-#if defined(ESP_ARDUINO_VERSION) && defined(ESP_ARDUINO_VERSION_VAL) && \
+#ifdef STATUS_LED_PIN
+  const bool on = (r | g | b) != 0;
+  digitalWrite(STATUS_LED_PIN, (on ^ (STATUS_LED_ACTIVE_LOW != 0)) ? HIGH : LOW);
+#elif defined(ESP_ARDUINO_VERSION) && defined(ESP_ARDUINO_VERSION_VAL) && \
     ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
   rgbLedWrite(RGB_LED_PIN, r, g, b);
 #else
   neopixelWrite(RGB_LED_PIN, r, g, b);
+#endif
+}
+
+static void initStatusLed() {
+#ifdef STATUS_LED_PIN
+  digitalWrite(STATUS_LED_PIN, STATUS_LED_ACTIVE_LOW ? HIGH : LOW);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  ledR = ledG = ledB = 0;
+#else
+  setRgbLed(0, 0, 0);
+#endif
+}
+
+static void applyWifiTxPower() {
+#if WIFI_TX_POWER_DBM > 0
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
 #endif
 }
 
@@ -161,7 +184,7 @@ static void loadScheduleCache() {
   File f = LittleFS.open(ScheduleCachePath, "r");
   if (!f) return;
   const size_t size = f.size();
-  if (size == 0 || size > 256 * 1024) {
+  if (size == 0 || size > TdtuApi::MaxResponseBytes) {
     f.close();
     return;
   }
@@ -227,6 +250,7 @@ static void enterDeepSleep(uint32_t seconds) {
 static bool connectWifi() {
   if (cfgWifiSsid.length() == 0) return false;
   WiFi.mode(WIFI_STA);
+  applyWifiTxPower();
   WiFi.setAutoReconnect(true);
   WiFi.begin(cfgWifiSsid.c_str(), cfgWifiPass.c_str());
   uint32_t start = millis();
@@ -268,11 +292,11 @@ static bool ensureNtpTime(int64_t& outEpochUtc) {
   return false;
 }
 
-static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
-  FrameCache::prepareFrame(preparedFrame, bitmap, EPD_BUF_SIZE, invert, flip180);
-  const FrameCache::RefreshMode mode = panelFrame.decide(preparedFrame, partial);
+static void drawFrameAndHibernate(uint8_t* bitmap, bool partial = true, bool invert = false, bool flip180 = false) {
+  FrameCache::prepareFrameInPlace(bitmap, EPD_BUF_SIZE, invert, flip180);
+  const FrameCache::RefreshMode mode = panelFrame.decide(bitmap, partial);
   if (mode == FrameCache::RefreshMode::Skip) {
-    if (!panelFrame.valid) panelFrame.commit(preparedFrame, FrameCache::RefreshMode::Full);
+    if (!panelFrame.valid) panelFrame.commit(bitmap, FrameCache::RefreshMode::Full);
     Serial.println("[epd] frame unchanged, skipping refresh");
     return;
   }
@@ -289,13 +313,13 @@ static void drawFrameAndHibernate(const uint8_t* bitmap, bool partial = true, bo
     // Waking from hibernate() resets controller RAM; restore current glass image to 0x26.
     display.epd2.writeImageToPrevious(panelFrame.frame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   }
-  display.writeImage(preparedFrame, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
+  display.writeImage(bitmap, 0, 0, EPD_WIDTH, EPD_HEIGHT, false, false, false);
   display.refresh(usePartial);
-  panelFrame.commit(preparedFrame, mode);
+  panelFrame.commit(bitmap, mode);
   display.hibernate();
   SPI.end();
   if (!menuState.active &&
-      !panelFrame.saveFingerprint(prefs, FrameCache::fingerprint(preparedFrame, EPD_BUF_SIZE))) {
+      !panelFrame.saveFingerprint(prefs, FrameCache::fingerprint(bitmap, EPD_BUF_SIZE))) {
     Serial.println("[nvs] could not save the display state");
   }
 }
@@ -348,8 +372,6 @@ static bool drawCurrentView(bool partial, int64_t nowEpochUtc, bool overlayError
                 static_cast<unsigned>(scheduleStore.classes.size()),
                 static_cast<unsigned>(scheduleStore.exams.size()),
                 static_cast<unsigned>(json.size()));
-  memcpy(baseScheduleFrame, canvas.getBuffer(), EPD_BUF_SIZE);
-  hasBaseSchedule = true;
   errorOverlayVisible = overlayError && lastFetchError.title[0] != '\0';
   if (errorOverlayVisible) {
     ScheduleView::drawErrorOverlay(canvas, lastFetchError.title, lastFetchError.detail);
@@ -364,7 +386,7 @@ static bool drawCurrentView(bool partial, int64_t nowEpochUtc, bool overlayError
 static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
   const uint32_t sig = ErrorInfo::signature(err);
   if (!panelFrame.valid && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
-      (sig == lastErrorSig || (!hasBaseSchedule && panelView != 255))) {
+      (sig == lastErrorSig || panelView != 255)) {
     Serial.println("[epd] keeping existing frame after deep sleep");
     return;
   }
@@ -373,19 +395,9 @@ static void drawErrorOverlayOnPanel(const ErrorInfo::Message& err) {
     Serial.println("[epd] could not allocate error overlay buffer");
     return;
   }
-  if (hasBaseSchedule) {
-    memcpy(canvas.getBuffer(), baseScheduleFrame, EPD_BUF_SIZE);
-  } else {
-    canvas.fillScreen(ScheduleView::Paper);
-  }
+  canvas.fillScreen(ScheduleView::Paper);
   ScheduleView::drawErrorOverlay(canvas, err.title, err.detail);
-  const uint8_t savedView = panelView;
-  const uint8_t savedWeek = panelWeek;
   drawFrameAndHibernate(canvas.getBuffer(), true, settings.invert != 0, settings.rotation != 0);
-  if (hasBaseSchedule && savedView != 255) {
-    panelView = savedView;
-    panelWeek = savedWeek;
-  }
   errorOverlayVisible = true;
   lastErrorSig = sig;
 }
@@ -751,7 +763,7 @@ void setup() {
   Serial.printf("\n[boot] tdtu-eink fw=%s (direct Mobile API)\n", FW_VERSION);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BOOT_BUTTON_PIN), onBootButtonChange, CHANGE);
-  setRgbLed(0, 0, 0);
+  initStatusLed();
   const bool timerWake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
   if (!timerWake) {
     invalidatePanelSchedule();

@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: ['firmware/**', '.github/workflows/firmware.yml']
   push:
-    branches: [esp32_api_integration]
+    branches: [esp32c3_supermini]
     paths: ['firmware/**', '.github/workflows/firmware.yml']
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y libcjson-dev
           g++ -std=c++17 -Wall -Wextra -Ifirmware/tdtu_eink -I/usr/include/cjson firmware/tests/native.cpp -lcjson -o /tmp/native
           /tmp/native
-      - name: Build ESP32-S3 firmware
+      - name: Build ESP32-C3 SuperMini firmware
         run: |
           python3 -m venv /tmp/pio
           /tmp/pio/bin/pip install platformio

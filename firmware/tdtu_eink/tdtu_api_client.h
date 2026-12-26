@@ -1,10 +1,12 @@
-// firmware/tdtu_eink/tdtu_api_client.h — Direct ESP32-S3 HTTPS transport for TDTU Student Mobile API.
+// firmware/tdtu_eink/tdtu_api_client.h — Direct ESP32 HTTPS transport for TDTU Student Mobile API.
 #pragma once
 
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#ifdef BOARD_HAS_PSRAM
 #include <esp_heap_caps.h>
+#endif
 #include <esp_random.h>
 #if __has_include(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>
@@ -66,79 +68,52 @@ struct PsramDeleter {
 };
 
 inline uint8_t* allocBufferBytes(size_t size) {
+#ifdef BOARD_HAS_PSRAM
   void* ptr = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!ptr) ptr = malloc(size);
   return static_cast<uint8_t*>(ptr);
+#else
+  return static_cast<uint8_t*>(malloc(size));
+#endif
 }
 
 inline std::unique_ptr<uint8_t, PsramDeleter> allocResponseBuf(size_t size) {
   return std::unique_ptr<uint8_t, PsramDeleter>(allocBufferBytes(size));
 }
 
-struct BoundedBuffer : public Stream {
-  static constexpr size_t InitialChunkedCap = 16 * 1024;
+struct StringSink : public Stream {
+  static constexpr size_t InitialChunkedCap = 8 * 1024;
 
-  uint8_t* data = nullptr;
-  size_t cap = 0;
-  size_t len = 0;
+  std::string& out;
   size_t maxCap = MaxResponseBytes;
   bool overflow = false;
   bool allocFailed = false;
 
-  explicit BoundedBuffer(size_t initialCap, size_t maxCapacity = MaxResponseBytes)
-    : maxCap(maxCapacity > 0 ? maxCapacity : 1) {
-    if (initialCap == 0) initialCap = 1;
+  explicit StringSink(std::string& target, size_t initialCap, size_t maxCapacity = MaxResponseBytes)
+    : out(target), maxCap(maxCapacity > 0 ? maxCapacity : 1) {
+    if (initialCap == 0) initialCap = InitialChunkedCap;
     if (initialCap > maxCap) initialCap = maxCap;
-    data = allocBufferBytes(initialCap + 1);
-    if (!data) {
+#if defined(__cpp_exceptions)
+    try {
+      out.reserve(initialCap);
+    } catch (const std::bad_alloc&) {
       allocFailed = true;
-    } else {
-      cap = initialCap;
     }
+#else
+    out.reserve(initialCap);
+    if (out.capacity() < initialCap) {
+      allocFailed = true;
+    }
+#endif
   }
 
-  BoundedBuffer(const BoundedBuffer&) = delete;
-  BoundedBuffer& operator=(const BoundedBuffer&) = delete;
-
-  ~BoundedBuffer() override {
-    if (data) {
-      free(data);
-      data = nullptr;
-    }
-  }
+  StringSink(const StringSink&) = delete;
+  StringSink& operator=(const StringSink&) = delete;
 
   int available() override { return 0; }
   int read() override { return -1; }
   int peek() override { return -1; }
   void flush() override {}
-
-  bool ensureCapacity(size_t needed) {
-    if (needed <= cap) return true;
-    if (needed > maxCap) {
-      overflow = true;
-      return false;
-    }
-    size_t nextCap = cap > 0 ? cap : InitialChunkedCap;
-    while (nextCap < needed) {
-      if (nextCap >= maxCap / 2) {
-        nextCap = maxCap;
-        break;
-      }
-      nextCap *= 2;
-    }
-    uint8_t* next = allocBufferBytes(nextCap + 1);
-    if (!next) {
-      allocFailed = true;
-      return false;
-    }
-    if (len > 0 && data) {
-      memcpy(next, data, len);
-    }
-    if (data) free(data);
-    data = next;
-    cap = nextCap;
-    return true;
-  }
 
   size_t write(uint8_t b) override {
     return write(&b, 1);
@@ -147,13 +122,45 @@ struct BoundedBuffer : public Stream {
   size_t write(const uint8_t* buf, size_t size) override {
     if (!buf || size == 0) return 0;
     if (overflow || allocFailed) return 0;
-    if (size > maxCap || len > maxCap - size) {
+    if (size > maxCap || out.size() > maxCap - size) {
       overflow = true;
       return 0;
     }
-    if (!ensureCapacity(len + size)) return 0;
-    memcpy(data + len, buf, size);
-    len += size;
+    const size_t needed = out.size() + size;
+    if (needed > out.capacity()) {
+      size_t nextCap = out.capacity() > 0 ? out.capacity() : InitialChunkedCap;
+      while (nextCap < needed) {
+        if (nextCap >= maxCap / 2) {
+          nextCap = maxCap;
+          break;
+        }
+        nextCap *= 2;
+      }
+#if defined(__cpp_exceptions)
+      try {
+        out.reserve(nextCap);
+      } catch (const std::bad_alloc&) {
+        allocFailed = true;
+        return 0;
+      }
+#else
+      out.reserve(nextCap);
+      if (out.capacity() < needed) {
+        allocFailed = true;
+        return 0;
+      }
+#endif
+    }
+#if defined(__cpp_exceptions)
+    try {
+      out.append(reinterpret_cast<const char*>(buf), size);
+    } catch (const std::bad_alloc&) {
+      allocFailed = true;
+      return 0;
+    }
+#else
+    out.append(reinterpret_cast<const char*>(buf), size);
+#endif
     return size;
   }
 };
@@ -285,7 +292,10 @@ inline RawResponse rawPost(const char* path, const char* contentType,
   const int declaredLen = http.getSize();
   if (declaredLen > static_cast<int>(MaxResponseBytes)) {
     resp.truncated = true;
-    resp.transportError = "Response exceeded 512 KB";
+    char errBuf[48]{};
+    snprintf(errBuf, sizeof(errBuf), "Response exceeded %u KB",
+             static_cast<unsigned>(MaxResponseBytes / 1024));
+    resp.transportError = errBuf;
     http.end();
     logApiErr(resp.httpCode, resp.transportError.c_str());
     return resp;
@@ -293,11 +303,13 @@ inline RawResponse rawPost(const char* path, const char* contentType,
 
   const size_t initialCap = (declaredLen > 0)
     ? static_cast<size_t>(declaredLen)
-    : BoundedBuffer::InitialChunkedCap;
-  BoundedBuffer sink(initialCap, MaxResponseBytes);
+    : StringSink::InitialChunkedCap;
+  StringSink sink(resp.body, initialCap, MaxResponseBytes);
   if (sink.allocFailed) {
     resp.httpCode = -102;
     resp.transportError = "Out of memory reading API";
+    resp.body.clear();
+    resp.body.shrink_to_fit();
     http.end();
     logApiErr(resp.httpCode, resp.transportError.c_str());
     return resp;
@@ -306,29 +318,34 @@ inline RawResponse rawPost(const char* path, const char* contentType,
   http.end();
 
   if (sink.overflow) {
+    resp.body.clear();
+    resp.body.shrink_to_fit();
     resp.truncated = true;
-    resp.transportError = "Response exceeded 512 KB";
+    char errBuf[48]{};
+    snprintf(errBuf, sizeof(errBuf), "Response exceeded %u KB",
+             static_cast<unsigned>(MaxResponseBytes / 1024));
+    resp.transportError = errBuf;
     logApiErr(resp.httpCode, resp.transportError.c_str());
     return resp;
   }
   if (sink.allocFailed) {
+    resp.body.clear();
+    resp.body.shrink_to_fit();
     resp.httpCode = -102;
     resp.transportError = "Out of memory reading API";
     logApiErr(resp.httpCode, resp.transportError.c_str());
     return resp;
   }
-  if (written < 0 || (declaredLen > 0 && sink.len != static_cast<size_t>(declaredLen))) {
+  if (written < 0 || (declaredLen > 0 && resp.body.size() != static_cast<size_t>(declaredLen))) {
     resp.httpCode = 0;
     char errBuf[72]{};
     snprintf(errBuf, sizeof(errBuf), "Incomplete API response (%u/%d, err=%d)",
-             static_cast<unsigned>(sink.len), declaredLen, written);
+             static_cast<unsigned>(resp.body.size()), declaredLen, written);
+    resp.body.clear();
+    resp.body.shrink_to_fit();
     resp.transportError = errBuf;
     logApiErr(resp.httpCode, resp.transportError.c_str());
     return resp;
-  }
-
-  if (sink.data && sink.len > 0) {
-    resp.body.assign(reinterpret_cast<const char*>(sink.data), sink.len);
   }
   if (resp.httpCode < 200 || resp.httpCode >= 300) {
     logApiErr(resp.httpCode, "non-2xx");

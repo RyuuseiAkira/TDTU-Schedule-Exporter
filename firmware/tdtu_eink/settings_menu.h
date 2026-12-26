@@ -84,7 +84,11 @@ inline void draw(GFXcanvas1& canvas, const State& state) {
   u8g2.drawUTF8(16, 20, "SETTINGS");
 
   setFont(u8g2, u8g2_font_helvR08_tr);
+#ifdef STATUS_LED_PIN
+  static const char hint[] = "BOOT tap: Next   |   hold 1s (LED): Select   |   30s: Exit";
+#else
   static const char hint[] = "BOOT tap: Next   |   hold 1s (blue): Select   |   30s: Exit";
+#endif
   const int hw = u8g2.getUTF8Width(hint);
   u8g2.drawUTF8(384 - hw, 20, hint);
   canvas.fillRect(8, 28, 384, 2, Ink);

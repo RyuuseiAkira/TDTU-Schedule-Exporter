@@ -14,13 +14,20 @@
 #include "tdtu_dates.h"
 #include "tdtu_parser.h"
 
+#ifndef API_MAX_RESPONSE_BYTES
+#define API_MAX_RESPONSE_BYTES (512 * 1024)
+#endif
+#ifndef TDTU_CLIENT_DEVICE_NAME
+#define TDTU_CLIENT_DEVICE_NAME "TDTU E-Ink ESP32"
+#endif
+
 namespace TdtuApi {
 
-constexpr size_t MaxResponseBytes = 512 * 1024; // 512 KB bounded response buffer
+constexpr size_t MaxResponseBytes = API_MAX_RESPONSE_BYTES; // Bounded response buffer
 constexpr const char* ClientModel = "TDTU-EInk-ESP32";
 constexpr const char* ClientSystemVersion = "14";
 constexpr const char* ClientDeviceType = "Android";
-constexpr const char* ClientDeviceName = "TDTU E-Ink ESP32-S3";
+constexpr const char* ClientDeviceName = TDTU_CLIENT_DEVICE_NAME;
 
 struct RawResponse {
   int httpCode = 0;
@@ -132,7 +139,14 @@ inline bool isHttpFailure(const RawResponse& r, ErrorInfo::Kind& kind, std::stri
   }
   if (r.truncated) {
     kind = ErrorInfo::Kind::ApiTooLarge;
-    detail = !r.transportError.empty() ? r.transportError : "Response exceeded 512 KB";
+    if (!r.transportError.empty()) {
+      detail = r.transportError;
+    } else {
+      char buf[48]{};
+      std::snprintf(buf, sizeof(buf), "Response exceeded %u KB",
+                    static_cast<unsigned>(MaxResponseBytes / 1024));
+      detail = buf;
+    }
     return true;
   }
   if (r.httpCode < 200 || r.httpCode >= 300) {

@@ -175,7 +175,11 @@ static void drawSetupPortalScreen() {
     display.print("Login: admin / same pass");
 
     display.setCursor(24, 260);
+#ifdef STATUS_LED_PIN
+    display.print("LED on = setup active");
+#else
     display.print("Red LED = setup active");
+#endif
   } while (display.nextPage());
   display.hibernate();
   SPI.end();
@@ -219,6 +223,7 @@ static void startSetupPortal() {
   WiFi.disconnect(false, false);
   delay(100);
   WiFi.mode(WIFI_AP);
+  applyWifiTxPower();
   IPAddress apIp(192, 168, 1, 1);
   setupPassword = randomToken().substring(0, 8);
   if (setupPassword.length() != 8 || !WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0)) ||
@@ -350,7 +355,13 @@ button{padding:7px 12px;font:inherit;margin-right:6px}.warn{color:#9a3412}</styl
 <label><input type="checkbox" name="fullSwitch" value="1")HTML");
   if (cfgFullOnSwitch) page += F(" checked");
   page += F(R"HTML(> Full screen reset on view switch</label>
-<p><small>BOOT: tap to switch Agenda/Weekly, hold until blue (~1s) for Settings Menu, or keep holding until red (5s) for setup.</small></p>
+<p><small>BOOT: tap to switch Agenda/Weekly, )HTML");
+#ifdef STATUS_LED_PIN
+  page += F("hold until LED lights (~1s) for Settings Menu, or keep holding (5s) for setup.");
+#else
+  page += F("hold until blue (~1s) for Settings Menu, or keep holding until red (5s) for setup.");
+#endif
+  page += F(R"HTML(</small></p>
 <p><small>Note: Credentials are stored in ESP32 NVS on this device. Keep this page on your trusted LAN.</small></p>
 <button name="action" value="save">)HTML");
   page += setupApMode ? F("Save &amp; Connect") : F("Save &amp; Refresh");

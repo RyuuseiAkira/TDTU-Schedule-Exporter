@@ -648,6 +648,32 @@ static void testFrameCacheAndErrors() {
   prepareFrame(dst2, dst1, 4, true, true);
   assert(memcmp(dst2, src, 4) == 0);
 
+  const uint8_t oddSrc[5] = { 0x12, 0x34, 0x5A, 0x80, 0xF1 };
+  for (bool invert : { false, true }) {
+    for (bool flip180 : { false, true }) {
+      uint8_t expectedEven[4]{}, actualEven[4]{};
+      prepareFrame(expectedEven, src, sizeof(src), invert, flip180);
+      memcpy(actualEven, src, sizeof(src));
+      prepareFrameInPlace(actualEven, sizeof(actualEven), invert, flip180);
+      assert(memcmp(actualEven, expectedEven, sizeof(src)) == 0);
+
+      uint8_t expectedOdd[5]{}, actualOdd[5]{};
+      prepareFrame(expectedOdd, oddSrc, sizeof(oddSrc), invert, flip180);
+      memcpy(actualOdd, oddSrc, sizeof(oddSrc));
+      prepareFrameInPlace(actualOdd, sizeof(actualOdd), invert, flip180);
+      assert(memcmp(actualOdd, expectedOdd, sizeof(oddSrc)) == 0);
+    }
+  }
+  uint8_t rtEven[4]{}, rtOdd[5]{};
+  memcpy(rtEven, src, sizeof(src));
+  prepareFrameInPlace(rtEven, sizeof(rtEven), true, true);
+  prepareFrameInPlace(rtEven, sizeof(rtEven), true, true);
+  assert(memcmp(rtEven, src, sizeof(src)) == 0);
+  memcpy(rtOdd, oddSrc, sizeof(oddSrc));
+  prepareFrameInPlace(rtOdd, sizeof(rtOdd), true, true);
+  prepareFrameInPlace(rtOdd, sizeof(rtOdd), true, true);
+  assert(memcmp(rtOdd, oddSrc, sizeof(oddSrc)) == 0);
+
   PanelFrameState<16> panel{};
   uint8_t fA[16]{}, fB[16]{};
   fB[0] = 1;

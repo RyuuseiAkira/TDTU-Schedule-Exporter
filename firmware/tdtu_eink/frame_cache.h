@@ -10,11 +10,12 @@ enum class RefreshMode : uint8_t {
   Full
 };
 
+inline constexpr uint8_t nibbleRev[16] = {
+  0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
+  0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
+};
+
 inline void prepareFrame(uint8_t* dst, const uint8_t* src, size_t len, bool invert, bool flip180) {
-  static constexpr uint8_t nibbleRev[16] = {
-    0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE,
-    0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF
-  };
   const uint8_t mask = invert ? 0xFF : 0x00;
   if (flip180) {
     for (size_t i = 0; i < len; ++i) {
@@ -27,6 +28,28 @@ inline void prepareFrame(uint8_t* dst, const uint8_t* src, size_t len, bool inve
     }
   } else {
     memcpy(dst, src, len);
+  }
+}
+
+inline void prepareFrameInPlace(uint8_t* buf, size_t len, bool invert, bool flip180) {
+  const uint8_t mask = invert ? 0xFF : 0x00;
+  if (flip180) {
+    const size_t half = len / 2;
+    for (size_t i = 0; i < half; ++i) {
+      const size_t j = len - 1 - i;
+      const uint8_t a = buf[i];
+      const uint8_t b = buf[j];
+      buf[i] = static_cast<uint8_t>(((nibbleRev[b & 0x0F] << 4) | nibbleRev[b >> 4]) ^ mask);
+      buf[j] = static_cast<uint8_t>(((nibbleRev[a & 0x0F] << 4) | nibbleRev[a >> 4]) ^ mask);
+    }
+    if ((len & 1u) != 0) {
+      const uint8_t m = buf[half];
+      buf[half] = static_cast<uint8_t>(((nibbleRev[m & 0x0F] << 4) | nibbleRev[m >> 4]) ^ mask);
+    }
+  } else if (invert) {
+    for (size_t i = 0; i < len; ++i) {
+      buf[i] = static_cast<uint8_t>(buf[i] ^ 0xFF);
+    }
   }
 }
 
